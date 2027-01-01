@@ -72,7 +72,7 @@ final class LiveWallpaperRippleModel: ObservableObject {
 /// PlayerEngine의 20fps position 틱을 그대로 구독하지 않고, 가사 줄·트랙·재생 상태가
 /// 실제로 바뀔 때만 @Published 값을 갱신해 전체 화면 SwiftUI가 불필요하게 다시 그려지지 않는다.
 /// 흐르는 색 메시(fluid mesh) 배경 전용 위상 시계 (v2.4.0).
-/// - 배경 레이어(`FluidMeshBackground`)만 이 값을 구독하므로 15–20fps로 배경만 천천히 소용돌이친다.
+/// - 배경 레이어(`FluidMeshBackground`)만 이 값을 구독하므로 36fps로 배경만 부드럽게 소용돌이친다.
 /// - 음악 일시정지 · 잠금/화면 잠자기 · 창이 다른 앱에 완전히 가려짐(`occluded`) · 설정 OFF면
 ///   컨트롤러가 타이머를 멈춰 위상이 그 자리에 그대로 머문다(0 fps).
 @MainActor
@@ -156,8 +156,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
     private var occlusionTokens: [NSObjectProtocol] = []
     private var meshTimer: Timer?
     private var lastMeshTick: CFTimeInterval = 0
-    /// 흐르는 색 메시 구동 프레임 — 15–20fps (천천히 소용돌이치는 색은 18fps로 충분, 60fps 대비 GPU 3–4x 절약).
-    private static let meshFPS: Double = 18.0
+    /// 흐르는 색 메시 구동 프레임 (v2.4.3 — 18fps의 뚝뚝 끊김을 없애 36fps ≈ 0.028s 간격으로 올림).
+    /// 가려지거나 멈추면 타이머를 꺼서 그대로 0 fps다.
+    private static let meshFPS: Double = 36.0
 
     // v2.3.1: 물방울 파문 온셋 감지 상태
     private var previousBassEnergy: Double = 0
@@ -336,7 +337,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.meshColors != colors { model.meshColors = colors }
     }
 
-    // MARK: - 흐르는 색 메시 시계 (v2.4.0 — 18fps, 가려지거나 멈추면 0 fps)
+    // MARK: - 흐르는 색 메시 시계 (v2.4.3 — 36fps, 가려지거나 멈추면 0 fps)
 
     /// 지금 배경 색 메시가 소용돌이쳐야 하는지 — 켜져 있고 · 잠금/잠자기 아님 · 화면에 보이고 ·
     /// 색 메시 스타일 · 움직임 ON · 음악 재생 중. 하나라도 빠지면 타이머를 끄고 그 자리에 머문다.
