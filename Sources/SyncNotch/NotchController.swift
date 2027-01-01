@@ -30,6 +30,8 @@ final class NotchController: ObservableObject {
     @Published private(set) var wingContentHidden = false
     /// 펼칠 때만 3pt에서 0pt로 걷히는 초점 모션 블러 반경 (v2.3 — 접힘은 항상 0pt).
     @Published private(set) var expandBlur: CGFloat = 0
+    /// v2.3.1: 잠금 해제에서 막 돌아와 컴팩트 노치가 다시 열리는 중 — 재등장 스프링을 expand로 쓴다.
+    @Published private(set) var unlockReopenActive = false
 
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
@@ -58,6 +60,12 @@ final class NotchController: ObservableObject {
     private var lockReassertWork: DispatchWorkItem?
     private var lockReassertAttempts = 0
 
+    // v2.3.1: 잠금 해제 직후 창 복귀 재확인 (0.08s · 0.25s)
+    private var postUnlockReassertWork: DispatchWorkItem?
+    private var postUnlockReassertStep = 0
+    private var postUnlockSession = 0
+    private var unlockReopenResetWork: DispatchWorkItem?
+
     private var settings: SettingsStore?
     private var engine: PlayerEngine?
     private var system: SystemControls?
@@ -71,6 +79,19 @@ final class NotchController: ObservableObject {
     var lyricBarVisible: Bool {
         guard let settings = settings, let engine = engine else { return false }
         return settings.showLyricBar && !engine.barText.isEmpty
+    }
+
+    // MARK: - 보조 알약 지오메트리 (v2.3.1 — HUD 스타일·% 표시 설정 반영)
+
+    private var hudStyle: HUDStyle { settings?.hudStyle ?? .standard }
+    private var hudShowPercent: Bool { settings?.hudShowPercent ?? true }
+
+    private func auxPillWidth(_ aux: PillAux?) -> CGFloat {
+        NotchGeometry.auxPillWidth(metrics, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent)
+    }
+
+    private func auxWindowFrame(_ aux: PillAux?) -> CGRect {
+        NotchGeometry.auxWindowFrame(metrics, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent)
     }
 
     // MARK: - 설정
@@ -132,6 +153,9 @@ final class NotchController: ObservableObject {
         cancelExpandSequence()
         lockReassertWork?.cancel()
         lockReassertWork = nil
+        cancelPostUnlockReassert()
+        unlockReopenResetWork?.cancel()
+        unlockReopenResetWork = nil
         if let m = clickGlobalMonitor { NSEvent.removeMonitor(m); clickGlobalMonitor = nil }
         if let m = clickLocalMonitor { NSEvent.removeMonitor(m); clickLocalMonitor = nil }
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
@@ -210,6 +234,9 @@ final class NotchController: ObservableObject {
                 if !on, let current = self.aux, case .hud = current { self.dismissAux() }
             }
         }.store(in: &cancellables)
+        // v2.3.1: HUD 스타일(기본/인라인)·% 표시 설정 변경 → 떠 있는 HUD 프레임을 그대로 갱신
+        settings.$hudStyle.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        settings.$hudShowPercent.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         settings.$deviceNoticeEnabled.receive(on: RunLoop.main).sink { [weak self] on in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -245,10 +272,11 @@ final class NotchController: ObservableObject {
         }
 
         if locks.presentation != nil {
-            // 잠금화면 노치 UI (실제 잠금 또는 미리보기)
-            // — 잠금 중에도 같은 알약·같은 NSWindow를 그대로 유지한다. 해제되면(.unlocking → .flash)
-            //   창을 새로 만들거나 프레임을 바꾸지 않고, 알약 내용이 컴팩트 노치로 모핑한다.
+            // 잠금화면 노치 UI (실제 잠금 또는 미리보기 · 해제 애니메이션)
+            // — 잠금 중에도 같은 알약·같은 NSWindow를 그대로 유지한다. 해제되면(.unlocking → .flash
+            //   → .postUnlockClosed) 창을 새로 만들거나 프레임을 바꾸지 않고, 알약 내용이 컴팩트 노치로 모핑한다.
             let enteringLock = (windowMode != .lock)
+            if enteringLock { cancelPostUnlockReassert() }
             if expanded {
                 cancelExpandSequence()
                 withAnimation(NotchMotion.collapse) { expanded = false }
@@ -259,6 +287,7 @@ final class NotchController: ObservableObject {
             lyricExtraInPanel = false
             clearAuxState()
             windowMode = .lock
+            panel.alphaValue = 1.0
             panel.level = Self.lockLevel
             panel.collectionBehavior = Self.behavior
             applyFrame(NotchGeometry.lockWindowFrame(metrics), force: enteringLock)
@@ -271,9 +300,13 @@ final class NotchController: ObservableObject {
                     scheduleLockReassert()
                 }
             } else {
-                // 미리보기이거나 해제 애니메이션 중 → 실제 잠금이 아니므로 SkyLight space에서만 분리한다.
-                // (창·프레임·레벨은 해제 모핑이 끝날 때까지 그대로 — 화면이 튀지 않는다)
-                undelegateLockSpace(panel)
+                // v2.3.1: 실제 잠금이 풀린 뒤의 해제 애니메이션(.unlocking → .flash → .postUnlockClosed) 동안에는
+                // **SkyLight space 위임을 그대로 유지한다**.
+                // 여기서 곧바로 undelegate하면 창이 어느 space에도 속하지 못해 WindowServer가 숨겨 버리고,
+                // 해제 연출(체크·맨 노치로 닫힘)과 이후 라이브 액티비티가 통째로 사라진다.
+                // space 분리는 presentation이 nil이 되는 순간(아래 "잠금 space에서 복귀" 분기)에 단 한 번 한다.
+                lockReassertWork?.cancel()
+                lockReassertWork = nil
                 lockReassertAttempts = 0
             }
             return
@@ -284,21 +317,46 @@ final class NotchController: ObservableObject {
             return
         }
 
+        let wasLock = (windowMode == .lock)
         undelegateLockSpace(panel)
         lockReassertAttempts = 0
 
         let wasNormal = (windowMode == .normal)
         windowMode = .normal
         panel.level = Self.normalLevel
+        panel.alphaValue = 1.0
         panel.collectionBehavior = Self.behavior
         let extra = lyricBarVisible
         lyricExtraInPanel = extra
+
+        if wasLock {
+            // v2.3.1 — 잠금 space에서 막 돌아온 순간.
+            // 위임 해제 직후 창은 어느 space에도 속하지 않은 채로 남기 쉬워서(v2.3.0까지의 버그)
+            // 해제 뒤 노치가 통째로 사라졌다. 창을 한 번 내렸다가 다시 올려(orderOut → orderFrontRegardless)
+            // 현재 데스크톱 space에 확실히 재등록하고, 컴팩트 프레임을 바로 적용한 뒤
+            // 0.08초 · 0.25초 뒤에도 다시 앞으로 올려 WindowServer가 창을 놓지 않게 한다.
+            auxSettleWork?.cancel()
+            auxSettleWork = nil
+            if expanded {
+                applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
+            } else if let currentAux = aux {
+                applyFrame(auxWindowFrame(currentAux), force: true)
+            } else {
+                applyFrame(NotchGeometry.compactPanelFrame(metrics, lyricBarVisible: extra), force: true)
+            }
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+            markUnlockReopen()
+            schedulePostUnlockReassert()
+            AppLogger.shared.log("잠금 해제 완료 → 노치 창을 데스크톱 space로 복귀 (frame \(NSStringFromRect(panel.frame)))")
+            return
+        }
 
         if expanded {
             applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
             panel.orderFrontRegardless()
         } else if let currentAux = aux {
-            applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: currentAux), force: !wasNormal)
+            applyFrame(auxWindowFrame(currentAux), force: !wasNormal)
             panel.orderFrontRegardless()
         } else {
             // 보조 알약이 접히는 중(중간 창 유지 중)에는 창을 아직 줄이지 않는다 — 다 접힌 뒤 scheduleAuxSettle이 줄인다.
@@ -318,6 +376,7 @@ final class NotchController: ObservableObject {
         if wingContentHidden { wingContentHidden = false }
         expandBlur = 0
         clearAuxState()
+        cancelPostUnlockReassert()
         if let p = panel { undelegateLockSpace(p) }
         lockReassertAttempts = 0
         windowMode = .hidden
@@ -381,6 +440,73 @@ final class NotchController: ObservableObject {
             delegateLockSpace(panel)
         } else {
             scheduleLockReassert()
+        }
+    }
+
+    // MARK: - 잠금 해제 후 창 복귀 재확인 (v2.3.1)
+
+    /// 잠금 해제에서 돌아온 직후, 컴팩트 노치가 expand 스프링으로 다시 열리도록 표시한다.
+    private func markUnlockReopen() {
+        unlockReopenActive = true
+        unlockReopenResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.unlockReopenResetWork = nil
+                self.unlockReopenActive = false
+            }
+        }
+        unlockReopenResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    /// 해제 직후 WindowServer가 창을 다시 숨기지 않도록 0.08초 · 0.25초 두 번 더 앞으로 올려 확인한다.
+    private func schedulePostUnlockReassert() {
+        postUnlockReassertWork?.cancel()
+        postUnlockReassertWork = nil
+        postUnlockSession += 1
+        postUnlockReassertStep = 0
+        runPostUnlockReassert(session: postUnlockSession)
+    }
+
+    private func runPostUnlockReassert(session: Int) {
+        let delays: [TimeInterval] = [0.08, 0.25]
+        guard postUnlockReassertStep < delays.count else { return }
+        let delay = delays[postUnlockReassertStep]
+        postUnlockReassertStep += 1
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.postUnlockSession == session else { return }
+                self.postUnlockReassertWork = nil
+                self.reassertNormalVisibility()
+                self.runPostUnlockReassert(session: session)
+            }
+        }
+        postUnlockReassertWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelPostUnlockReassert() {
+        postUnlockReassertWork?.cancel()
+        postUnlockReassertWork = nil
+        postUnlockSession += 1
+        postUnlockReassertStep = 0
+    }
+
+    /// 정착 확인 — 창이 아직 화면에 없거나 가려졌으면 데스크톱 space에 다시 등록한다.
+    private func reassertNormalVisibility() {
+        guard windowMode == .normal, let panel = panel, let settings = settings, let locks = locks else { return }
+        guard settings.showNotch, !locks.displayAsleep, locks.presentation == nil else { return }
+        panel.alphaValue = 1.0
+        panel.level = Self.normalLevel
+        let onScreen = panel.isVisible && panel.occlusionState.contains(.visible)
+        if !onScreen {
+            panel.collectionBehavior = Self.behavior
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+            AppLogger.shared.log("해제 후 노치 창 재확인 → 다시 앞으로 (isVisible=\(panel.isVisible))")
+        } else {
+            panel.orderFrontRegardless()
         }
     }
 
@@ -486,6 +612,15 @@ final class NotchController: ObservableObject {
         }
     }
 
+    /// 날개 숨김을 애니메이션 없이 즉시 해제한다 — 접힘·취소 순간에 큰 아트·스펙트럼이
+    /// 곧바로 보이는 상태에서 모핑을 시작해야 이중상 없이 한 흐름으로 이어진다.
+    private func resetWingContentHiddenImmediately() {
+        guard wingContentHidden else { return }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { wingContentHidden = false }
+    }
+
     func collapse() {
         // 펼침 대기 중에 접어 달라고 하면 펼치지 않고 날개만 되돌린다.
         if expandWork != nil {
@@ -500,9 +635,18 @@ final class NotchController: ObservableObject {
         wingRevealWork = nil
         blurWork?.cancel()
         blurWork = nil
-        guard expanded else { return }
+        guard expanded else {
+            // v2.3.1: 펼침이 막 시작된 직후(날개 집어넣기 0.075초)에 접혀도 날개가 숨은 채로 남지 않게
+            // 즉시(애니메이션 없이) 되돌린다.
+            resetWingContentHiddenImmediately()
+            return
+        }
         settleWork?.cancel()
         pinned = false
+        // v2.3.1: 접힘이 시작되는 순간 날개 숨김을 **즉시** 해제한다 — 큰 아트·스펙트럼이
+        // 펼친 카드 자리에서 접힌 날개 자리로 같은 스프링(NotchMotion.collapse)으로 끊김 없이
+        // 되돌아간다(v2.1 모핑 느낌). 늦게 되돌리면 두 개가 겹쳐 보이는 이중상이 생긴다.
+        resetWingContentHiddenImmediately()
         // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
         expandBlur = 0
         let m = metrics
@@ -511,7 +655,7 @@ final class NotchController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self, !self.expanded, self.windowMode == .normal else { return }
                 if let currentAux = self.aux {
-                    self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: currentAux), force: true)
+                    self.applyFrame(self.auxWindowFrame(currentAux), force: true)
                 } else {
                     self.applyFrame(NotchGeometry.compactPanelFrame(m, lyricBarVisible: barVisible), force: true)
                 }
@@ -578,8 +722,8 @@ final class NotchController: ObservableObject {
             auxHideWork = nil
             pendingAux = newAux
             if let current = aux {
-                let oldWidth = NotchGeometry.auxPillWidth(metrics, aux: current)
-                let newWidth = NotchGeometry.auxPillWidth(metrics, aux: newAux)
+                let oldWidth = auxPillWidth(current)
+                let newWidth = auxPillWidth(newAux)
                 if auxRevealed {
                     if oldWidth != newWidth {
                         withAnimation(newWidth >= oldWidth ? NotchMotion.expand : NotchMotion.collapse) { aux = newAux }
@@ -596,7 +740,7 @@ final class NotchController: ObservableObject {
                     }
                 }
                 if let panel = panel, windowMode == .normal, !expanded {
-                    applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
+                    applyFrame(auxWindowFrame(newAux), force: false)
                     panel.orderFrontRegardless()
                 }
             }
@@ -627,7 +771,7 @@ final class NotchController: ObservableObject {
                         self.aux = target
                     }
                     if let panel = self.panel {
-                        self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: target), force: false)
+                        self.applyFrame(self.auxWindowFrame(target), force: false)
                         panel.orderFrontRegardless()
                     }
                     // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
@@ -639,7 +783,7 @@ final class NotchController: ObservableObject {
                     // 그 사이 다른 경로로 이미 떠 있으면 내용만 갱신
                     withAnimation(NotchMotion.hudContentSwap) { self.aux = target }
                     if let panel = self.panel {
-                        self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: target), force: false)
+                        self.applyFrame(self.auxWindowFrame(target), force: false)
                         panel.orderFrontRegardless()
                     }
                     self.auxRevealed = true
@@ -693,7 +837,7 @@ final class NotchController: ObservableObject {
                 }
                 // 알약이 줄어드는 동안에도 가사 알약·HUD 높이가 잘리지 않도록, 세로는 최종 높이 이상의 중간 창을 쓴다.
                 let finalFrame = NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: barVisible)
-                let dismissedFrame = NotchGeometry.auxWindowFrame(self.metrics, aux: dismissedAux)
+                let dismissedFrame = self.auxWindowFrame(dismissedAux)
                 let interimWidth = max(dismissedFrame.width, finalFrame.width)
                 let interimHeight = max(dismissedFrame.height, finalFrame.height)
                 let interim = CGRect(x: finalFrame.midX - interimWidth / 2,

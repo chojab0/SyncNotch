@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.3.0"
+    static let appVersion = "2.3.1"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.2: 엄격한 제목 검증 이전에 캐시된 오매칭 가사를 자동 폐기).
@@ -92,6 +92,8 @@ enum SettingsKey {
     static let showNotch = "showNotch"
     static let showLyricBar = "showLyricBar"
     static let hudEnabled = "hudEnabled"
+    static let hudStyle = "hudStyle"
+    static let hudShowPercent = "hudShowPercent"
     static let lockScreenMode = "lockScreenMode"
     static let expandOnHover = "expandOnHover"
     static let spectrumEnabled = "spectrumEnabled"

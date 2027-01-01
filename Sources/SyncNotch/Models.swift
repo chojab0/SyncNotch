@@ -93,6 +93,32 @@ enum LockScreenMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 음량·밝기 HUD 스타일 (v2.3.1).
+enum HUDStyle: String, CaseIterable, Identifiable {
+    /// 기본 — 하드웨어 노치 아래 슬림 캡슐 진행 막대가 더 내려오는 초슬림 대칭 알약.
+    case standard = "standard"
+    /// 인라인 — 노치 높이 그대로 한 줄, 오른쪽 날개에 진행 막대(+ %)가 나란히 들어가는 초소형 알약.
+    case inline = "inline"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .standard: return "기본"
+        case .inline: return "인라인"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .standard:
+            return "초슬림 대칭 알약 — 왼쪽 동적 아이콘 · 오른쪽 숫자 %, 하드웨어 노치 바로 아래 슬림 캡슐 진행 막대."
+        case .inline:
+            return "한 줄 인라인 — 노치 높이 그대로, 왼쪽 아이콘 · 오른쪽 날개에 진행 막대와 %가 나란히 들어가요. 아래 여백 없이 더 콤팩트해요."
+        }
+    }
+}
+
 /// 스펙트럼 색상 모드.
 enum SpectrumColorMode: String, CaseIterable, Identifiable {
     case album = "album"

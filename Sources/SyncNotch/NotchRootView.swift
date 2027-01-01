@@ -52,13 +52,15 @@ struct NotchRootView: View {
         // (postUnlockClosed, 약 0.20초) 다시 라이브 액티비티로 스프링 열린다.
         let postUnlockClosed = lockPres?.stage == .postUnlockClosed
         let width: CGFloat = expanded ? m.expandedWidth
-            : (postUnlockClosed ? m.notchWidth : NotchGeometry.auxPillWidth(m, aux: aux))
-        let auxHeight = NotchGeometry.auxPillHeight(m, aux: aux)
+            : (postUnlockClosed ? m.notchWidth
+               : NotchGeometry.auxPillWidth(m, aux: aux, hudStyle: settings.hudStyle, hudShowPercent: settings.hudShowPercent))
+        let auxHeight = NotchGeometry.auxPillHeight(m, aux: aux, hudStyle: settings.hudStyle)
         let height: CGFloat = expanded
             ? NotchGeometry.expandedShapeHeight(m, lyricExtra: extra)
             : auxHeight
         let radius: CGFloat = expanded ? (m.hasNotch ? 32 : 26)
-            : (postUnlockClosed ? (m.hasNotch ? 12 : m.notchHeight / 2) : NotchGeometry.auxCornerRadius(m, aux: aux))
+            : (postUnlockClosed ? (m.hasNotch ? 12 : m.notchHeight / 2)
+               : NotchGeometry.auxCornerRadius(m, aux: aux, hudStyle: settings.hudStyle, hudShowPercent: settings.hudShowPercent))
         let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch)
         let layout = PillLayout(width: width, height: height, radius: radius)
         // 잠금 중(.locked/.unlocking/.flash/.postUnlockClosed)에는 컴팩트 내용을 숨긴다.
@@ -70,6 +72,10 @@ struct NotchRootView: View {
         // v2.3: 펼침이 시작되면 접힌 날개의 작은 앨범 아트·스펙트럼을 먼저 집어넣고(wingContentHidden),
         // 잠시 뒤 알약이 커지면서 큰 카드가 드러난다.
         let musicVisible = aux == nil && revealed && lockPres == nil && !controller.wingContentHidden
+        // v2.3.1: 펼친 카드 내용은 **펼쳐져 있고 HUD·잠금 연출이 덮지 않을 때만** 보인다.
+        // HUD 알약은 `hudExtraHeight`(+15pt)만큼 더 내려오기 때문에, 카드가 살아 있으면
+        // 진행 막대 아래로 제목 윗글자가 비친다 — HUD·잠금 순간에는 즉시 opacity 0으로 숨긴다.
+        let expandedContentVisible = expanded && aux == nil && lockPres == nil
 
         return ZStack(alignment: .top) {
             // v2.3: 엣지 라이트가 켜져 있으면 검은 알약 바로 뒤에 노치 랩 글로우를 그린다.
@@ -96,6 +102,10 @@ struct NotchRootView: View {
                                   spectrum: spectrum, palette: palette, metrics: m)
                     .frame(width: m.expandedWidth, height: height, alignment: .top)
                     .blur(radius: controller.expandBlur)
+                    .opacity(expandedContentVisible ? 1 : 0)
+                    // HUD·잠금 연출이 덮는 순간에는 페이드 없이 즉시 숨겨 제목이 절대 비치지 않는다 (v2.3.1).
+                    .transaction(value: aux != nil) { t in if aux != nil { t.disablesAnimations = true } }
+                    .transaction(value: lockPres != nil) { t in if lockPres != nil { t.disablesAnimations = true } }
                     .allowsHitTesting(expanded)
 
                 // 앨범 아트·스펙트럼: 접힘 ↔ 펼침에서 같은 지속 뷰가 실제로 이동·확대/축소된다.
@@ -114,7 +124,7 @@ struct NotchRootView: View {
                                value: musicVisible)
 
                 if let aux = aux {
-                    AuxNotchView(aux: aux, metrics: m)
+                    AuxNotchView(aux: aux, metrics: m, settings: settings)
                         .frame(width: width, height: height, alignment: .top)
                         .opacity(revealed ? 1 : 0)
                         .scaleEffect(revealed ? 1 : 0.92)
@@ -140,7 +150,7 @@ struct NotchRootView: View {
         // 애플 다이나믹 아일랜드 실제 스프링 커브:
         // 펼침은 살짝 탄성 오버슈트(response 0.35 · damping 0.72),
         // 접힘은 실제 노치보다 좁아지지 않도록 오버슈트 없이 빠르게 정착(response 0.32 · damping 0.96).
-        .animation(expanded ? NotchMotion.expand : NotchMotion.collapse,
+        .animation((expanded || controller.unlockReopenActive) ? NotchMotion.expand : NotchMotion.collapse,
                    value: layout)
     }
 }
@@ -156,11 +166,12 @@ private struct PillLayout: Equatable {
 struct AuxNotchView: View {
     let aux: PillAux
     let metrics: NotchMetrics
+    @ObservedObject var settings: SettingsStore
 
     var body: some View {
         switch aux {
         case .hud(let toast):
-            HudNotchView(toast: toast, metrics: metrics)
+            HudNotchView(toast: toast, metrics: metrics, style: settings.hudStyle, showPercent: settings.hudShowPercent)
         case .device(let notice):
             DeviceConnectNotchView(notice: notice, metrics: metrics)
         case .charging(let notice):
@@ -169,21 +180,27 @@ struct AuxNotchView: View {
     }
 }
 
-/// 음량·밝기 HUD (v2.3 · 초슬림 대칭 다이나믹 아일랜드):
-/// - 총폭 `notchWidth + 96pt` (날개 48pt씩) — 메뉴 막대 아이콘 쪽으로 절대 넓어지지 않는다.
-/// - 왼쪽 날개: 음량/밝기에 따라 바뀌는 선명한 SF Symbol (speaker.slash/wave.1/2/3 · sun.min/max)
-/// - 오른쪽 날개: 고정폭(tabular) 숫자 % — 둥근 모서리 안에 넉넉히 들어간다.
-/// - 하드웨어 노치 바로 아래: 알약 안쪽을 좌우 16pt 여백으로 가로지르는 슬림 캡슐 진행 막대.
+/// 음량·밝기 HUD (v2.3.1 · 스타일 선택 + % 표시 설정):
+/// - **기본(`.standard`)**: 초슬림 대칭 다이나믹 아일랜드 — 총폭 `notchWidth + 96pt`, 왼쪽 동적 SF Symbol,
+///   오른쪽 숫자 %, 하드웨어 노치 바로 아래 슬림 캡슐 진행 막대(+15pt).
+/// - **인라인(`.inline`)**: 노치 높이 그대로의 한 줄 — 왼쪽 아이콘, 오른쪽 날개에 진행 막대와 %가 나란히.
+/// - **% 숨김(`showPercent == false`)**: 숫자를 숨기고 막대가 양쪽 날개 폭을 넓게 채운다.
 struct HudNotchView: View {
     let toast: HUDToast
     let metrics: NotchMetrics
+    var style: HUDStyle = .standard
+    var showPercent: Bool = true
+
+    private var wingWidth: CGFloat {
+        NotchGeometry.hudWingWidth(metrics, style: style, showPercent: showPercent)
+    }
 
     private var width: CGFloat {
-        max(metrics.compactWidth, metrics.notchWidth + NotchGeometry.hudWingWidth * 2)
+        max(metrics.compactWidth, metrics.notchWidth + wingWidth * 2)
     }
 
     private var height: CGFloat {
-        metrics.notchHeight + NotchGeometry.hudExtraHeight
+        style == .inline ? metrics.notchHeight : metrics.notchHeight + NotchGeometry.hudExtraHeight
     }
 
     private var fraction: CGFloat {
@@ -201,33 +218,55 @@ struct HudNotchView: View {
     /// 오른쪽 날개 안쪽 여백 — 둥근 오른쪽 모서리와 % 숫자가 겹치지 않는다.
     private let percentTrailingPadding: CGFloat = 9
 
+    private var percentText: some View {
+        Text("\(Int(toast.value.rounded()))%")
+            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.88))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
     var body: some View {
-        VStack(spacing: 0) {
-            // 노치 좌우 날개 높이 영역: 왼쪽 아이콘 · 가운데 하드웨어 노치 자리 · 오른쪽 %
+        switch style {
+        case .inline:
+            inlineBody
+        case .standard:
+            standardBody
+        }
+    }
+
+    // MARK: 기본 — 노치 아래 슬림 캡슐 진행 막대
+
+    private var standardBody: some View {
+        let sidePadding: CGFloat = showPercent ? NotchGeometry.hudBarSidePadding : 8
+        return VStack(spacing: 0) {
+            // 노치 좌우 날개 높이 영역: 왼쪽 아이콘 · 가운데 하드웨어 노치 자리 · 오른쪽 %(설정 시)
             HStack(spacing: 0) {
                 Image(systemName: iconName)
                     .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.96))
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: NotchGeometry.hudWingWidth, height: metrics.notchHeight)
+                    .frame(width: wingWidth, height: metrics.notchHeight)
 
                 Color.clear
                     .frame(width: metrics.notchWidth, height: 1)
 
-                Text("\(Int(toast.value.rounded()))%")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(width: NotchGeometry.hudWingWidth - percentTrailingPadding, alignment: .trailing)
-                    .padding(.trailing, percentTrailingPadding)
-                    .frame(height: metrics.notchHeight)
+                if showPercent {
+                    percentText
+                        .frame(width: wingWidth - percentTrailingPadding, alignment: .trailing)
+                        .padding(.trailing, percentTrailingPadding)
+                        .frame(height: metrics.notchHeight)
+                } else {
+                    Color.clear
+                        .frame(width: wingWidth, height: metrics.notchHeight)
+                }
             }
             .frame(width: width, height: metrics.notchHeight)
 
             Spacer(minLength: 0)
 
-            // 하드웨어 노치 바로 아래 — 알약 안쪽을 좌우 16pt 여백으로 가로지르는 캡슐 진행 막대
+            // 하드웨어 노치 바로 아래 — 알약 안쪽을 가로지르는 캡슐 진행 막대 (% 숨김 시 더 넓게)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
@@ -239,8 +278,49 @@ struct HudNotchView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .frame(width: width - NotchGeometry.hudBarSidePadding * 2, height: NotchGeometry.hudBarHeight)
+            .frame(width: width - sidePadding * 2, height: NotchGeometry.hudBarHeight)
             .padding(.bottom, 5)
+        }
+        .frame(width: width, height: height)
+        .animation(.easeOut(duration: 0.12), value: toast.value)
+    }
+
+    // MARK: 인라인 — 노치 높이 그대로 한 줄, 오른쪽 날개에 진행 막대(+ %)
+
+    private var inlineBody: some View {
+        HStack(spacing: 0) {
+            Image(systemName: iconName)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.96))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: wingWidth, height: metrics.notchHeight)
+
+            Color.clear
+                .frame(width: metrics.notchWidth, height: 1)
+
+            HStack(spacing: 5) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(0.24))
+                            .frame(height: NotchGeometry.hudInlineBarHeight)
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(0.96))
+                            .frame(width: max(NotchGeometry.hudInlineBarHeight, geo.size.width * fraction),
+                                   height: NotchGeometry.hudInlineBarHeight)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                }
+                .frame(height: NotchGeometry.hudInlineBarHeight)
+
+                if showPercent {
+                    percentText
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                }
+            }
+            .padding(.leading, showPercent ? 2 : 8)
+            .padding(.trailing, 8)
+            .frame(width: wingWidth, height: metrics.notchHeight)
         }
         .frame(width: width, height: height)
         .animation(.easeOut(duration: 0.12), value: toast.value)

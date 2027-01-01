@@ -10,6 +10,10 @@ final class SettingsStore: ObservableObject {
     @Published var showNotch: Bool { didSet { defaults.set(showNotch, forKey: SettingsKey.showNotch) } }
     @Published var showLyricBar: Bool { didSet { defaults.set(showLyricBar, forKey: SettingsKey.showLyricBar) } }
     @Published var hudEnabled: Bool { didSet { defaults.set(hudEnabled, forKey: SettingsKey.hudEnabled) } }
+    /// 음량·밝기 HUD 스타일 — 기본 / 인라인 (v2.3.1).
+    @Published var hudStyle: HUDStyle { didSet { defaults.set(hudStyle.rawValue, forKey: SettingsKey.hudStyle) } }
+    /// HUD에 숫자 % 표시 여부 (v2.3.1, 기본 켬).
+    @Published var hudShowPercent: Bool { didSet { defaults.set(hudShowPercent, forKey: SettingsKey.hudShowPercent) } }
     @Published var lockScreenMode: LockScreenMode { didSet { defaults.set(lockScreenMode.rawValue, forKey: SettingsKey.lockScreenMode) } }
     @Published var expandOnHover: Bool { didSet { defaults.set(expandOnHover, forKey: SettingsKey.expandOnHover) } }
     @Published var spectrumEnabled: Bool { didSet { defaults.set(spectrumEnabled, forKey: SettingsKey.spectrumEnabled) } }
@@ -43,6 +47,8 @@ final class SettingsStore: ObservableObject {
         showNotch = defaults.object(forKey: SettingsKey.showNotch) as? Bool ?? true
         showLyricBar = defaults.object(forKey: SettingsKey.showLyricBar) as? Bool ?? true
         hudEnabled = defaults.object(forKey: SettingsKey.hudEnabled) as? Bool ?? true
+        hudStyle = HUDStyle(rawValue: defaults.string(forKey: SettingsKey.hudStyle) ?? "") ?? .standard
+        hudShowPercent = defaults.object(forKey: SettingsKey.hudShowPercent) as? Bool ?? true
         lockScreenMode = LockScreenMode(rawValue: defaults.string(forKey: SettingsKey.lockScreenMode) ?? "") ?? .notchUI
         expandOnHover = defaults.object(forKey: SettingsKey.expandOnHover) as? Bool ?? true
         spectrumEnabled = defaults.object(forKey: SettingsKey.spectrumEnabled) as? Bool ?? true

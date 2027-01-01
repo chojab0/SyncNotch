@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
-        liveWallpaper.configure(engine: engine)
+        liveWallpaper.configure(engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
 

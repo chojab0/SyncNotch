@@ -133,6 +133,10 @@ enum NotchGeometry {
     /// HUD 진행 막대 캡슐 두개.
     static let hudBarHeight: CGFloat = 4.5
     static let hudBarSidePadding: CGFloat = 16
+    /// v2.3.1: 인라인 HUD — 한 줄(노치 높이 그대로)에 오른쪽 날개로 막대(+ %)가 들어간다.
+    static let hudInlineBarHeight: CGFloat = 4.5
+    /// 인라인 HUD 날개 폭 — % 숫자까지 넣을 때는 벌리고, 숨기면 기본 48pt와 같게 유지한다.
+    static let hudInlineWingWithPercent: CGFloat = 78
     /// 기기 연결 알림: 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름+"연결됨".
     static let deviceLeftWingWidth: CGFloat = 78
     static let deviceRightWingWidth: CGFloat = 148
@@ -145,11 +149,20 @@ enum NotchGeometry {
         return false
     }
 
-    static func auxPillWidth(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
+    /// v2.3.1: HUD 스타일·% 표시 설정에 따른 날개 폭 (양쪽 대칭 — 하드웨어 노치가 화면 중앙에 그대로 맞는다).
+    static func hudWingWidth(_ m: NotchMetrics, style: HUDStyle, showPercent: Bool) -> CGFloat {
+        switch style {
+        case .standard: return hudWingWidth
+        case .inline: return showPercent ? hudInlineWingWithPercent : hudWingWidth
+        }
+    }
+
+    static func auxPillWidth(_ m: NotchMetrics, aux: PillAux?, hudStyle: HUDStyle = .standard, hudShowPercent: Bool = true) -> CGFloat {
         guard let aux = aux else { return m.compactWidth }
         switch aux {
         case .hud:
-            return max(m.compactWidth, m.notchWidth + hudWingWidth * 2)
+            let wing = hudWingWidth(m, style: hudStyle, showPercent: hudShowPercent)
+            return max(m.compactWidth, m.notchWidth + wing * 2)
         case .device:
             return max(m.compactWidth, m.notchWidth + deviceLeftWingWidth + deviceRightWingWidth)
         case .charging:
@@ -157,21 +170,24 @@ enum NotchGeometry {
         }
     }
 
-    /// 보조 알약의 높이 — HUD만 하드웨어 노치 아래로 15pt 더 내려와 진행 막대를 담는다.
-    static func auxPillHeight(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
-        if auxIsHUD(aux) { return m.notchHeight + hudExtraHeight }
+    /// 보조 알약의 높이 — 기본 HUD만 하드웨어 노치 아래로 15pt 더 내려와 진행 막대를 담는다.
+    /// 인라인 HUD는 노치 높이 그대로(한 줄)다.
+    static func auxPillHeight(_ m: NotchMetrics, aux: PillAux?, hudStyle: HUDStyle = .standard) -> CGFloat {
+        if auxIsHUD(aux) { return hudStyle == .inline ? m.notchHeight : m.notchHeight + hudExtraHeight }
         return m.notchHeight
     }
 
-    /// 보조 알약의 아래 모서리 반경 (노치 기기: HUD 16pt · 나머지 12pt / 노치 없는 기기: 완전 캡슐).
-    static func auxCornerRadius(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
-        let height = auxPillHeight(m, aux: aux)
-        if m.hasNotch { return auxIsHUD(aux) ? hudCornerRadius : 12 }
+    /// 보조 알약의 아래 모서리 반경 (노치 기기: 기본 HUD 16pt · 인라인 HUD·나머지 12pt / 노치 없는 기기: 완전 캡슐).
+    static func auxCornerRadius(_ m: NotchMetrics, aux: PillAux?, hudStyle: HUDStyle = .standard, hudShowPercent: Bool = true) -> CGFloat {
+        let height = auxPillHeight(m, aux: aux, hudStyle: hudStyle)
+        if m.hasNotch { return (auxIsHUD(aux) && hudStyle == .standard) ? hudCornerRadius : 12 }
         return height / 2
     }
 
     /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 윗면에 고정, 좌우 40pt 여유 포함).
-    static func auxWindowFrame(_ m: NotchMetrics, aux: PillAux?) -> CGRect {
-        panelFrame(m, pillWidth: auxPillWidth(m, aux: aux), pillHeight: auxPillHeight(m, aux: aux))
+    static func auxWindowFrame(_ m: NotchMetrics, aux: PillAux?, hudStyle: HUDStyle = .standard, hudShowPercent: Bool = true) -> CGRect {
+        panelFrame(m,
+                   pillWidth: auxPillWidth(m, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent),
+                   pillHeight: auxPillHeight(m, aux: aux, hudStyle: hudStyle))
     }
 }

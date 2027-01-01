@@ -456,7 +456,21 @@ struct AudioSectionView: View {
 
             SettingsCard {
                 SettingsCardTitle(title: "노치 HUD", systemImage: "capsule.fill")
-                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 멈춰 있던 노치 내용이 먼저 쏙 접힌 뒤, 초슬림 대칭 알약(노치 폭 + 96pt, 메뉴 막대를 절대 침범하지 않음)이 펼쳐져 왼쪽에는 동적 아이콘, 오른쪽에는 고정폭 숫자 %, 하드웨어 노치 바로 아래에는 슬림 캡슐 진행 막대를 보여 주고 1.5초 뒤 다시 원래 노치로 돌아와요.", isOn: $settings.hudEnabled)
+                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 멈춰 있던 노치 내용이 먼저 쏙 접힌 뒤, 초슬림 대칭 알약이 펼쳐져 왼쪽에는 동적 아이콘, 오른쪽에는 숫자 %(설정 시), 하드웨어 노치 바로 아래에는 슬림 캡슐 진행 막대를 보여 주고 1.5초 뒤 다시 원래 노치로 돌아와요.", isOn: $settings.hudEnabled)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("HUD 스타일")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Picker("", selection: $settings.hudStyle) {
+                        ForEach(HUDStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    SettingsNoteText(settings.hudStyle.detail)
+                }
+                SettingsToggleRow(title: "숫자 % 표시", subtitle: "끄면 HUD에서 퍼센트 숫자를 숨기고 진행 막대가 알약 너비를 더 넓게 채워요. 기본·인라인 두 스타일 모두에 적용해요.", isOn: $settings.hudShowPercent)
                 HStack(spacing: 8) {
                     SettingsButton(title: "음량 HUD 미리보기", systemImage: "speaker.wave.2.fill") {
                         system.previewHUD(.volume, value: 55)

@@ -12,10 +12,11 @@ final class LockScreenManager: ObservableObject {
         enum Stage: Equatable {
             case locked
             case unlocking
-            /// 흰 체크 플래시 + 해제 모핑
+            /// 흰 체크 플래시 (v2.3.1: 0.34초 내내 또렷하게 보이고 빈 대기 없음)
             case flash
-            /// v2.3: 해제 직후 — 날개를 모두 비운 맨 하드웨어 노치로 잠깐(약 0.20초) 닫혀 쉬는 단계.
-            /// 이 뒤에 presentation = nil이 되면서 살아 있는 라이브 액티비티(음악 아트·스펙트럼)가 스프링으로 다시 열린다.
+            /// v2.3.1: 해제 직후 — 날개를 모두 비운 맨 하드웨어 노치까지 매끄럽게(0.28초) 닫혀 쉬는 단계.
+            /// 이 뒤에 presentation = nil이 되면서 노치 창이 데스크톱 space로 확실히 돌아오고,
+            /// 살아 있는 라이브 액티비티(음악 아트·스펙트럼)가 스프링으로 다시 열린다.
             case postUnlockClosed
         }
 
@@ -186,26 +187,30 @@ final class LockScreenManager: ObservableObject {
         }
     }
 
+    /// v2.3.1 — 끊김 없는 해제 리듬 (빈 대기 없음):
+    /// - `.unlocking` 0.42초: 자물쇠가 열리고 Touch ID / 비밀번호가 순백으로 완료
+    /// - `.flash` 0.34초: 흰 체크가 내내 또렷하게 보인다 (예전처럼 0.16초에 꺼져 0.44초를 비우지 않는다)
+    /// - `.postUnlockClosed` 0.28초: 알약이 맨 하드웨어 노치(`m.notchWidth`)까지 매끄럽게 닫힌다
+    /// - `nil`: 노치 창이 데스크톱 space로 확실히 돌아와(`orderFrontRegardless` + 정착 재확인)
+    ///   라이브 액티비티(음악 아트·스펙트럼)가 스프링으로 다시 열린다.
     private func beginUnlockSequence(biometric: Bool, isPreview: Bool) {
         generation += 1
         let gen = generation
         presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview)
-        // 흰색 잠금 해제 완료 연출(≈0.46초) 뒤, 흰 체크 플래시와 함께 알약이 컴팩트 노치로 이어진다.
-        schedule(after: 0.46, generation: gen) { [weak self] in
+        let unlockingDuration: TimeInterval = 0.42
+        let flashDuration: TimeInterval = 0.34
+        let closedDuration: TimeInterval = 0.28
+        schedule(after: unlockingDuration, generation: gen) { [weak self] in
             guard let self = self, var p = self.presentation else { return }
             p.stage = .flash
             self.presentation = p
         }
-        // 해제 모핑 스프링(seamless: response 0.32 · damping 0.96)이 마지막 픽셀까지
-        // 정착할 시간(0.60초)을 남겨 두고, 체크 플래시를 끝내고 **맨 노치로 완전히 닫는 단계**로 넘어간다.
-        schedule(after: 0.46 + 0.60, generation: gen) { [weak self] in
+        schedule(after: unlockingDuration + flashDuration, generation: gen) { [weak self] in
             guard let self = self, var p = self.presentation else { return }
             p.stage = .postUnlockClosed
             self.presentation = p
         }
-        // 맨 노치로 닫혀 쉬는 휴식 박자(0.20초) 뒤 presentation을 비워
-        // 살아 있는 라이브 액티비티(음악 아트·스펙트럼, 앞으로 추가될 활동)가 스프링으로 다시 열린다.
-        schedule(after: 0.46 + 0.60 + 0.20, generation: gen) { [weak self] in
+        schedule(after: unlockingDuration + flashDuration + closedDuration, generation: gen) { [weak self] in
             guard let self = self else { return }
             self.presentation = nil
         }
