@@ -72,9 +72,12 @@ final class WallpaperSyncController: ObservableObject {
             statusText = "노래를 재생하면 앨범 아트로 바탕화면을 바꿔요."
             return
         }
-        if trackKey == lastKey && isActive { return }
+        // 같은 곡이라도 앨범 아트가 늦게 도착하면 다시 렌더링한다 (그라데이션 폴백에 머물지 않게).
+        let artToken = artwork.map { ObjectIdentifier($0).hashValue } ?? 0
+        let effectiveKey = "\(trackKey)|\(artToken)"
+        if effectiveKey == lastKey && isActive { return }
 
-        lastKey = trackKey
+        lastKey = effectiveKey
         generation += 1
         let gen = generation
         workTask?.cancel()
