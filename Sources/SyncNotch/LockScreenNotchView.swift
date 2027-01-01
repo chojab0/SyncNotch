@@ -1,4 +1,60 @@
 import SwiftUI
+import Foundation
+
+// MARK: - v2.4.3 오답 흔들림 + 애플 레드 플래시 곡선
+
+/// 잠금 화면 인증 실패(지문 불일치·비밀번호 오답) 때 노치 알약과 지문/비밀번호 연출에 쓰는
+/// 수학 곡선을 한 곳에 모아 둔다.
+///
+/// - 흔들림: `dx(t) = 12.0 * exp(-6.2 * t) * sin(2 * π * 4.6 * t)` for `t ∈ [0, 0.58]`초.
+///   처음에는 활발하게(±9pt 안팎) 좌우로 움직이다가 지수가 감쇠하며 0.58초에 정확히 0으로 멈춘다
+///   (준우가 그린 손그림 감쇠 사인 곡선 그대로).
+/// - 레드 플래시: 흔들리는 0.58초 내내 애플 레드(`#FF453A`)로 꽉차게 유지하다가,
+///   그 뒤 0.42초 동안 부드럽게(smoothstep) 원래 기본색(애주르 블루 / 흰색)으로 돌아온다.
+enum LockScreenAuthFeedback {
+    typealias RGB = (r: Double, g: Double, b: Double)
+
+    /// Apple 시스템 레드 — #FF453A.
+    static let appleRedRGB: RGB = (r: 1.0, g: 69.0 / 255.0, b: 58.0 / 255.0)
+    static let whiteRGB: RGB = (r: 1.0, g: 1.0, b: 1.0)
+    static let appleRed = Color(red: 1.0, green: 69.0 / 255.0, blue: 58.0 / 255.0)
+
+    static let shakeDuration: Double = 0.58
+    static let shakeAmplitude: Double = 12.0
+    static let shakeDecay: Double = 6.2
+    static let shakeFrequency: Double = 4.6
+    static let redHoldDuration: Double = 0.58
+    static let redFadeDuration: Double = 0.42
+    /// 전체 연출(흔들림 + 레드 잦아듬) 길이 = 1.0초.
+    static let totalDuration: Double = 1.0
+
+    /// t초 시점의 가로 흔들림 변위(pt). t가 범위를 벗어나면 0.
+    static func shakeOffset(at date: Date, failureDate: Date?) -> CGFloat {
+        guard let start = failureDate else { return 0 }
+        let t = date.timeIntervalSince(start)
+        guard t >= 0, t <= shakeDuration else { return 0 }
+        return CGFloat(shakeAmplitude * exp(-shakeDecay * t) * sin(2.0 * .pi * shakeFrequency * t))
+    }
+
+    /// 0…1 — 흔들림 구간 안인지(레드 강도 계산과 같은 시간축).
+    static func redAmount(at date: Date, failureDate: Date?) -> Double {
+        guard let start = failureDate else { return 0 }
+        let t = date.timeIntervalSince(start)
+        guard t >= 0 else { return 0 }
+        if t <= redHoldDuration { return 1.0 }
+        if t >= totalDuration { return 0 }
+        let p = (t - redHoldDuration) / redFadeDuration
+        let smooth = p * p * (3.0 - 2.0 * p)
+        return 1.0 - smooth
+    }
+
+    static func mix(_ a: RGB, _ b: RGB, _ t: Double) -> Color {
+        let k = min(1.0, max(0.0, t))
+        return Color(red: a.r + (b.r - a.r) * k,
+                     green: a.g + (b.g - a.g) * k,
+                     blue: a.b + (b.b - a.b) * k)
+    }
+}
 
 /// 잠금 화면 노치 연출 v2.2 — **iPhone Duo Touch ID 애니메이션**.
 /// (YouTube `SDeponkMKzE` — “Touch ID and Airplane Mode animations on iPhone Duo.” by ShoesTuber 를
@@ -26,6 +82,10 @@ struct LockScreenNotchView: View {
     let presentation: LockScreenManager.LockPresentation
     let metrics: NotchMetrics
     let palette: NotchPalette
+    /// v2.4.3 — 오답 흔들림 시각(`authFailureDate`)과 키 입력 감지 상태(`typedWhileLocked`)를 읽는다.
+    @ObservedObject var locks: LockScreenManager
+    /// v2.4.3 — '키 입력 시 비밀번호 애니메이션으로 전환' 설정값.
+    var autoSwitchToPasswordOnType: Bool = true
 
     private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
 
@@ -59,6 +119,8 @@ struct LockScreenNotchView: View {
                 Spacer(minLength: 0)
 
                 // 오른쪽: iPhone Duo Touch ID 지문 / 비밀번호 글리프 → 해제 순간 흰 체크
+                // v2.4.3: 잠금 중 키 입력이 감지되면(autoSwitchToPasswordOnType) Touch ID 소나 대신
+                // 비밀번호 마스크 글리프로 부드럽게 교차 전환한다.
                 ZStack {
                     if stage == .flash {
                         Image(systemName: "checkmark.circle.fill")
@@ -66,12 +128,26 @@ struct LockScreenNotchView: View {
                             .foregroundStyle(Color.white)
                             .symbolEffect(.bounce, value: stage)
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
-                    } else if presentation.biometric {
-                        TouchIDDuoView(active: stage == .locked, completing: stage == .unlocking)
-                            .transition(.opacity)
                     } else {
-                        PasswordMaskField(active: stage == .locked)
-                            .transition(.opacity)
+                        let showPassword = !presentation.biometric
+                            || (autoSwitchToPasswordOnType && locks.typedWhileLocked && stage == .locked)
+                        let failureDate: Date? = stage == .locked ? locks.authFailureDate : nil
+                        ZStack {
+                            TouchIDDuoView(
+                                active: stage == .locked && !showPassword,
+                                completing: stage == .unlocking && presentation.biometric,
+                                failureDate: failureDate
+                            )
+                            .opacity((presentation.biometric && !showPassword) ? 1.0 : 0.0)
+
+                            PasswordMaskField(
+                                active: stage == .locked && showPassword,
+                                failureDate: failureDate
+                            )
+                            .opacity(showPassword ? 1.0 : 0.0)
+                        }
+                        .animation(.easeInOut(duration: 0.32), value: showPassword)
+                        .transition(.opacity)
                     }
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
@@ -143,12 +219,16 @@ struct ApplePadlockView: View {
 struct TouchIDDuoView: View {
     let active: Bool
     let completing: Bool
+    /// v2.4.3 — 인증 실패 순간이면 지문·소나 링을 애플 레드(#FF453A)로 물들이고 잦아든다.
+    var failureDate: Date? = nil
 
     @State private var startDate: Date = Date()
 
     /// 영상에서 잰 색 — 기본 블루 RGB(2,123,196) / 하이라이트 시안 RGB(4,238,255).
-    private static let baseBlue = Color(red: 0.047, green: 0.482, blue: 0.784)
-    private static let glowCyan = Color(red: 0.165, green: 0.925, blue: 1.000)
+    private static let baseBlueRGB: LockScreenAuthFeedback.RGB = (r: 0.047, g: 0.482, b: 0.784)
+    private static let glowCyanRGB: LockScreenAuthFeedback.RGB = (r: 0.165, g: 0.925, b: 1.000)
+    /// 오답 플래시 때 소나 링에 쓰는 밝은 레드 — 기본 레드보다 한 톤 밝아 링이 계속 눈에 보인다.
+    private static let redGlowRGB: LockScreenAuthFeedback.RGB = (r: 1.000, g: 0.560, b: 0.500)
     private static let glyphSize: CGFloat = 17
     /// 시안 펄스가 지문 중심에서 바깥 능선까지 퍼지는 주기(초) — 영상 펄스 주기 ≈ 0.95초.
     private static let pulsePeriod: Double = 0.95
@@ -158,26 +238,29 @@ struct TouchIDDuoView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active && !completing)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-            glyph(elapsed: elapsed)
+            glyph(elapsed: elapsed, date: timeline.date)
         }
         .frame(width: 30, height: 30)
         .onAppear { startDate = Date() }
     }
 
-    private func glyph(elapsed: Double) -> some View {
+    private func glyph(elapsed: Double, date: Date) -> some View {
         let intro = Self.easedOut(min(1.0, elapsed / 0.42))
         let blur = CGFloat((1.0 - intro) * 5.0)
         let scale = CGFloat(0.86 + 0.14 * intro)
         let opacity = intro
+        let red = LockScreenAuthFeedback.redAmount(at: date, failureDate: failureDate)
+        let baseColor = LockScreenAuthFeedback.mix(Self.baseBlueRGB, LockScreenAuthFeedback.appleRedRGB, red)
+        let glowColor = LockScreenAuthFeedback.mix(Self.glowCyanRGB, Self.redGlowRGB, red)
 
         return ZStack {
             Image(systemName: "touchid")
                 .font(.system(size: Self.glyphSize, weight: .medium))
-                .foregroundStyle(Self.baseBlue)
+                .foregroundStyle(baseColor)
 
             Image(systemName: "touchid")
                 .font(.system(size: Self.glyphSize, weight: .medium))
-                .foregroundStyle(Self.glowCyan)
+                .foregroundStyle(glowColor)
                 .mask { pulseMask(elapsed: elapsed) }
 
             Image(systemName: "touchid")
@@ -189,6 +272,7 @@ struct TouchIDDuoView: View {
         .scaleEffect(completing ? 1.06 : scale, anchor: .center)
         .blur(radius: completing ? 0 : blur)
         .opacity(completing ? 1 : opacity)
+        .shadow(color: LockScreenAuthFeedback.appleRed.opacity(0.55 * red), radius: 7)
         .animation(.spring(response: 0.26, dampingFraction: 0.76), value: completing)
     }
 
@@ -230,6 +314,8 @@ struct TouchIDDuoView: View {
 /// 네 글자를 나란히 나열하지 않고, 한 자리(dial)에서 페이드 인 → 머룸 → 페이드 아웃으로 교체된다.
 struct PasswordMaskField: View {
     let active: Bool
+    /// v2.4.3 — 인증 실패 순간이면 글리프를 애플 레드(#FF453A)로 물들이고 잦아든다.
+    var failureDate: Date? = nil
     private let glyphs = ["@", "#", "$", "%", "^", "&", "!", "*"]
     /// 글자 하나가 머무는 주기(초) — 페이드 인/아웃 포함.
     private let glyphPeriod: Double = 0.46
@@ -243,11 +329,15 @@ struct PasswordMaskField: View {
             let fadeIn = min(1.0, phase / 0.30)
             let fadeOut = min(1.0, max(0.0, 1.0 - phase) / 0.30)
             let opacity = active ? min(fadeIn, fadeOut) : 0.0
+            let red = LockScreenAuthFeedback.redAmount(at: timeline.date, failureDate: failureDate)
+            let glyphColor = LockScreenAuthFeedback.mix(LockScreenAuthFeedback.whiteRGB,
+                                                        LockScreenAuthFeedback.appleRedRGB, red)
 
             Text(glyph(for: cycle))
                 .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.white.opacity(opacity))
+                .foregroundStyle(glyphColor.opacity(opacity))
                 .scaleEffect(0.86 + 0.14 * CGFloat(opacity))
+                .shadow(color: LockScreenAuthFeedback.appleRed.opacity(0.6 * red * opacity), radius: 6)
                 .frame(width: 18, height: 18)
         }
     }

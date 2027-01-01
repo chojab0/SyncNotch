@@ -47,6 +47,10 @@ final class SettingsStore: ObservableObject {
     @Published var lockScreenNowPlayingEnabled: Bool { didSet { defaults.set(lockScreenNowPlayingEnabled, forKey: SettingsKey.lockScreenNowPlayingEnabled) } }
     /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 표시 (v2.4.0 — 기본 켜짐).
     @Published var lockScreenNowPlayingShowLyrics: Bool { didSet { defaults.set(lockScreenNowPlayingShowLyrics, forKey: SettingsKey.lockScreenNowPlayingShowLyrics) } }
+    /// 잠금화면 인증 실패 시 오답 흔들림 + 애플 레드 플래시 (v2.4.3 — 기본 켜짐).
+    @Published var lockScreenAuthFailureShakeEnabled: Bool { didSet { defaults.set(lockScreenAuthFailureShakeEnabled, forKey: SettingsKey.lockScreenAuthFailureShakeEnabled) } }
+    /// 잠금 중 키 입력 시 Touch ID → 비밀번호 마스크 애니메이션으로 전환 (v2.4.3 — 기본 켜짐).
+    @Published var lockScreenAutoSwitchToPasswordOnType: Bool { didSet { defaults.set(lockScreenAutoSwitchToPasswordOnType, forKey: SettingsKey.lockScreenAutoSwitchToPasswordOnType) } }
     /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — 왼쪽 아래 / 가운데 아래(기본) / 오른쪽 아래).
     @Published var lockScreenCardPosition: LockCardPosition { didSet { defaults.set(lockScreenCardPosition.rawValue, forKey: SettingsKey.lockScreenCardPosition) } }
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
@@ -89,6 +93,8 @@ final class SettingsStore: ObservableObject {
         edgeGlowShowOnNotch = defaults.object(forKey: SettingsKey.edgeGlowShowOnNotch) as? Bool ?? false
         lockScreenNowPlayingEnabled = defaults.object(forKey: SettingsKey.lockScreenNowPlayingEnabled) as? Bool ?? true
         lockScreenNowPlayingShowLyrics = defaults.object(forKey: SettingsKey.lockScreenNowPlayingShowLyrics) as? Bool ?? true
+        lockScreenAuthFailureShakeEnabled = defaults.object(forKey: SettingsKey.lockScreenAuthFailureShakeEnabled) as? Bool ?? true
+        lockScreenAutoSwitchToPasswordOnType = defaults.object(forKey: SettingsKey.lockScreenAutoSwitchToPasswordOnType) as? Bool ?? true
         lockScreenCardPosition = LockCardPosition(rawValue: defaults.string(forKey: SettingsKey.lockScreenCardPosition) ?? "") ?? .center
         lockScreenCardBottomOffset = min(240, max(24, defaults.object(forKey: SettingsKey.lockScreenCardBottomOffset) as? Double ?? 64.0))
         wallpaperBackgroundStyle = WallpaperBackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.wallpaperBackgroundStyle) ?? "") ?? .fluidMesh

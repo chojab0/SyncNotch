@@ -534,6 +534,29 @@ struct LockSectionView: View {
                 SettingsNoteText(settings.lockScreenMode.detail)
             }
 
+            // v2.4.3 — 오답 흔들림 + 레드 플래시 · 키 입력 시 비밀번호 애니메이션 전환
+            SettingsCard {
+                SettingsCardTitle(title: "오답 흔들림 · 키 입력 감지", systemImage: "waveform.path")
+                SettingsToggleRow(
+                    title: "오답 흔들림 사용 (기본 켜짐)",
+                    subtitle: "지문 인식이 틀리거나 비밀번호가 틀리면 노치 알약이 좌우로 활발하게 흔들리다가 0.5초 뒤 잦아들며 멈추고, 지문(또는 비밀번호 글리프) 연출이 애플 레드(#FF453A)로 꽉 차게 빛났다가 원래 기본색으로 돌아와요. 잠금 중일 때만 macOS 로그에서 Touch ID 불일치(APEventTouchIDNoMatch)·잘못된 비밀번호(INCORRECT password)를 잠깐 지켜보고, 잠금을 풀면 그 즉시 감시 프로세스를 종료해 배터리를 쓰지 않아요. 로그가 가려져 아무것도 오지 않아도 조용히 넘어가요.",
+                    isOn: $settings.lockScreenAuthFailureShakeEnabled
+                )
+                HStack(spacing: 8) {
+                    SettingsButton(title: "오답 흔들림 미리보기", systemImage: "iphone.radiowaves.left.and.right", prominent: true) {
+                        actions.previewAuthFailure()
+                    }
+                    Spacer()
+                }
+                SettingsToggleRow(
+                    title: "키 입력 시 비밀번호 애니메이션으로 전환 (기본 켜짐)",
+                    subtitle: "잠금 중에 키보드로 아무 키나 누르면 노치 오른쪽 날개의 Touch ID 지문 소나가 비밀번호 마스크 글리프(@ → # → $ → %)로 부드럽게 바뀌어요. 잠금을 풀거나 12초 동안 키를 누르지 않으면 원래 기본 연출로 돌아와요.",
+                    isOn: $settings.lockScreenAutoSwitchToPasswordOnType
+                )
+                SettingsNoteText("키 입력 감지는 '언제 키를 눌렀는지'(CGEventSource.secondsSinceLastEventType(.keyDown))만 잠금 중에 0.25초 간격으로 확인해요 — 무슨 키를 눌렀는지는 전혀 읽지 않고 저장하지도 않아요. 키보드 입력 가로채기나 추가 권한도 필요 없어요.")
+                SettingsNoteText("오답 흔들림 곡선: dx(t) = 12.0 × exp(-6.2 × t) × sin(2π × 4.6 × t), t ∈ [0, 0.58]초 — 처음엔 활발하게 좌우로 움직이다가 지수가 감쇠하며 0으로 멈춰요. 미리보기는 맥을 잠그지 않고 약 2.5초간 잠금 연출을 보여 준 뒤 그 안에서 한 번 흔들려요.")
+            }
+
             SettingsCard {
                 SettingsCardTitle(title: "잠금화면 재생 카드 (리퀴드 글래스)", systemImage: "play.rectangle.on.rectangle")
                 SettingsToggleRow(

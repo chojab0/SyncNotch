@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.4.2"
+    static let appVersion = "2.4.3"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -125,6 +125,10 @@ enum SettingsKey {
     static let lockScreenNowPlayingEnabled = "lockScreenNowPlayingEnabled"
     /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 (v2.4.0, 기본 켜짐).
     static let lockScreenNowPlayingShowLyrics = "lockScreenNowPlayingShowLyrics"
+    /// 잠금화면 인증 실패(지문 불일치·비밀번호 오답) 시 노치 오답 흔들림 + 애플 레드 플래시 (v2.4.3, 기본 켜짐).
+    static let lockScreenAuthFailureShakeEnabled = "lockScreenAuthFailureShakeEnabled"
+    /// 잠금 중 키 입력을 감지하면 노치 오른쪽 날개를 Touch ID → 비밀번호 마스크 애니메이션으로 전환 (v2.4.3, 기본 켜짐).
+    static let lockScreenAutoSwitchToPasswordOnType = "lockScreenAutoSwitchToPasswordOnType"
     /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — leading / center(기본) / trailing).
     static let lockScreenCardPosition = "lockScreenCardPosition"
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).

@@ -30,14 +30,38 @@ final class LockScreenManager: ObservableObject {
     @Published private(set) var presentation: LockPresentation?
     @Published private(set) var biometricAvailable = LockScreenManager.detectBiometric()
 
+    // MARK: - v2.4.3 오답 흔들림 + 키 입력 → 비밀번호 전환
+
+    /// 잠금 화면 인증 실패(지문 불일치·비밀번호 오답)가 감지된 순간의 시각.
+    /// UI가 이 시각을 기준으로 0.58초 감쇠 사인 흔들림(dx)과 애플 레드 플래시를 그린다.
+    @Published private(set) var authFailureDate: Date?
+    /// 흔들림 + 레드 플래시가 진행 중인 동안 true (약 1.05초 뒤 스스로 false — TimelineView 정지).
+    @Published private(set) var authFailureActive = false
+    /// 잠금 중 키 입력이 감지되어 오른쪽 날개가 비밀번호 마스크 애니메이션으로 바뀐 상태.
+    /// 잠금 해제 시, 또는 마지막 키 입력 뒤 약 12초가 지나면 false로 돌아온다.
+    @Published private(set) var typedWhileLocked = false
+
     /// 현재 설정(잠금 화면 모드·노치 표시)을 읽어 오는 클로저.
     var modeProvider: () -> LockScreenMode = { .notchUI }
     var visibleProvider: () -> Bool = { true }
+    /// '오답 흔들림 사용' 설정 (v2.4.3 — 기본 true).
+    var shakeEnabledProvider: () -> Bool = { true }
+    /// '키 입력 시 비밀번호 애니메이션으로 전환' 설정 (v2.4.3 — 기본 true).
+    var autoSwitchProvider: () -> Bool = { true }
 
     private var distributedTokens: [NSObjectProtocol] = []
     private var workspaceTokens: [NSObjectProtocol] = []
     private var generation = 0
     private var started = false
+
+    // v2.4.3 — 잠금 중에만 살아 있는 감시 상태
+    private var lastAuthFailureAt: Date?
+    private var authFailureResetWork: DispatchWorkItem?
+    private var authLogProcess: Process?
+    private var authLogPipe: Pipe?
+    private var typingTimer: Timer?
+    private var lockBeganAt: Date?
+    private var typingActiveUntil: Date?
 
     func refreshBiometric() {
         biometricAvailable = Self.detectBiometric()
@@ -123,6 +147,10 @@ final class LockScreenManager: ObservableObject {
         reconcileWork?.cancel()
         reconcileWork = nil
         generation += 1
+        stopLockedWatchers()
+        authFailureResetWork?.cancel()
+        authFailureResetWork = nil
+        authFailureActive = false
         let dnc = DistributedNotificationCenter.default()
         for token in distributedTokens { dnc.removeObserver(token) }
         distributedTokens.removeAll()
@@ -143,11 +171,14 @@ final class LockScreenManager: ObservableObject {
         } else {
             presentation = nil
         }
+        lockBeganAt = Date()
+        startLockedWatchers()
         AppLogger.shared.log("화면 잠김 감지 → \(presentation == nil ? "숨김" : "노치 UI")")
     }
 
     private func handleScreenUnlocked() {
         isLocked = false
+        stopLockedWatchers()
         guard let current = presentation else { return }
         if current.isPreview {
             // 미리보기 도중 실제 해제 이벤트 → 미리보기 정리
@@ -172,6 +203,7 @@ final class LockScreenManager: ObservableObject {
             generation += 1
             presentation = nil
         }
+        startLockedWatchers()
     }
 
     // MARK: - 미리보기
@@ -222,6 +254,177 @@ final class LockScreenManager: ObservableObject {
                 guard let self = self, self.generation == gen else { return }
                 block()
             }
+        }
+    }
+
+    // MARK: - v2.4.3 오답 흔들림 (지문 불일치 · 비밀번호 오답)
+
+    /// 설정 변경 시 호출 — 잠금 중이면 감시 프로세스·키 입력 폴링을 새 설정에 맞게 다시 구성한다.
+    func authSettingsChanged() {
+        guard isLocked else { return }
+        startLockedWatchers()
+    }
+
+    /// '오답 흔들림 미리보기' — 지금 보이는 잠금 연출(없으면 미리보기를 먼저 띄움)에서
+    /// 흔들림 + 애플 레드 플래시를 한 번 재생한다.
+    func previewAuthFailure() {
+        if let p = presentation, p.stage == .locked {
+            triggerAuthFailure(force: true)
+            return
+        }
+        startPreview(biometric: biometricAvailable)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.presentation?.stage == .locked else { return }
+                self.triggerAuthFailure(force: true)
+            }
+        }
+    }
+
+    /// 오답 흔들림 + 레드 플래시를 시작한다. `force`가 아니면 0.45초 안의 중복 감지는 무시한다
+    /// (틀린 지문 하나가 로그 여러 줄로 여러 번 번쩍이지 않게).
+    private func triggerAuthFailure(force: Bool) {
+        let now = Date()
+        if !force, let last = lastAuthFailureAt, now.timeIntervalSince(last) < 0.45 { return }
+        lastAuthFailureAt = now
+        authFailureDate = now
+        authFailureActive = true
+        authFailureResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in self?.authFailureActive = false }
+        }
+        authFailureResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + LockScreenAuthFeedback.totalDuration + 0.05, execute: work)
+        AppLogger.shared.log("잠금 화면 인증 실패 → 오답 흔들림 + 레드 플래시")
+    }
+
+    private func handleAuthFailureLogLine() {
+        guard isLocked, shakeEnabledProvider() else { return }
+        guard let p = presentation, p.stage == .locked else { return }
+        triggerAuthFailure(force: false)
+    }
+
+    // MARK: - v2.4.3 잠금 중 감시 (잠금 해제 즉시 종료 → 0% 배터리)
+
+    private var showsLockNotch: Bool {
+        modeProvider() == .notchUI && visibleProvider()
+    }
+
+    private func startLockedWatchers() {
+        stopAuthLogStream()
+        if isLocked, shakeEnabledProvider(), showsLockNotch {
+            startAuthLogStream()
+        }
+        stopTypingPoll()
+        if isLocked, autoSwitchProvider(), showsLockNotch {
+            startTypingPoll()
+        } else {
+            typingActiveUntil = nil
+            typedWhileLocked = false
+        }
+    }
+
+    private func stopLockedWatchers() {
+        stopAuthLogStream()
+        stopTypingPoll()
+        typingActiveUntil = nil
+        lockBeganAt = nil
+        typedWhileLocked = false
+        lastAuthFailureAt = nil
+    }
+
+    /// 잠금 중에만 `/usr/bin/log stream`으로 Touch ID 불일치(`APEventTouchIDNoMatch`)와
+    /// 잘못된 비밀번호(`INCORRECT password`) 로그를 지켜본다. macOS가 막거나 아예 안 보내도
+    /// 조용히 넘어간다(크래시 없음). 잠금 해제 즉시 `terminate()`로 끈다.
+    private func startAuthLogStream() {
+        if let p = authLogProcess, p.isRunning { return }
+        stopAuthLogStream()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        process.arguments = [
+            "stream", "--style", "compact",
+            "--predicate",
+            "eventMessage CONTAINS[c] \"APEventTouchIDNoMatch\" OR eventMessage CONTAINS[c] \"INCORRECT password\""
+        ]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        var buffer = Data()
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            buffer.append(chunk)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer.subdata(in: buffer.startIndex..<newline)
+                buffer.removeSubrange(buffer.startIndex...newline)
+                guard let line = String(data: lineData, encoding: .utf8) else { continue }
+                let lower = line.lowercased()
+                if lower.contains("apeventtouchidnomatch") || lower.contains("incorrect password") {
+                    Task { @MainActor [weak self] in self?.handleAuthFailureLogLine() }
+                }
+            }
+        }
+        do {
+            try process.run()
+            authLogProcess = process
+            authLogPipe = pipe
+            AppLogger.shared.log("잠금 화면 인증 실패 감시 시작 (log stream)")
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            authLogProcess = nil
+            authLogPipe = nil
+            AppLogger.shared.log("인증 실패 감시를 시작하지 못했어요: \(error.localizedDescription)")
+        }
+    }
+
+    private func stopAuthLogStream() {
+        authLogPipe?.fileHandleForReading.readabilityHandler = nil
+        if let p = authLogProcess, p.isRunning {
+            p.terminate()
+        }
+        authLogProcess = nil
+        authLogPipe = nil
+    }
+
+    /// 잠금 중에만 0.25초 간격으로 "마지막 키 입력이 언제였는지"만 확인한다 —
+    /// 무슨 키를 눌렀는지(키 값)는 전혀 읽지 않는다: `CGEventSource.secondsSinceLastEventType(.keyDown)`.
+    private func startTypingPoll() {
+        stopTypingPoll()
+        if lockBeganAt == nil { lockBeganAt = Date() }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pollTyping() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        typingTimer = timer
+    }
+
+    private func stopTypingPoll() {
+        typingTimer?.invalidate()
+        typingTimer = nil
+    }
+
+    private func pollTyping() {
+        guard isLocked, autoSwitchProvider() else {
+            stopTypingPoll()
+            typingActiveUntil = nil
+            typedWhileLocked = false
+            return
+        }
+        let now = Date()
+        let sinceLastKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        let lockedFor = now.timeIntervalSince(lockBeganAt ?? now)
+        // 잠금이 시작된 뒤에 누른 키만 인정한다(잠그기 직전에 누른 키가 1초 안에 남아 있어도 무시).
+        let keyFresh = sinceLastKey.isFinite
+            && sinceLastKey >= 0
+            && sinceLastKey <= 1.0
+            && sinceLastKey <= lockedFor + 0.35
+        if keyFresh {
+            typingActiveUntil = now.addingTimeInterval(12.0)
+            if !typedWhileLocked { typedWhileLocked = true }
+        } else if let until = typingActiveUntil, now >= until {
+            typingActiveUntil = nil
+            typedWhileLocked = false
         }
     }
 }

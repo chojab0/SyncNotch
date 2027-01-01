@@ -17,21 +17,46 @@ struct NotchRootView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            // 항상 마운트된 하나의 지속 알약(접힘 ↔ 펼침 ↔ HUD·연결·충전) — 잠금 중에도 그대로 살아 있다.
-            // 잠금 → 해제 → 컴팩트로 갈 때 창·알약·뷰를 새로 만들거나 바꿔 끼우지 않는다.
-            normalLayer
+        // v2.4.3: 인증 실패 흔들림이 진행되는 동안에만 60fps TimelineView로 알약 전체(검은 알약 + 잠금 아이콘)를
+        // 좌우로 흔든다. 평소에는 paused = true라 아무 비용이 없다.
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shakeAnimating)) { timeline in
+            ZStack(alignment: .top) {
+                // 항상 마운트된 하나의 지속 알약(접힘 ↔ 펼침 ↔ HUD·연결·충전) — 잠금 중에도 그대로 살아 있다.
+                // 잠금 → 해제 → 컴팩트로 갈 때 창·알약·뷰를 새로 만들거나 바꿔 끼우지 않는다.
+                normalLayer
 
-            // 잠금 연출은 같은 알약 위에 아이콘만 얹는다(알약 배경은 normalLayer의 검은 알약 하나뿐).
-            if let pres = activeLockPresentation {
-                LockScreenNotchView(presentation: pres, metrics: controller.metrics, palette: palette)
+                // 잠금 연출은 같은 알약 위에 아이콘만 얹는다(알약 배경은 normalLayer의 검은 알약 하나뿐).
+                if let pres = activeLockPresentation {
+                    LockScreenNotchView(
+                        presentation: pres,
+                        metrics: controller.metrics,
+                        palette: palette,
+                        locks: locks,
+                        autoSwitchToPasswordOnType: settings.lockScreenAutoSwitchToPasswordOnType
+                    )
                     .frame(width: controller.metrics.compactWidth, height: controller.metrics.notchHeight, alignment: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                     .transition(.identity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .offset(x: shakeDX(at: timeline.date))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// v2.4.3 — 잠금 상태에서 오답 흔들림 + 레드 플래시가 살아 있는 동안에만 true.
+    private var shakeAnimating: Bool {
+        guard controller.windowMode == .lock,
+              let pres = locks.presentation,
+              pres.stage == .locked,
+              locks.authFailureActive else { return false }
+        return true
+    }
+
+    private func shakeDX(at date: Date) -> CGFloat {
+        guard shakeAnimating else { return 0 }
+        return LockScreenAuthFeedback.shakeOffset(at: date, failureDate: locks.authFailureDate)
     }
 
     /// 지금 잠금 연출을 보여야 하는지 (잠금 또는 미리보기 · 해제 모핑 포함).

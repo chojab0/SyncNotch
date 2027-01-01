@@ -53,6 +53,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsActions {
     var previewLock: (Bool) -> Void
     var previewLockCard: () -> Void
+    /// v2.4.3 — '오답 흔들림 미리보기' (잠금 연출 위에서 흔들림 + 애플 레드 플래시 한 번).
+    var previewAuthFailure: () -> Void
     var startKeyboardClean: () -> Void
     var refreshLyrics: () -> Void
     var quit: () -> Void

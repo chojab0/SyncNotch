@@ -51,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 2) 잠금 화면 감시 + 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0)
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
         locks.visibleProvider = { [weak self] in self?.settings.showNotch ?? true }
+        // v2.4.3 — 오답 흔들림 + 키 입력 시 비밀번호 전환 설정
+        locks.shakeEnabledProvider = { [weak self] in self?.settings.lockScreenAuthFailureShakeEnabled ?? true }
+        locks.autoSwitchProvider = { [weak self] in self?.settings.lockScreenAutoSwitchToPasswordOnType ?? true }
         lockCard.configure(settings: settings, engine: engine, locks: locks, spectrum: spectrum, system: system)
         locks.start()
 
@@ -83,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actions = SettingsActions(
             previewLock: { [weak self] biometric in self?.locks.startPreview(biometric: biometric) },
             previewLockCard: { [weak self] in self?.lockCard.startPreview() },
+            previewAuthFailure: { [weak self] in self?.locks.previewAuthFailure() },
             startKeyboardClean: { [weak self] in self?.keyboardClean.activate() },
             refreshLyrics: { [weak self] in self?.engine.reloadLyrics() },
             quit: { NSApp.terminate(nil) },
@@ -170,6 +174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             .store(in: &cancellables)
+
+        // v2.4.3 — 잠금화면 오답 흔들림 · 키 입력 시 비밀번호 전환 설정이 바뀌면 잠금 중 감시를 다시 구성
+        settings.$lockScreenAuthFailureShakeEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.locks.authSettingsChanged() }
+        }.store(in: &cancellables)
+        settings.$lockScreenAutoSwitchToPasswordOnType.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.locks.authSettingsChanged() }
+        }.store(in: &cancellables)
     }
 
     // MARK: - 앱 수명

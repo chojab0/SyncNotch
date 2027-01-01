@@ -26,6 +26,24 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🔴 v2.4.3 하이라이트 — 오답 레드 흔들림 + 키보드 → 비밀번호 전환
+
+1. **지문·비밀번호가 틀리면 노치 알약이 좌우로 흔들림** (`LockScreenManager.swift` · `LockScreenNotchView.swift` · `NotchRootView.swift`)
+   - 감쇠 사인 곡선 그대로: **`dx(t) = 12.0 × exp(-6.2 × t) × sin(2π × 4.6 × t)`, `t ∈ [0, 0.58]`초** — 처음엔 활발하게(±9pt 안팎) 좌우로 움직이다가 지수가 감쇠하며 0.58초에 정확히 0으로 멈춘다.
+   - 잠금 중일 때만 `/usr/bin/log stream --style compact --predicate 'eventMessage CONTAINS[c] "APEventTouchIDNoMatch" OR eventMessage CONTAINS[c] "INCORRECT password"'` 프로세스를 띄워 Touch ID 불일치·비밀번호 오답을 지켜본다. **잠금 해제 즉시 `terminate()` → 잠금 해제 상태에서는 0% 배터리**. macOS가 로그를 막거나 안 보내도 조용히 넘어간다.
+   - 0.45초 디바운스로 한 번 틀린 지문이 로그 여러 줄로 여러 번 번쩍이지 않는다. 흔들림은 `TimelineView(.animation(paused:))`로 연출 중에만 60fps, 평소에는 정지.
+2. **동시에 지문/비밀번호 연출이 애플 레드(#FF453A)로 플래시**
+   - Touch ID 지문 베이스(애주르 블루)와 소나 펄스 링(시안)이 **Apple Red `#FF453A`**로 물들고, 비밀번호 모드에서는 `@ # $ %` 글리프가 흰색 → 레드로 물든다.
+   - 흔들리는 0.58초 동안 꽉 찬 레드 유지 → 그 뒤 0.42초 동안 smoothstep으로 원래 기본색으로 잦아든다(부드러운 레드 글로우 그림자 포함).
+3. **키보드로 아무 키나 누르면 Touch ID → 비밀번호 마스크 애니메이션으로 교차 전환**
+   - 잠금 중에만 0.25초 간격으로 **`CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)`** 만 폴링 — **언제 키를 눌렀는지만** 보고 **무슨 키인지는 전혀 읽지 않는다**(키로깅 없음 · 추가 권한 없음).
+   - 키 입력이 감지되면 오른쪽 날개가 0.32초 easeInOut으로 Touch ID 지문 소나 → 비밀번호 마스크 글리프(`@ → # → $ → %`)로 바뀐다. 잠금 해제 시, 또는 마지막 키 입력 뒤 약 12초가 지나면 기본 연출로 돌아온다.
+4. **새 설정 2개** (설정 → 잠금화면 → `오답 흔들림 · 키 입력 감지`)
+   - **`오답 흔들림 사용`**(`lockScreenAuthFailureShakeEnabled`, 기본 켜짐) + **`오답 흔들림 미리보기`** 버튼(맥을 잠그지 않고 약 2.5초 잠금 연출을 보여 준 뒤 그 안에서 한 번 흔들려요)
+   - **`키 입력 시 비밀번호 애니메이션으로 전환`**(`lockScreenAutoSwitchToPasswordOnType`, 기본 켜짐)
+
+---
+
 ## 🧊 v2.4.2 하이라이트 — 정품 Apple Liquid Glass 잠금 카드 (iOS 26 4행 1:1)
 
 1. **진짜 Apple Liquid Glass API** (`LockScreenNowPlayingView.swift`)
