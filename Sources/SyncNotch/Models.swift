@@ -127,6 +127,32 @@ enum HUDStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// 라이브 가사 바탕화면의 배경 스타일 (v2.4.0).
+enum WallpaperBackgroundStyle: String, CaseIterable, Identifiable {
+    /// 흐르는 색 메시 — 앨범 표지에서 뽑은 5색이 큰 물방울처럼 천천히 소용돌이치며 뒤섞여 흐른다(기본).
+    case fluidMesh = "fluidMesh"
+    /// 정적 블러 앨범 표지 — 예전의 꽉 차는 블러·채도 보정 사진 그대로.
+    case blurredCover = "blurredCover"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fluidMesh: return "흐르는 색 메시 · 애플뮤직 스타일"
+        case .blurredCover: return "정적 블러 앨범 표지"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .fluidMesh:
+            return "앨범 표지에서 뽑은 5가지 색이 큰 물방울처럼 천천히 소용돌이치며 뒤섞여 흐르는 색 메시 배경이에요(정적인 사진이 아니라 색이 살아 움직여요)."
+        case .blurredCover:
+            return "앨범 표지를 꽉 차게 블러·채도 보정한 정적 이미지를 배경으로 깔아요."
+        }
+    }
+}
+
 /// 스펙트럼 색상 모드.
 enum SpectrumColorMode: String, CaseIterable, Identifiable {
     case album = "album"

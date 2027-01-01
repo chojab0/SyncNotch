@@ -2,11 +2,13 @@ import Foundation
 import SwiftUI
 import CoreGraphics
 
-/// v2.3.3 — 라이브 가사 바탕화면의 **진짜 물결 왜곡(Metal `layerEffect`)** 셰이더 래퍼.
+/// v2.4.0 — 라이브 가사 바탕화면의 **진짜 물결 왜곡(Metal `layerEffect`)** 셰이더 래퍼.
 ///
 /// - `WaterRipple.metal`은 Xcode 빌드에서 앱 번들의 `Contents/Resources/default.metallib`로 컴파일된다.
 /// - SwiftUI의 `ShaderLibrary.default`(앱 번들 기본 Metal 라이브러리)에서 `syncnotchWaterRipple` 함수를
 ///   찾아 `layerEffect`로 적용한다.
+/// - v2.4.0: 기본 굴절 변위를 v2.3.3의 약 2.4배로 키우고, 강도(`strength` 0.2…2.0, 기본 1.2)를
+///   셰이더 인자로 넘겨 설정 슬라이더로 조절할 수 있다.
 /// - `default.metallib`이 번들에 없거나(비정상 실행 환경) 좌표가 아직 준비되지 않았으면 `nil`을 돌려주고,
 ///   화면은 효과 없이 원본 배경을 그대로 그린다 — 앱이 크래시하지 않는다.
 enum WaterRippleShader {
@@ -14,10 +16,13 @@ enum WaterRippleShader {
     static let functionName = "syncnotchWaterRipple"
     /// 파문 하나의 수명(초) — `LiveWallpaperRippleModel`의 drop.duration과 같다.
     static let lifetime: Double = 1.65
-    /// 셰이더가 원본 레이어에서 최대 ±15pt까지 샘플하므로 그보다 조금 넉넉한 경계 여유.
-    static let maxSampleOffset = CGSize(width: 18, height: 18)
+    /// 셰이더가 원본 레이어에서 최대 ±56pt까지 샘플하므로 그보다 조금 넉넉한 경계 여유.
+    static let maxSampleOffset = CGSize(width: 62, height: 62)
     /// 앨범 표지 모서리 반경 — 라이브 가사 바탕화면의 앨범 클립 모양(26pt)과 같다.
     static let albumCornerRadius: Double = 26
+    /// 물결 강도 기본값 · 범위 (설정 슬라이더 `wallpaperRippleStrength`와 같은 값).
+    static let defaultStrength: Double = 1.2
+    static let strengthRange: ClosedRange<Double> = 0.2...2.0
 
     /// 컴파일된 Metal 기본 라이브러리가 앱 번들 안에 실제로 있는지 (런타임 가드).
     static let isAvailable: Bool = {
@@ -30,7 +35,8 @@ enum WaterRippleShader {
                            drops: [LiveWallpaperRippleModel.Drop],
                            viewSize: CGSize,
                            albumFrame: CGRect,
-                           tint: SIMD3<Float>) -> Shader? {
+                           tint: SIMD3<Float>,
+                           strength: Double) -> Shader? {
         guard isAvailable, viewSize.width > 1, viewSize.height > 1,
               albumFrame.width > 1, albumFrame.height > 1 else { return nil }
         // 최신 파문 최대 4개 — 각 파문의 나이(초)를 float4로 넘긴다(비활성 슬롯은 -1).
@@ -38,6 +44,7 @@ enum WaterRippleShader {
         for (index, drop) in drops.suffix(4).enumerated() {
             ages[index] = Float(now - drop.born)
         }
+        let clampedStrength = Float(min(strengthRange.upperBound, max(strengthRange.lowerBound, strength)))
         let arguments: [Shader.Argument] = [
             .float2(Float(viewSize.width), Float(viewSize.height)),
             .float2(Float(albumFrame.midX), Float(albumFrame.midY)),
@@ -45,7 +52,8 @@ enum WaterRippleShader {
             .float(albumCornerRadius),
             .float4(ages.x, ages.y, ages.z, ages.w),
             .float(lifetime),
-            .float3(tint.x, tint.y, tint.z)
+            .float3(tint.x, tint.y, tint.z),
+            .float(clampedStrength)
         ]
         let function = ShaderFunction(library: .default, name: functionName)
         return Shader(function: function, arguments: arguments)

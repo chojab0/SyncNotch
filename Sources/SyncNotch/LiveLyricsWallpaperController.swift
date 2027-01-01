@@ -71,6 +71,23 @@ final class LiveWallpaperRippleModel: ObservableObject {
 /// 라이브 가사 바탕화면(“beatpaper” 느낌)의 화면 모델.
 /// PlayerEngine의 20fps position 틱을 그대로 구독하지 않고, 가사 줄·트랙·재생 상태가
 /// 실제로 바뀔 때만 @Published 값을 갱신해 전체 화면 SwiftUI가 불필요하게 다시 그려지지 않는다.
+/// 흐르는 색 메시(fluid mesh) 배경 전용 위상 시계 (v2.4.0).
+/// - 배경 레이어(`FluidMeshBackground`)만 이 값을 구독하므로 15–20fps로 배경만 천천히 소용돌이친다.
+/// - 음악 일시정지 · 잠금/화면 잠자기 · 창이 다른 앱에 완전히 가려짐(`occluded`) · 설정 OFF면
+///   컨트롤러가 타이머를 멈춰 위상이 그 자리에 그대로 머문다(0 fps).
+@MainActor
+final class FluidMeshClock: ObservableObject {
+    /// 현재 위상(라디안). 앞으로만 계속 증가한다.
+    @Published private(set) var phase: Double = 0
+    /// 초당 위상 변화량(rad/s) — 한 바퀴 약 30초(아주 천천히 소용돌이).
+    static let angularSpeed: Double = 0.21
+
+    func advance(by delta: Double) {
+        let twoPi = 2.0 * Double.pi
+        phase = (phase + delta * Self.angularSpeed).truncatingRemainder(dividingBy: twoPi)
+    }
+}
+
 @MainActor
 final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var title: String = ""
@@ -92,6 +109,20 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var rippleTintRGB: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
     /// 앨범 테두리에서 퍼지는 물방울 파문 (v2.3.3) — 배경 왜곡 레이어만이 이 객체를 구독한다.
     let ripples = LiveWallpaperRippleModel()
+    /// v2.4.0 — 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 (vibrant · top · bottom · left · right).
+    @Published var meshColors: [Color] = AlbumMeshPalette.fallback.colors.map { Color(nsColor: $0) }
+    /// v2.4.0 — 흐르는 색 메시의 느린 소용돌이 위상 시계 — 배경 레이어만 이 값을 구독한다.
+    let meshClock = FluidMeshClock()
+    /// v2.4.0 — 배경 스타일 (기본 흐르는 색 메시).
+    @Published var backgroundStyle: WallpaperBackgroundStyle = .fluidMesh
+    /// v2.4.0 — 흐르는 색 메시 움직임 ON/OFF (기본 켜짐). 끄면 그 자리에서 멈춘다.
+    @Published var motionEnabled: Bool = true
+    /// v2.4.0 — 물방울 물결 왜곡 ON/OFF (기본 켜짐).
+    @Published var rippleEnabled: Bool = true
+    /// v2.4.0 — 물결 왜곡 강도 (0.2…2.0, 기본 1.2).
+    @Published var rippleStrength: Double = 1.2
+    /// v2.4.0 — 바탕화면 창이 다른 앱 창에 **완전히 가려진** 상태. 가려진 동안 배경 애니메이션·물결 셰이더를 완전히 멈춘다.
+    @Published var occluded: Bool = false
 }
 
 /// 배경화면 바로 위·데스크톱 아이콘 바로 아래에 깔리는 클릭 통과 창.
@@ -110,6 +141,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
     let model = LiveLyricsWallpaperModel()
 
+    private weak var settings: SettingsStore?
     private weak var engine: PlayerEngine?
     private weak var spectrum: SpectrumEngine?
     private var windows: [LiveWallpaperWindow] = []
@@ -120,6 +152,12 @@ final class LiveLyricsWallpaperController: ObservableObject {
     private var ambientGeneration = 0
     private var lastAmbientKey = ""
     private var screenObserver: NSObjectProtocol?
+    /// v2.4.0 — 창 가려짐(occlusion) 관찰 토큰과 흐르는 색 메시 타이머.
+    private var occlusionTokens: [NSObjectProtocol] = []
+    private var meshTimer: Timer?
+    private var lastMeshTick: CFTimeInterval = 0
+    /// 흐르는 색 메시 구동 프레임 — 15–20fps (천천히 소용돌이치는 색은 18fps로 충분, 60fps 대비 GPU 3–4x 절약).
+    private static let meshFPS: Double = 18.0
 
     // v2.3.1: 물방울 파문 온셋 감지 상태
     private var previousBassEnergy: Double = 0
@@ -127,10 +165,49 @@ final class LiveLyricsWallpaperController: ObservableObject {
     /// 물방울이 떨어지는 듯한 여유 있는 간격(초) — 0.42~0.55초.
     private let rippleCooldown: TimeInterval = 0.48
 
-    func configure(engine: PlayerEngine, spectrum: SpectrumEngine) {
+    func configure(settings: SettingsStore, engine: PlayerEngine, spectrum: SpectrumEngine) {
         guard self.engine == nil else { return }
+        self.settings = settings
         self.engine = engine
         self.spectrum = spectrum
+
+        // v2.4.0 — 바탕화면 배경 옵션(색 메시 / 블러 표지 · 움직임 · 물결 왜곡 · 강도)을 모델에 연결
+        model.backgroundStyle = settings.wallpaperBackgroundStyle
+        model.motionEnabled = settings.wallpaperMotionEnabled
+        model.rippleEnabled = settings.wallpaperRippleEnabled
+        model.rippleStrength = min(2.0, max(0.2, settings.wallpaperRippleStrength))
+
+        settings.$wallpaperBackgroundStyle.receive(on: RunLoop.main).sink { [weak self] style in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.model.backgroundStyle != style { self.model.backgroundStyle = style }
+                self.updateMeshClock()
+            }
+        }.store(in: &cancellables)
+
+        settings.$wallpaperMotionEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.model.motionEnabled != on { self.model.motionEnabled = on }
+                self.updateMeshClock()
+            }
+        }.store(in: &cancellables)
+
+        settings.$wallpaperRippleEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.model.rippleEnabled != on { self.model.rippleEnabled = on }
+                if !on { self.model.ripples.clear() }
+            }
+        }.store(in: &cancellables)
+
+        settings.$wallpaperRippleStrength.receive(on: RunLoop.main).sink { [weak self] value in
+            Task { @MainActor [weak self] in
+                let clamped = min(2.0, max(0.2, value))
+                guard let self = self else { return }
+                if abs(self.model.rippleStrength - clamped) > 0.0001 { self.model.rippleStrength = clamped }
+            }
+        }.store(in: &cancellables)
 
         engine.$lyrics.receive(on: RunLoop.main).sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.syncLyricsState() }
@@ -152,9 +229,11 @@ final class LiveLyricsWallpaperController: ObservableObject {
         }.store(in: &cancellables)
 
         // 카라오케 와이프용 재생 헤드 — 20fps 위치(가사 오프셋 포함)를 활성 줄 뷰에만 흘려보낸다.
+        // v2.4.0: 바탕화면이 숨거나 가려졌을 때는 발행하지 않는다.
         engine.$lyricPosition.receive(on: RunLoop.main).sink { [weak self] pos in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
+                guard self.isActive, !self.suspended, !self.model.occluded else { return }
                 if abs(self.model.playhead.position - pos) > 0.0001 { self.model.playhead.position = pos }
             }
         }.store(in: &cancellables)
@@ -174,6 +253,13 @@ final class LiveLyricsWallpaperController: ObservableObject {
         engine.$albumPalette.receive(on: RunLoop.main).sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.scheduleAmbientIfNeeded()
+            }
+        }.store(in: &cancellables)
+
+        // v2.4.0 — 표지에서 뽑은 5색 팔레트 → 흐르는 색 메시 배경
+        engine.$albumMesh.receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateMeshColors()
             }
         }.store(in: &cancellables)
 
@@ -203,11 +289,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.artist != artist { model.artist = artist }
         if model.hasTrack != snap.isActive { model.hasTrack = snap.isActive }
         let playing = snap.state == .playing
-        if model.isPlaying != playing { model.isPlaying = playing }
+        let playingChanged = model.isPlaying != playing
+        if playingChanged { model.isPlaying = playing }
         // v2.3.1: 음악이 멈추면 물방울 파문도 즉시 멈춘다.
         if !playing { model.ripples.clear() }
         syncLyricsState()
         scheduleAmbientIfNeeded()
+        // v2.4.0: 일시정지하면 흐르는 색 메시도 그 자리에서 멈춘다(타이머 정지 → 0 fps).
+        if playingChanged { updateMeshClock() }
     }
 
     /// v2.3.2: 곡이 바뀌면 이전 곡의 가사를 **즉시** 지우고 활성 줄을 초기화한다.
@@ -228,8 +317,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
         let bass = bars[0] * 0.68 + bars[1] * 0.32
         let rise = bass - previousBassEnergy
         previousBassEnergy = bass
-        guard model.isPlaying, isActive, !suspended else {
-            model.ripples.clear()
+        // v2.4.0: 가려졌거나(occluded) 왜곡 설정이 꺼졌을 때는 파문을 만들지 않는다.
+        guard model.isPlaying, isActive, !suspended, !model.occluded, model.rippleEnabled else {
+            if !model.ripples.drops.isEmpty { model.ripples.clear() }
             return
         }
         let now = CACurrentMediaTime()
@@ -237,6 +327,75 @@ final class LiveLyricsWallpaperController: ObservableObject {
         guard isOnset, now - lastRippleSpawn >= rippleCooldown else { return }
         lastRippleSpawn = now
         model.ripples.spawn()
+    }
+
+    /// v2.4.0 — 표지에서 뽑은 5색 팔레트를 흐르는 색 메시 배경으로 옮긴다.
+    private func updateMeshColors() {
+        guard let engine = engine else { return }
+        let colors = engine.albumMesh.colors.map { Color(nsColor: $0) }
+        if model.meshColors != colors { model.meshColors = colors }
+    }
+
+    // MARK: - 흐르는 색 메시 시계 (v2.4.0 — 18fps, 가려지거나 멈추면 0 fps)
+
+    /// 지금 배경 색 메시가 소용돌이쳐야 하는지 — 켜져 있고 · 잠금/잠자기 아님 · 화면에 보이고 ·
+    /// 색 메시 스타일 · 움직임 ON · 음악 재생 중. 하나라도 빠지면 타이머를 끄고 그 자리에 머문다.
+    private var meshAnimating: Bool {
+        enabled && !suspended && isActive && !model.occluded
+            && model.backgroundStyle == .fluidMesh
+            && model.motionEnabled && model.isPlaying
+    }
+
+    private func updateMeshClock() {
+        if meshAnimating {
+            guard meshTimer == nil else { return }
+            lastMeshTick = CACurrentMediaTime()
+            let t = Timer(timeInterval: 1.0 / Self.meshFPS, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.meshTick()
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            meshTimer = t
+        } else {
+            meshTimer?.invalidate()
+            meshTimer = nil
+        }
+    }
+
+    private func meshTick() {
+        guard meshAnimating else {
+            updateMeshClock()
+            return
+        }
+        let now = CACurrentMediaTime()
+        let dt = min(0.12, max(0.0, now - lastMeshTick))
+        lastMeshTick = now
+        model.meshClock.advance(by: dt)
+    }
+
+    // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 배경은 0 fps)
+
+    private func observeOcclusion(of window: NSWindow) {
+        let token = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshOcclusion()
+            }
+        }
+        occlusionTokens.append(token)
+    }
+
+    /// 바탕화면 창이 하나도 보이지 않으면(다른 앱 창에 완전히 덮임·숨김) occluded = true.
+    private func refreshOcclusion() {
+        let anyVisible = windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+        let nowOccluded = !anyVisible
+        if model.occluded != nowOccluded { model.occluded = nowOccluded }
+        if nowOccluded && !model.ripples.drops.isEmpty { model.ripples.clear() }
+        updateMeshClock()
     }
 
     /// 앨범 팔레트의 밝은 색을 물결 왜곡의 옅은 스페큘러(코스틱) 하이라이트에 쓴다.
@@ -340,6 +499,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         } else {
             showWindows()
         }
+        updateMeshClock()
     }
 
     private func showWindows() {
@@ -348,6 +508,11 @@ final class LiveLyricsWallpaperController: ObservableObject {
         for w in windows { w.orderFrontRegardless() }
         if !isActive { isActive = true }
         updateRippleTint()
+        updateMeshColors()
+        // 창이 막 올라오면 occlusionState가 아직 안 갱신될 수 있어 잠시 뒤 한 번 더 확인한다.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            Task { @MainActor [weak self] in self?.refreshOcclusion() }
+        }
         statusText = "라이브 가사 바탕화면 표시 중 — 왼쪽 앨범 표지 · 오른쪽 실시간 가사"
         scheduleAmbientIfNeeded()
     }
@@ -356,6 +521,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         model.ripples.clear()
         for w in windows { w.orderOut(nil) }
         isActive = false
+        refreshOcclusion()
     }
 
     private func syncWindows() {
@@ -377,7 +543,12 @@ final class LiveLyricsWallpaperController: ObservableObject {
             w.contentView = nil
         }
         windows.removeAll()
+        let nc = NotificationCenter.default
+        for token in occlusionTokens { nc.removeObserver(token) }
+        occlusionTokens.removeAll()
         isActive = false
+        if model.occluded { model.occluded = false }
+        updateMeshClock()
     }
 
     /// 바탕화면 벽지 바로 위, 데스크톱 아이콘보다는 아래인 안전한 레벨.
@@ -412,12 +583,19 @@ final class LiveLyricsWallpaperController: ObservableObject {
         hosting.autoresizingMask = [.width, .height]
         w.contentView = hosting
         w.setFrame(frame, display: true)
+        // v2.4.0: 이 창이 다른 앱 창에 완전히 가려지면 배경 애니메이션·물결 셰이더를 0 fps로 멈춘다.
+        observeOcclusion(of: w)
         return w
     }
 
     func shutdown() {
         ambientTask?.cancel()
         ambientTask = nil
+        meshTimer?.invalidate()
+        meshTimer = nil
+        let nc = NotificationCenter.default
+        for token in occlusionTokens { nc.removeObserver(token) }
+        occlusionTokens.removeAll()
         if let o = screenObserver {
             NotificationCenter.default.removeObserver(o)
             screenObserver = nil
@@ -454,26 +632,25 @@ struct LiveLyricsWallpaperView: View {
             let artSide = min(leftW, size.height * 0.52)
             // 30–34pt — 두 줄까지 자연스럽게 감싸도록 조금 작게 (v2.3)
             let activeSize = min(34, max(28, size.width * 0.023))
+            let meshStyle = model.backgroundStyle == .fluidMesh
 
             ZStack {
-                // 1) 꽉 찬 블러 앨범 아트 배경 (이미 만들어 둔 앰비언트 이미지 — 정적)
-                //    v2.3.3: 저음 파문이 살아 있을 때만 이 배경 레이어에 **진짜 물결 왜곡(Metal layerEffect)**이
-                //    걸린다. 앨범 표지·제목·가사는 이 레이어 위에 따로 그려져 항상 선명하다.
-                AmbientWallpaperBackground(image: model.ambientImage, ripples: model.ripples,
-                                           albumFrame: albumFrame, tintRGB: model.rippleTintRGB,
-                                           viewSize: size)
+                // 1) 꽉 찬 배경 — v2.4.0: 기본은 앨범 5색이 천천히 소용돌이치는 **흐르는 색 메시**,
+                //    설정에서 바꾸면 예전의 정적 블러 앨범 표지. 어느 쪽이든 저음 파문이 살아 있을 때만
+                //    Metal `layerEffect`(진짜 물결 왜곡)가 이 배경 레이어에만 걸린다.
+                AmbientWallpaperBackground(model: model, ripples: model.ripples, albumFrame: albumFrame, viewSize: size)
 
-                // 2) 어두운 앰비언트 스크림 (가독성 + 무드)
+                // 2) 어두운 앰비언트 스크림 (가독성 + 무드) — 색 메시일 때는 색이 살아 있도록 조금 더 옅게
                 LinearGradient(
                     stops: [
-                        .init(color: Color.black.opacity(0.28), location: 0.0),
-                        .init(color: Color.black.opacity(0.20), location: 0.45),
-                        .init(color: Color.black.opacity(0.44), location: 1.0)
+                        .init(color: Color.black.opacity(meshStyle ? 0.20 : 0.28), location: 0.0),
+                        .init(color: Color.black.opacity(meshStyle ? 0.12 : 0.20), location: 0.45),
+                        .init(color: Color.black.opacity(meshStyle ? 0.36 : 0.44), location: 1.0)
                     ],
                     startPoint: .top, endPoint: .bottom
                 )
                 LinearGradient(
-                    colors: [Color.black.opacity(0.24), Color.clear, Color.black.opacity(0.28)],
+                    colors: [Color.black.opacity(meshStyle ? 0.16 : 0.24), Color.clear, Color.black.opacity(meshStyle ? 0.20 : 0.28)],
                     startPoint: .leading, endPoint: .trailing
                 )
 
@@ -666,7 +843,8 @@ struct LiveLyricsWallpaperView: View {
                                          rowHeight: layout.rowHeights[i],
                                          width: width,
                                          nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
-                                         spectrum: spectrum)
+                                         // v2.4.0: 바탕화면이 다른 앱 창에 가려지면 가사 호흡 구독을 끈다.
+                                         spectrum: model.occluded ? nil : spectrum)
                                     // v2.3.3: 줄마다 따로 `.id(...)`를 붙이지 않는다 — 바깥 VStack의 `.id(model.trackKey)`가
                                     // 곡이 바뀔 때 모든 줄과 카라오케 진행률을 깨끗이 새로 시작하게 해 준다.
                                     // (줄마다 별도 id를 붙이면 줄 전환 때마다 뷰가 다시 만들어져 한 프레임 튀는 끊김이 생겼다)
@@ -763,47 +941,112 @@ private struct AlbumFramePreferenceKey: PreferenceKey {
     }
 }
 
-/// v2.3.3 — 라이브 가사 바탕화면의 **정적 블러 배경 레이어**.
-/// - 저음 온셋 파문이 살아 있을 때만 60fps `TimelineView`로 Metal `layerEffect`(진짜 물결 왜곡)를 적용한다.
-/// - 왜곡은 이 배경 레이어에만 적용되므로 앨범 표지·제목·가사는 항상 선명하다.
-/// - 파문이 없거나 일시정지·잠금·설정 OFF면 `TimelineView`가 paused + `isEnabled: false`로 완전히 멈춘다(비용 0).
+/// v2.4.0 — 라이브 가사 바탕화면의 **배경 레이어**.
+/// - 기본 스타일은 표지 5색이 천천히 소용돌이치는 **흐르는 색 메시**(`FluidMeshBackground`),
+///   설정에서 바꾸면 예전의 정적 블러 앨범 표지.
+/// - 저음 온셋 파문이 살아 있고 화면에 보이며 설정이 켜져 있을 때만 60fps `TimelineView`로
+///   Metal `layerEffect`(진짜 물결 왜곡)를 적용한다 — 왜곡은 이 배경 레이어에만 적용되므로
+///   앨범 표지·제목·가사는 항상 선명하다.
+/// - 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `TimelineView`가 paused로 완전히 멈춘다(0 fps).
 /// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 원본 배경만 그린다 — 크래시 없음.
 private struct AmbientWallpaperBackground: View {
-    let image: NSImage?
+    @ObservedObject var model: LiveLyricsWallpaperModel
     @ObservedObject var ripples: LiveWallpaperRippleModel
     let albumFrame: CGRect
-    let tintRGB: SIMD3<Float>
     let viewSize: CGSize
 
     var body: some View {
         Group {
-            if let bg = image {
-                let base = Image(nsImage: bg)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: viewSize.width, height: viewSize.height)
-                    .clipped()
-                if WaterRippleShader.isAvailable {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: ripples.drops.isEmpty)) { timeline in
-                        let now = timeline.date.timeIntervalSinceReferenceDate
-                        if !ripples.drops.isEmpty,
-                           let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
-                                                                      viewSize: viewSize, albumFrame: albumFrame,
-                                                                      tint: tintRGB) {
-                            base.layerEffect(shader, maxSampleOffset: WaterRippleShader.maxSampleOffset, isEnabled: true)
-                        } else {
-                            base
-                        }
-                    }
+            if model.backgroundStyle == .fluidMesh {
+                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock, size: viewSize))
+            } else if let bg = model.ambientImage {
+                rippleApplied(
+                    Image(nsImage: bg)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: viewSize.width, height: viewSize.height)
+                        .clipped()
+                )
+            } else {
+                // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
+                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock, size: viewSize))
+            }
+        }
+    }
+
+    @ViewBuilder private func rippleApplied<Base: View>(_ base: Base) -> some View {
+        if WaterRippleShader.isAvailable && model.rippleEnabled {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: ripples.drops.isEmpty || model.occluded)) { timeline in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                if !model.occluded, !ripples.drops.isEmpty,
+                   let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
+                                                              viewSize: viewSize, albumFrame: albumFrame,
+                                                              tint: model.rippleTintRGB,
+                                                              strength: model.rippleStrength) {
+                    base.layerEffect(shader, maxSampleOffset: WaterRippleShader.maxSampleOffset, isEnabled: true)
                 } else {
                     base
                 }
-            } else {
-                LinearGradient(colors: [Color(hexValue: 0x14141C), Color(hexValue: 0x08080C)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .frame(width: viewSize.width, height: viewSize.height)
+            }
+        } else {
+            base
+        }
+    }
+}
+
+/// v2.4.0 — 앨범 표지에서 뽑은 5색(vibrant · top · bottom · left · right)이 큰 물방울처럼
+/// 천천히 소용돌이치며 뒤섞여 흐르는 **색 메시 배경** (애플 뮤직 풀스크린 스타일).
+/// - 정적인 블러 사진이 아니라 색들이 살아 움직인다 — Canvas 한 장에 5개의 부드러운 방사형
+///   그라데이션 블롭이 서로 다른 궤도·속도로 천천히 돌며 경계 없이 섞인다.
+/// - `FluidMeshClock`만 구독하므로 15–20fps로 이 배경 레이어만 다시 그린다(Metal 가속 Canvas).
+/// - 움직임 설정 OFF · 일시정지 · 가려짐이면 컨트롤러가 시계를 멈춰 위상이 그 자리에서 머문다.
+private struct FluidMeshBackground: View {
+    let colors: [Color]
+    @ObservedObject var clock: FluidMeshClock
+    let size: CGSize
+
+    private static let orbitX: [CGFloat] = [0.30, 0.34, 0.29, 0.36, 0.32]
+    private static let orbitY: [CGFloat] = [0.25, 0.30, 0.33, 0.22, 0.29]
+    private static let speed: [Double] = [1.00, -0.74, 0.58, -0.86, 0.67]
+    private static let radiusScale: [CGFloat] = [0.66, 0.58, 0.62, 0.56, 0.60]
+    private static let alpha: [Double] = [0.94, 0.82, 0.84, 0.74, 0.76]
+
+    private func color(at index: Int) -> Color {
+        guard !colors.isEmpty else { return Color(hexValue: 0x2A2A44) }
+        return colors[index % colors.count]
+    }
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let full = Path(CGRect(origin: .zero, size: canvasSize))
+            // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (top → bottom → vibrant)
+            context.fill(full, with: .linearGradient(
+                Gradient(colors: [color(at: 1), color(at: 2), color(at: 0)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
+            // 2) 큰 컬러 블롭 5개가 서로 다른 궤도·속도로 천천히 소용돌이치며 색을 섞는다
+            let phase = clock.phase
+            let maxSide = max(canvasSize.width, canvasSize.height)
+            for i in 0..<5 {
+                let a = phase * Self.speed[i] + Double(i) * 1.37
+                let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * Self.orbitX[i]
+                let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * Self.orbitY[i]
+                let breathe = 1.0 + 0.10 * sin(phase * 0.8 + Double(i) * 1.1)
+                let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
+                let c = color(at: i)
+                let alpha = Self.alpha[i]
+                let gradient = Gradient(stops: [
+                    .init(color: c.opacity(alpha), location: 0.0),
+                    .init(color: c.opacity(alpha * 0.58), location: 0.42),
+                    .init(color: c.opacity(0.0), location: 1.0)
+                ])
+                context.fill(full, with: .radialGradient(gradient,
+                                                         center: CGPoint(x: cx, y: cy),
+                                                         startRadius: 0,
+                                                         endRadius: radius))
             }
         }
+        .frame(width: size.width, height: size.height)
     }
 }
 

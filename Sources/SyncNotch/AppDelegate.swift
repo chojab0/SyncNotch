@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = PlayerEngine()
     let system = SystemControls()
     let locks = LockScreenManager()
+    let lockCard = LockScreenNowPlayingController()
     let login = LaunchAtLoginManager()
     let keyboardClean = KeyboardCleanController()
     let spectrum = SpectrumEngine()
@@ -33,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
-        liveWallpaper.configure(engine: engine, spectrum: spectrum)
+        liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
 
@@ -47,9 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in self?.engine.reloadLyrics() }
         }.store(in: &cancellables)
 
-        // 2) 잠금 화면 감시
+        // 2) 잠금 화면 감시 + 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0)
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
         locks.visibleProvider = { [weak self] in self?.settings.showNotch ?? true }
+        lockCard.configure(settings: settings, engine: engine, locks: locks, spectrum: spectrum)
         locks.start()
 
         // 3) 시스템 볼륨/밝기 + Apple Music + 스펙트럼
@@ -80,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 4) 컨트롤 & 설정 창
         let actions = SettingsActions(
             previewLock: { [weak self] biometric in self?.locks.startPreview(biometric: biometric) },
+            previewLockCard: { [weak self] in self?.lockCard.startPreview() },
             startKeyboardClean: { [weak self] in self?.keyboardClean.activate() },
             refreshLyrics: { [weak self] in self?.engine.reloadLyrics() },
             quit: { NSApp.terminate(nil) },
@@ -190,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.stop()
         system.stop()
         locks.stop()
+        lockCard.shutdown()
         notch.shutdown()
         statusBar?.setVisible(false)
     }
@@ -263,6 +267,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let previewPass = NSMenuItem(title: "미리보기: 비밀번호", action: #selector(previewPassword(_:)), keyEquivalent: "")
         previewPass.target = self
         lockMenu.addItem(previewPass)
+        let previewCard = NSMenuItem(title: "미리보기: 잠금화면 재생 카드", action: #selector(previewLockCard(_:)), keyEquivalent: "")
+        previewCard.target = self
+        lockMenu.addItem(previewCard)
         lockItem.submenu = lockMenu
         menu.addItem(lockItem)
 
@@ -319,6 +326,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func previewPassword(_ sender: Any?) {
         locks.startPreview(biometric: false)
+    }
+
+    @objc private func previewLockCard(_ sender: Any?) {
+        lockCard.startPreview()
     }
 
     @objc private func toggleKeyboardClean(_ sender: Any?) {

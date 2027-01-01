@@ -26,6 +26,27 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🆕 v2.4 하이라이트 — 잠금화면 리퀴드 글래스 재생 카드
+
+1. **잠금화면 리퀴드 글래스 Now Playing 카드** (`LockScreenNowPlayingView.swift` · `LockScreenNowPlayingController.swift`) — 아이폰 잠금 화면처럼 화면 아래 가운데(아래 여유 64pt · 폭 412pt · 모서리 24pt continuous)에 반투명 유리 카드가 스프링으로 떠오른다. macOS 27의 움직이는 배경·시계는 그대로 두고 그 앞에 카드만 얹는다(배경화면 토글은 건드리지 않음).
+   - 진짜 macOS 유리 재질 `NSVisualEffectView(.hudWindow · behindWindow · active)` + 옅은 다크 스크림 + 앨범 강조색 라디얼 틴트 + 유리 윗면 스페큘러 광택 + 얇은 흰색 모서리 스트로크 + `Color.white.opacity(0.24)` 안쪽 상단 하이라이트 헤어라인.
+   - **행 1**: 52pt 둥근 앨범 표지(cornerRadius 10) · 흰색 곡 제목 · 회색 가수 · 작은 6바 실시간 스펙트럼.
+   - **행 2**: 캡슐 진행 막대 · 경과(`0:58`) · 남은 시간(`-3:04`) — `PlayerEngine.position`을 20fps로 따라간다.
+   - **행 3**: `backward.fill` · 반투명 원형 `pause.fill/play.fill` · `forward.fill` · 즐겨찾기 `star` — `PlayerEngine` 명령에 바로 연결, `AppleBounceButtonStyle` 바운스.
+   - 카드 위: 설정이 켜져 있고 가사가 있으면 현재 구간 싱크 가사 한 줄(흰색 · 부드러운 페이드).
+   - 노치와 **같은** `NotchSkyLight` 잠금 화면 space(레벨 400)에 자기 창을 따로 붙이고, `isLocked && lockScreenNowPlayingEnabled && hasTrack`(일시정지 포함) 또는 미리보기일 때만 표시한다. 잠금 해제 즉시 페이드아웃(0.22초) → space 분리 → 창 내림·호스팅 뷰 해제로 데스크톱에 남지 않는다.
+2. **새 설정 2개** (설정 → 잠금화면): `잠금화면 재생 카드 (기본 켜짐)` · `카드 위에 싱크 가사 한 줄 (기본 켜짐)` + **`잠금화면 재생 카드 미리보기`** 버튼(약 3.2초, 맥을 잠그지 않고 카드만 보여 줌 — 홈 미리보기·메뉴 막대 잠금 화면 메뉴에도 있음).
+3. **더 물결다워진 Metal 물방울 왜곡** (`WaterRipple.metal` · `WaterRippleShader.swift`): 기본 굴절 변위를 v2.3.3의 약 2.4배(`11.5pt → 28pt`)로 키우고, 물결 밴드를 더 넓고 유기적으로(`sigma 24+16 → 34+24`), 본 파문 뒤를 따라오는 **두 번째 조화 파문(secondary trailing harmonic)**을 더해 물결이 겹겹이 출렁인다. 코스틱 마루 밝기도 ±15~19%로 살짝 올림(하드한 선 없음). 새 설정: **`물방울 물결 왜곡`**(`wallpaperRippleEnabled`, 기본 켜짐) · **`물결 강도`** 슬라이더(`wallpaperRippleStrength` 0.2…2.0x, 기본 **1.2x**).
+4. **애플뮤직 스타일 흐르는 색 메시 배경** (`FluidMeshClock` · `FluidMeshBackground` · `AlbumPaletteExtractor.meshPalette`): 앨범 표지에서 **5가지 색**(대표색 · 위 · 아래 · 왼쪽 · 오른쪽)을 뽑아, GPU 가속 `Canvas` 한 장에 5개의 큰 방사형 그라데이션 블롭이 서로 다른 궤도·속도로 천천히 소용돌이치며 경계 없이 섞이는 색 메시를 그린다(정적인 블러 사진이 아니라 색이 살아 움직임). 새 설정(설정 → 배경화면): **`배경 스타일`**(`wallpaperBackgroundStyle` — `흐르는 색 메시 · 애플뮤직 스타일` 기본 / `정적 블러 앨범 표지`) · **`흐르는 색 메시 움직임`**(`wallpaperMotionEnabled`, 기본 켜짐 — 끄면 그 자리에서 정지). 색 메시 위에도 물방울 물결 왜곡이 그대로 걸린다.
+5. **배터리·에너지 최적화** (macOS 배터리 메뉴의 `많은 에너지를 사용 중: SyncNotch` 대응)
+   - **가려진 창은 0 fps**: `LiveLyricsWallpaperController` · `EdgeGlowController`가 `NSWindow.didChangeOcclusionStateNotification`을 감시해, 데스크톱 창이 다른 앱 창에 **완전히 덮이면** 색 메시 타이머·물결 `TimelineView`·가사 호흡·엣지 라이트 에너지/스윕 발행을 전부 멈추고, 데스크톱이 다시 보이는 순간부터 매끄럽게 재개한다.
+   - **스펙트럼 22Hz 스로틀 + 유휴 캡처 중단** (`SpectrumEngine`): `@Published bars` 발행을 22Hz(실시간 캡처 최대 ~24Hz)로 제한하고 같은 값·휴지 상태 중복 발행을 생략. 일시정지가 **4초** 넘게 이어지면 ScreenCaptureKit `SCStream`을 깨끗이 멈추고, 다시 재생하면 자동으로 조용히 재시작한다.
+   - **PlayerEngine 폴링 다이어트**: `com.apple.Music.playerInfo` 알림이 1차 신호, 폴링은 드리프트 보정만 — 재생 중 **2.2초**, 일시정지·정지 중 **7초** 간격. 20fps 타임라인 보간 타이머도 **재생 중에만** 돈다(일시정지 중 깨움 0회).
+   - **색 메시 18fps**: 천천히 소용돌이치는 색 메시는 15–20fps로 충분해 60fps 대비 GPU를 3–4배 절약하고, 파문·카라오케처럼 실제로 보이는 순간에만 60fps/20fps로 민첩하게 돈다.
+6. **노치 둘레 글로우 레이아웃 수정** (`NotchRootView` · `NotchWrapGlow`): `NotchWrapGlow`를 알약의 ZStack 형제에서 **`.background(alignment: .top)`**으로 옮기고 내부 프레임을 `.top` 정렬해, 글로우가 왼쪽·오른쪽·아래로만 번지고 확장/축소 애니메이션 중에도 알약 윗면이 항상 하드웨어 베젤(y = 0)에 붙어 있게 했다(예전에는 글로우 프레임 높이가 레이아웃을 밀어 노치 위에 틈이 남았다).
+
+---
+
 ## 🆕 v2.3 하이라이트 (원클릭 업데이트 · Apple Music 원본 가사 · 새 HUD/모션)
 
 1. **인앱 원클릭 업데이트** (`UpdateManager`)
@@ -101,6 +122,7 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
     - 해제(`screenIsUnlocked`) 순간: 지문이 **순수 흰색(.white)**으로 차오르고 → **흰색** `checkmark.circle.fill` 체크 플래시 → 체크가 작아지며 사라지는 **같은 순간** 컴팩트 노치의 앨범 아트·스펙트럼이 같은 스프링(`response 0.32 · damping 0.96`)으로 미끄러져 들어와 **끊김 없는 하나의 모핑**으로 이어진다. 잠금 중에도 **같은 검은 알약·같은 NSWindow가 계속 살아 있고**(새로 만들거나 바꿔 끼우지 않음), 바깥 테두리·글로우 스트로크는 없다
     - 잠금 화면의 모든 색은 흰색만 사용(초록/민트 없음). 해제 모핑이 정착할 여유(0.60초)를 남긴 뒤 창을 정리해 끝에서 잘리거나 튀지 않는다
   - **설정 창 / (선택) 메뉴 막대에 미리보기 버튼 2개**: `잠금화면 Touch ID 미리보기`, `잠금화면 비밀번호 미리보기` — 약 2.5초 잠금 상태 → 해제 애니메이션 → 접힘.
+  - **잠금화면 재생 카드 (v2.4.0 · 리퀴드 글래스)**: 잠금 중이면서 `잠금화면 재생 카드` 설정이 켜져 있고 곡이 있으면(일시정지 포함) 화면 아래 가운데에 유리 Now Playing 카드를 따로 띄운다. 노치 모드(`숨김` ↔ `잠금화면 노치 UI`)와 별개로 동작하고, `잠금화면 재생 카드 미리보기` 버튼으로 맥을 잠그지 않고 3.2초간 확인할 수 있다.
   - **실제 잠금 화면 표시**: `jonnyoo/glance`와 같은 비공개 SkyLight(WindowServer) 방식 — `dlopen`/`dlsym`으로 `SLSMainConnectionID` · `SLSSpaceCreate(conn, 1, 0)` · `SLSSpaceSetAbsoluteLevel(conn, space, 400)` · `SLSShowSpaces` · `SLSSpaceAddWindowsAndRemoveFromSpaces` · `SLSRemoveWindowsFromSpaces`를 불러 알림 센터 잠금 화면 레벨의 전용 space에 노치 창을 붙인다. 실제로 잠긴 동안(`CGSSessionScreenIsLocked`)에만 붙이고 해제 즉시 분리하며, 로드 실패 시 조용히 일반 창으로 폴백한다. 잠금/해제 알림이 누락되면 wake 후 세션 상태로 다시 맞춘다.
 
 ### 5. 음량 · 밝기 + 노치 HUD
@@ -162,6 +184,7 @@ sync-notch-mac/
    ├─ NotchRootView.swift                          루트 + 접힌 노치(아트/스펙트럼) + 가사 알약
    ├─ NotchExpandedView.swift · NotchStyle.swift   다이나믹 아일랜드 카드 · 모양/버튼/슬라이더/스펙트럼
    ├─ LockScreenManager.swift · LockScreenNotchView.swift  잠금 이벤트 · 지문/비밀번호 연출 · 미리보기
+   ├─ LockScreenNowPlayingView.swift · LockScreenNowPlayingController.swift  v2.4.0 잠금화면 리퀴드 글래스 재생 카드(SkyLight 창 · 미리보기)
    ├─ NotchSkyLight.swift                         비공개 SkyLight(dlopen) 잠금 화면 space 위임
    ├─ DeviceConnectionMonitor.swift               CoreAudio 기본 출력 변경(에어팟·블루투스) 감지
    ├─ PowerSourceMonitor.swift                    IOKit.ps 배터리→AC/충전 감지

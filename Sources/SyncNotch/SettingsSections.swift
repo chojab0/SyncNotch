@@ -106,6 +106,12 @@ struct HomeSectionView: View {
                 }
             }
             HStack(spacing: 8) {
+                SettingsButton(title: "잠금화면 재생 카드 미리보기", systemImage: "play.rectangle.on.rectangle") {
+                    actions.previewLockCard()
+                }
+                Spacer()
+            }
+            HStack(spacing: 8) {
                 SettingsButton(title: "노치 펼쳐 보기", systemImage: "rectangle.expand.vertical") {
                     actions.expandNotch()
                 }
@@ -529,6 +535,27 @@ struct LockSectionView: View {
             }
 
             SettingsCard {
+                SettingsCardTitle(title: "잠금화면 재생 카드 (리퀴드 글래스)", systemImage: "play.rectangle.on.rectangle")
+                SettingsToggleRow(
+                    title: "잠금화면 재생 카드 (기본 켜짐)",
+                    subtitle: "잠금 중 화면 아래 가운데에 아이폰 잠금 화면처럼 반투명 리퀴드 글래스 재생 카드를 띄워요 — 52pt 앨범 표지 · 곡명/가수 · 작은 6바 스펙트럼 · 캡슐 진행 막대(0:58 · -3:04) · ◀◀ ❚❚/▶ ▶▶ · 즐겨찾기 별. macOS의 움직이는 배경·시계는 그대로 두고 그 앞에 유리 카드만 떠요(배경화면 설정은 건드리지 않아요).",
+                    isOn: $settings.lockScreenNowPlayingEnabled
+                )
+                SettingsToggleRow(
+                    title: "카드 위에 싱크 가사 한 줄",
+                    subtitle: "재생 카드 바로 위에 지금 구간의 싱크 가사를 흰색 한 줄로 살짝 띄워요(가사가 실제로 있을 때만, 줄이 바뀌면 부드럽게 페이드).",
+                    isOn: $settings.lockScreenNowPlayingShowLyrics
+                )
+                HStack(spacing: 8) {
+                    SettingsButton(title: "잠금화면 재생 카드 미리보기", systemImage: "play.rectangle.on.rectangle", prominent: true) {
+                        actions.previewLockCard()
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("실제 잠금 화면에서는 노치와 같은 비공개 SkyLight space(레벨 400)에 이 카드만 따로 붙이고, 잠금 해제 즉시 페이드아웃 → space 분리 → 창 내림으로 데스크톱에 남지 않아요. 재생 중이거나 일시정지된 곡이 있을 때만 표시되고, 미리보기는 맥을 잠그지 않고 약 3.2초간 카드만 보여 줘요.")
+            }
+
+            SettingsCard {
                 SettingsCardTitle(title: "이 기기의 지문 인식", systemImage: "touchid")
                 SettingsInfoRow(
                     label: "Touch ID",
@@ -615,7 +642,26 @@ struct WallpaperSectionView: View {
                         .foregroundStyle(.white.opacity(0.65))
                     Spacer()
                 }
-                SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요.")
+                Picker("", selection: $settings.wallpaperBackgroundStyle) {
+                    ForEach(WallpaperBackgroundStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                SettingsNoteText(settings.wallpaperBackgroundStyle.detail)
+                SettingsToggleRow(
+                    title: "흐르는 색 메시 움직임 (기본 켜짐)",
+                    subtitle: "앨범 표지에서 뽑은 5가지 색(대표색 · 위 · 아래 · 왼쪽 · 오른쪽)이 큰 물방울처럼 천천히 소용돌이치며 뒤섞여 흐르는 색 메시 배경이에요. 끄면 지금 색 배치 그대로 멈춰요(정적).",
+                    isOn: $settings.wallpaperMotionEnabled
+                )
+                SettingsToggleRow(
+                    title: "물방울 물결 왜곡 (기본 켜짐)",
+                    subtitle: "저음(킥 · 베이스)이 올라올 때마다 앨범 표지 테두리에서 물방울 파문이 퍼지며 뒤 배경(흐르는 색 메시 또는 블러 표지)을 실제로 굴절시켜요. v2.4.0에서 기본 굴절이 약 2.4배 더 크고 둘째 파문이 따라와 더 물결다워졌어요.",
+                    isOn: $settings.wallpaperRippleEnabled
+                )
+                WallpaperRippleStrengthSlider(settings: settings)
+                SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요. 배터리 절약: 바탕화면이 다른 앱 창에 완전히 가려지면 색 메시·물결 애니메이션을 0 fps로 멈추고, 일시정지·잠금·화면 잠자기 중에도 멈춰요.")
             }
 
             SettingsCard {
@@ -904,6 +950,31 @@ struct EdgeGlowCustomColorRow: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
         }
+    }
+}
+
+/// 라이브 가사 바탕화면 물결 왜곡 강도 슬라이더 (v2.4.0 — 0.2…2.0x, 기본 1.2x).
+struct WallpaperRippleStrengthSlider: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("물결 강도")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(width: 78, alignment: .leading)
+            Slider(value: $settings.wallpaperRippleStrength, in: 0.2...2.0)
+                .controlSize(.small)
+                .tint(Color.syncMint)
+            Text(String(format: "%.2fx", settings.wallpaperRippleStrength))
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 46, alignment: .trailing)
+            SettingsButton(title: "기본 1.20x", systemImage: "arrow.uturn.backward", enabled: abs(settings.wallpaperRippleStrength - 1.2) > 0.001) {
+                settings.wallpaperRippleStrength = 1.2
+            }
+        }
+        .opacity(settings.wallpaperRippleEnabled ? 1 : 0.45)
     }
 }
 

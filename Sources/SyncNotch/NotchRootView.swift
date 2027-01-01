@@ -78,15 +78,6 @@ struct NotchRootView: View {
         let expandedContentVisible = expanded && aux == nil && lockPres == nil
 
         return ZStack(alignment: .top) {
-            // v2.3.3: 엣지 라이트가 켜져 있고 **노치 둘레 표시(edgeGlowShowOnNotch)를 직접 켰을 때만**
-            // 검은 알약 바로 뒤에 부드러운 랩 글로우를 그린다. 기본값(false)에서는 엣지 라이트가
-            // 배경화면 위(모든 앱 창 뒤)에만 살고 앱 창 위에는 전혀 그리지 않는다.
-            if let glow = controller.edgeGlow, settings.edgeGlowEnabled, settings.edgeGlowShowOnNotch,
-               controller.windowMode == .normal, !lockCovering {
-                NotchWrapGlow(glow: glow, width: width, height: height, radius: radius, roundTop: !m.hasNotch)
-                    .transition(.identity)
-            }
-
             // 검은 알약 + 내용: 같은 마스크 모양으로 잘려서 순수 기하학(width·height·radius)으로만 모핑한다.
             // (페이드/블러 전환 없음 — 내용은 즉시 보이고 알약 껍데기가 자라며 드러난다)
             ZStack(alignment: .topLeading) {
@@ -140,6 +131,16 @@ struct NotchRootView: View {
                 shape
                     .fill(Color.white)
                     .frame(width: width, height: height)
+            }
+            // v2.4.0 — 노치 둘레 랩 글로우는 알약의 **배경(background, alignment: .top)**으로만 붙인다.
+            // 예전에는 ZStack 형제라 글로우 프레임 높이가 레이아웃에 끼어들어 확장/축소 중
+            // 알약 위에 틈이 남았다. 이제 레이아웃 높이를 전혀 밀지 않고 왼쪽·오른쪽·아래로만 번진다.
+            // (엣지 라이트가 켜져 있고 edgeGlowShowOnNotch를 직접 켰을 때만 — 기본값 OFF)
+            .background(alignment: .top) {
+                if let glow = controller.edgeGlow, settings.edgeGlowEnabled, settings.edgeGlowShowOnNotch,
+                   controller.windowMode == .normal, !lockCovering {
+                    NotchWrapGlow(glow: glow, width: width, height: height, radius: radius, roundTop: !m.hasNotch)
+                }
             }
 
             if showLyric {

@@ -31,6 +31,9 @@ final class EdgeGlowController: ObservableObject {
     private var window: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     private var screenObserver: NSObjectProtocol?
+    /// v2.4.0 — 엣지 창 가려짐(occlusion) 감시·상태.
+    private var occlusionToken: NSObjectProtocol?
+    private var occluded = false
     private var enabled = false
     private var suspended = false
     private var musicPlaying = false
@@ -124,11 +127,28 @@ final class EdgeGlowController: ObservableObject {
         positionWindow()
         w.orderFrontRegardless()
         if !isActive { isActive = true }
+        // 창이 막 올라오면 occlusionState가 아직 안 갱신될 수 있어 잠시 뒤 한 번 더 확인한다.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            Task { @MainActor [weak self] in self?.refreshOcclusion() }
+        }
     }
 
     private func hide() {
         window?.orderOut(nil)
         if isActive { isActive = false }
+        refreshOcclusion()
+    }
+
+    // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 엣지 라이트는 0 fps)
+
+    private func refreshOcclusion() {
+        let visible = window?.isVisible == true && (window?.occlusionState.contains(.visible) ?? false)
+        let nowOccluded = !visible
+        guard occluded != nowOccluded else { return }
+        occluded = nowOccluded
+        lastTick = CACurrentMediaTime()
+        // 완전히 가려지면 이미 차오른 빛을 한 번에 가라앉히고, 그 뒤로는 에너지·스윕을 전혀 발행하지 않는다.
+        if occluded && energy > 0.003 { energy = 0 }
     }
 
     private func positionWindow() {
@@ -162,13 +182,27 @@ final class EdgeGlowController: ObservableObject {
         host.autoresizingMask = [.width, .height]
         w.contentView = host
         w.setFrame(screen.frame, display: true)
+        // v2.4.0: 다른 앱 창이 이 전체 화면 창을 완전히 덮으면 애니메이션 루프를 0 fps로 멈춘다.
+        if let token = occlusionToken {
+            NotificationCenter.default.removeObserver(token)
+        }
+        occlusionToken = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: w,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshOcclusion()
+            }
+        }
         return w
     }
 
     // MARK: - 오디오 에너지 · 색
 
     private func consume(_ bars: [Double]) {
-        guard enabled, !suspended else { return }
+        // v2.4.0: 창이 다른 앱에 완전히 가려지면 에너지·스윕을 발행하지 않는다(리렌더 0회 · 깨움 최소).
+        guard enabled, !suspended, !occluded else { return }
         let now = CACurrentMediaTime()
         let dt = min(0.1, max(0.0, now - lastTick))
         lastTick = now
@@ -209,10 +243,15 @@ final class EdgeGlowController: ObservableObject {
             NotificationCenter.default.removeObserver(o)
             screenObserver = nil
         }
+        if let token = occlusionToken {
+            NotificationCenter.default.removeObserver(token)
+            occlusionToken = nil
+        }
         window?.orderOut(nil)
         window = nil
         cancellables.removeAll()
         isActive = false
+        occluded = false
     }
 }
 
@@ -364,7 +403,9 @@ struct NotchWrapGlow: View {
             .opacity(min(1.0, 0.70 * peak))
             .drawingGroup(opaque: false, colorMode: .linear)
             .blur(radius: blur)
-            .frame(width: width + halo * 3, height: height + halo * 2)
+            // v2.4.0: 위쪽으로는 절대 커지지 않는다 — 화면 맨 위(하드웨어 베젤 y = 0)에 flush로 고정되고
+            // 왼쪽·오른쪽·아래쪽으로만 빛이 번진다. (예전에는 halo/2 만큼 아래로 밀려 알약 위에 틈이 생겼다)
+            .frame(width: width + halo * 3, height: height + halo * 2, alignment: .top)
             .allowsHitTesting(false)
     }
 }

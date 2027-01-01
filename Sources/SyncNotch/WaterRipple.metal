@@ -1,15 +1,20 @@
 //
 //  WaterRipple.metal
-//  SyncNotch v2.3.3 — 라이브 가사 바탕화면의 진짜 물결 왜곡(layerEffect).
+//  SyncNotch v2.4.0 — 라이브 가사 바탕화면의 진짜 물결 왜곡(layerEffect).
 //
-//  블러 앰비언트 배경 레이어에만 적용된다(앨범 표지·제목·가사는 그 위에서 항상 선명).
+//  블러 앰비언트 배경 레이어(또는 흐르는 색 메시)에만 적용된다(앨범 표지·제목·가사는 그 위에서 항상 선명).
 //  라운드 사각형 SDF(sdRoundedBox)로 앨범 표지의 실제 위치·크기·모서리 반경을 따라가며,
 //  저음 온셋마다 떨어지는 물방울이 바깥으로 퍼져 나가면서 배경 픽셀을 방사형으로 굴절시킨다.
-//  최대 4개의 파문(ages.xyzw)을 동시에 합성하고, 하드한 선 없이 아주 옅은 스페큘러/코스틱
-//  마루만 밝기(약 ±10%)로 얹는다.
+//  최대 4개의 파문(ages.xyzw)을 동시에 합성한다.
+//
+//  v2.4.0 — "더 물결답게":
+//   · 기본 굴절 변위 2.4배(11.5pt → 28pt), 강도(strength 0.2…2.0)로 조절
+//   · 조금 더 넓고 유기적인 물결 밴드(sigma 24+16 → 34+24)
+//   · 본 파문 뒤를 따라오는 두 번째 조화 파문(secondary trailing harmonic)으로 물결이 겹겹이 출렁임
+//   · 코스틱/스페큘러 마루 밝기를 ±15~19%로 살짝 올리되 하드한 선은 그대로 없음
 //
 //  SwiftUI 쪽 호출: WaterRippleShader.swift
-//    .layerEffect(shader, maxSampleOffset: CGSize(width: 18, height: 18))
+//    .layerEffect(shader, maxSampleOffset: CGSize(width: 62, height: 62))
 //
 
 #include <metal_stdlib>
@@ -17,10 +22,11 @@
 
 using namespace metal;
 
-constant float kRippleWaveSpeed = 250.0f;   // pt/s — 물결 마루가 퍼져 나가는 속도
-constant float kRippleWaveFreq  = 0.108f;   // rad/pt — 파장 약 58pt
-constant float kRippleMaxAmp    = 11.5f;    // pt — 최대 굴절 변위
-constant float kRippleMaxOffset = 15.0f;    // pt — 한 픽셀이 원본을 샘플하는 최대 거리(maxSampleOffset 보다 작게)
+constant float kRippleWaveSpeed = 255.0f;   // pt/s — 물결 마루가 퍼져 나가는 속도
+constant float kRippleWaveFreq  = 0.096f;   // rad/pt — 파장 약 65pt (조금 더 긴 유기적 물결)
+constant float kRippleWaveFreq2 = 0.168f;   // rad/pt — 뒤따라오는 두 번째 조화 파문의 파장 약 37pt
+constant float kRippleMaxAmp    = 28.0f;    // pt — 최대 굴절 변위 (v2.3.3 11.5pt의 약 2.4배)
+constant float kRippleMaxOffset = 56.0f;    // pt — 한 픽셀이 원본을 샘플하는 최대 거리(maxSampleOffset 62보다 작게)
 constant float kRippleSdfEps    = 1.5f;
 
 // 라운드 사각형 부호 거리 함수: p = 중심 기준 좌표, halfExtents = 반폭/반높이, cornerRadius = 모서리 반경.
@@ -46,7 +52,8 @@ static inline float snRippleFade(float age, float lifetime) {
     float cornerRadius,
     float4 ages,
     float lifetime,
-    float3 tint)
+    float3 tint,
+    float strength)
 {
     float ageArr[4] = { ages.x, ages.y, ages.z, ages.w };
 
@@ -62,6 +69,9 @@ static inline float snRippleFade(float age, float lifetime) {
         return layer.sample(position);
     }
 
+    // 강도 0.2…2.0 — 기본 1.2에서 v2.3.3보다 확실히 크게 출렁인다.
+    float gain = clamp(strength, 0.0f, 2.0f);
+
     float2 rel = position - center;
     float2 offset = float2(0.0f);
     float crest = 0.0f;
@@ -72,11 +82,12 @@ static inline float snRippleFade(float age, float lifetime) {
 
         float life01 = age / lifetime;
         float fade = snRippleFade(age, lifetime);
-        float decay = exp(-1.15f * age);
-        float amp = kRippleMaxAmp * fade * decay;
+        float decay = exp(-1.05f * age);
+        float amp = kRippleMaxAmp * gain * fade * decay;
 
         float radius = kRippleWaveSpeed * age;
-        float sigma = 24.0f + 16.0f * life01;
+        // v2.4.0: 더 넓고 유기적인 물결 밴드
+        float sigma = 34.0f + 24.0f * life01;
 
         float d = snSdRoundedBox(rel, halfSize, cornerRadius);
 
@@ -91,11 +102,18 @@ static inline float snRippleFade(float age, float lifetime) {
         float band = exp(-(signedDist * signedDist) / (2.0f * sigma * sigma));
         float phase = signedDist * kRippleWaveFreq;
 
-        // 물결의 굴절: sin 위상으로 번갈아 밀고 당기며, 가우시안 밴드가 마루 주변만 움직인다.
+        // 본 물결: sin 위상으로 번갈아 밀고 당기며, 가우시안 밴드가 마루 주변만 움직인다.
         offset += grad * (sin(phase) * band * amp);
-
-        // 옅은 코스틱/스페큘러 마루 — 하드한 선 없이 밝기만 미세하게 출렁이게 한다.
         crest += cos(phase) * band * fade * decay;
+
+        // v2.4.0: 본 파문 뒤(앨범 쪽)를 따라오는 두 번째 조화 파문 — 물결이 겹겹이 출렁인다.
+        float signedDist2 = signedDist + 24.0f;
+        float sigma2 = sigma * 0.66f;
+        float band2 = exp(-(signedDist2 * signedDist2) / (2.0f * sigma2 * sigma2));
+        float phase2 = signedDist2 * kRippleWaveFreq2;
+        float amp2 = amp * 0.42f;
+        offset += grad * (sin(phase2) * band2 * amp2);
+        crest += cos(phase2) * band2 * fade * decay * 0.42f;
     }
 
     float offLen = length(offset);
@@ -108,9 +126,10 @@ static inline float snRippleFade(float age, float lifetime) {
     half4 col = layer.sample(samplePos);
 
     float alpha = float(col.a);
-    float bright = clamp(crest * 0.11f, -0.10f, 0.12f);
+    // 옅은 코스틱/스페큘러 마루 — 하드한 선 없이 밝기만 ±15~19% 출렁이게 한다.
+    float bright = clamp(crest * 0.17f, -0.15f, 0.19f);
     float3 rgb = float3(col.rgb) * (1.0f + bright);
-    float glow = max(crest, 0.0f) * 0.045f;
+    float glow = max(crest, 0.0f) * 0.075f;
     rgb += tint * (glow * alpha);
     rgb = clamp(rgb, float3(0.0f), float3(alpha));
     return half4(half3(rgb), col.a);

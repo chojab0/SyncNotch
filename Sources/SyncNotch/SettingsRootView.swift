@@ -52,6 +52,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 /// AppDelegate가 넘겨주는 실행 클로저 모음.
 struct SettingsActions {
     var previewLock: (Bool) -> Void
+    var previewLockCard: () -> Void
     var startKeyboardClean: () -> Void
     var refreshLyrics: () -> Void
     var quit: () -> Void

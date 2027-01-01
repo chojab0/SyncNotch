@@ -43,6 +43,18 @@ final class SettingsStore: ObservableObject {
     @Published var edgeGlowBlur: Double { didSet { defaults.set(edgeGlowBlur, forKey: SettingsKey.edgeGlowBlur) } }
     /// 엣지 라이트를 노치 알약 둘레에도 표시할지 (v2.3.3 — 기본 꺼짐: 배경화면 위에만 빛나고 앱 창 위에는 절대 뜨지 않는다).
     @Published var edgeGlowShowOnNotch: Bool { didSet { defaults.set(edgeGlowShowOnNotch, forKey: SettingsKey.edgeGlowShowOnNotch) } }
+    /// 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0 — 기본 켜짐: 재생 중이거나 일시정지된 곡이 있을 때만 표시).
+    @Published var lockScreenNowPlayingEnabled: Bool { didSet { defaults.set(lockScreenNowPlayingEnabled, forKey: SettingsKey.lockScreenNowPlayingEnabled) } }
+    /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 표시 (v2.4.0 — 기본 켜짐).
+    @Published var lockScreenNowPlayingShowLyrics: Bool { didSet { defaults.set(lockScreenNowPlayingShowLyrics, forKey: SettingsKey.lockScreenNowPlayingShowLyrics) } }
+    /// 라이브 가사 바탕화면 배경 스타일 (v2.4.0 — 기본 흐르는 색 메시).
+    @Published var wallpaperBackgroundStyle: WallpaperBackgroundStyle { didSet { defaults.set(wallpaperBackgroundStyle.rawValue, forKey: SettingsKey.wallpaperBackgroundStyle) } }
+    /// 흐르는 색 메시의 느린 소용돌이 움직임 (v2.4.0 — 기본 켜짐).
+    @Published var wallpaperMotionEnabled: Bool { didSet { defaults.set(wallpaperMotionEnabled, forKey: SettingsKey.wallpaperMotionEnabled) } }
+    /// 물방울 물결 왜곡 ON/OFF (v2.4.0 — 기본 켜짐).
+    @Published var wallpaperRippleEnabled: Bool { didSet { defaults.set(wallpaperRippleEnabled, forKey: SettingsKey.wallpaperRippleEnabled) } }
+    /// 물결 왜곡 강도 (0.2…2.0, 기본 1.2 — v2.4.0).
+    @Published var wallpaperRippleStrength: Double { didSet { defaults.set(wallpaperRippleStrength, forKey: SettingsKey.wallpaperRippleStrength) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -71,6 +83,12 @@ final class SettingsStore: ObservableObject {
         edgeGlowIntensity = min(1.5, max(0.2, defaults.object(forKey: SettingsKey.edgeGlowIntensity) as? Double ?? 1.0))
         edgeGlowBlur = min(48, max(6, defaults.object(forKey: SettingsKey.edgeGlowBlur) as? Double ?? 20.0))
         edgeGlowShowOnNotch = defaults.object(forKey: SettingsKey.edgeGlowShowOnNotch) as? Bool ?? false
+        lockScreenNowPlayingEnabled = defaults.object(forKey: SettingsKey.lockScreenNowPlayingEnabled) as? Bool ?? true
+        lockScreenNowPlayingShowLyrics = defaults.object(forKey: SettingsKey.lockScreenNowPlayingShowLyrics) as? Bool ?? true
+        wallpaperBackgroundStyle = WallpaperBackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.wallpaperBackgroundStyle) ?? "") ?? .fluidMesh
+        wallpaperMotionEnabled = defaults.object(forKey: SettingsKey.wallpaperMotionEnabled) as? Bool ?? true
+        wallpaperRippleEnabled = defaults.object(forKey: SettingsKey.wallpaperRippleEnabled) as? Bool ?? true
+        wallpaperRippleStrength = min(2.0, max(0.2, defaults.object(forKey: SettingsKey.wallpaperRippleStrength) as? Double ?? 1.2))
     }
 
     var customColor: Color {

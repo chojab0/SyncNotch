@@ -12,6 +12,8 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var position: Double = 0
     @Published private(set) var artwork: NSImage?
     @Published private(set) var albumPalette: NotchPalette = .defaultPalette
+    /// v2.4.0: 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 — 표지에서 대표색·위·아래·왼·오른쪽 색을 뽑는다.
+    @Published private(set) var albumMesh: AlbumMeshPalette = .fallback
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var lyricsSource: String?
     @Published private(set) var lyricsLoading = false
@@ -41,6 +43,7 @@ final class PlayerEngine: ObservableObject {
     private var tickTimer: Timer?
     private var musicObserver: NSObjectProtocol?
     private var pollInFlight = false
+    private var pendingRefresh = false
     private var lastTickTime: CFTimeInterval = CACurrentMediaTime()
     private var loadGeneration = 0
     private var artworkGeneration = 0
@@ -83,10 +86,42 @@ final class PlayerEngine: ObservableObject {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(nanoseconds: UInt64(Constants.refreshPeriod * 1_000_000_000))
+                // v2.4.0: com.apple.Music.playerInfo 알림이 1차 신호, 폴링은 드리프트 보정만 한다.
+                // 재생 중 2.2초, 일시정지·정지 중에는 7초 간격으로 AppleScript 호출을 크게 줄였다.
+                let interval = (self?.snapshot.state == .playing)
+                    ? Constants.refreshPeriodPlaying
+                    : Constants.refreshPeriodPaused
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
         }
 
+        syncTickTimer()
+        lastTickTime = CACurrentMediaTime()
+    }
+
+    func stop() {
+        pollTask?.cancel()
+        pollTask = nil
+        stopTickTimer()
+        loadTask?.cancel()
+        artworkTask?.cancel()
+        if let observer = musicObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            musicObserver = nil
+        }
+    }
+
+    /// 재생 중에만 20fps 타임라인 보간 타이머를 돌린다 — 일시정지·정지 중에는 타이머 없이 깨움 0회 (v2.4.0).
+    private func syncTickTimer() {
+        if snapshot.state == .playing && snapshot.isActive {
+            startTickTimer()
+        } else {
+            stopTickTimer()
+        }
+    }
+
+    private func startTickTimer() {
+        guard tickTimer == nil else { return }
         let timer = Timer(timeInterval: Constants.tickInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tick()
@@ -97,28 +132,27 @@ final class PlayerEngine: ObservableObject {
         lastTickTime = CACurrentMediaTime()
     }
 
-    func stop() {
-        pollTask?.cancel()
-        pollTask = nil
+    private func stopTickTimer() {
         tickTimer?.invalidate()
         tickTimer = nil
-        loadTask?.cancel()
-        artworkTask?.cancel()
-        if let observer = musicObserver {
-            DistributedNotificationCenter.default().removeObserver(observer)
-            musicObserver = nil
-        }
     }
 
     func refreshSoon() {
-        if pollInFlight { return }
+        if pollInFlight {
+            // 폴링 중에 알림이 오면 놓치지 않도록 끝난 뒤 한 번 더 읽는다 (v2.4.0).
+            pendingRefresh = true
+            return
+        }
         Task { @MainActor [weak self] in
             await self?.refresh()
         }
     }
 
     func refresh() async {
-        if pollInFlight { return }
+        if pollInFlight {
+            pendingRefresh = true
+            return
+        }
         pollInFlight = true
         let queryStart = Date()
         let snap = await monitor.readNowPlaying()
@@ -128,6 +162,10 @@ final class PlayerEngine: ObservableObject {
         // AppleScript가 Music에서 위치를 읽는 순간 ≈ 질의 구간의 중간. 그 시각을 앵커로 삼는다.
         let midpoint = queryStart.addingTimeInterval(rtt * 0.5)
         apply(snap, at: midpoint)
+        if pendingRefresh {
+            pendingRefresh = false
+            await refresh()
+        }
     }
 
     private func apply(_ snap: MusicSnapshot, at reference: Date = Date()) {
@@ -144,6 +182,7 @@ final class PlayerEngine: ObservableObject {
                 beginTrackLoad(snap)
             }
             updateCurrentLine()
+            syncTickTimer()
             return
         }
 
@@ -172,6 +211,7 @@ final class PlayerEngine: ObservableObject {
             publishPosition(timelinePosition(at: Date()))
         }
         updateCurrentLine()
+        syncTickTimer()
     }
 
     /// 기준 시각 기준으로 보간한 현재 재생 위치(초).
@@ -206,6 +246,7 @@ final class PlayerEngine: ObservableObject {
         lyricsFailed = false
         artwork = nil
         albumPalette = .defaultPalette
+        albumMesh = .fallback
         currentLineIndex = nil
         lyricPosition = 0
         publishBar()
@@ -229,6 +270,7 @@ final class PlayerEngine: ObservableObject {
         lyricPosition = max(0, snap.position) + lyricsOffsetSeconds
         artwork = nil
         albumPalette = .defaultPalette
+        albumMesh = .fallback
         publishBar()
 
         let track = snap.track
@@ -237,6 +279,7 @@ final class PlayerEngine: ObservableObject {
         if let cached = artworkLoader.cachedImage(trackKey: key) {
             artwork = cached
             albumPalette = AlbumPaletteExtractor.palette(from: cached)
+            albumMesh = AlbumPaletteExtractor.meshPalette(from: cached)
         }
 
         // 가사 + iTunes 카탈로그(600x600 표지 URL)
@@ -283,6 +326,7 @@ final class PlayerEngine: ObservableObject {
         artworkLoader.store(image, trackKey: trackKey)
         artwork = image
         albumPalette = AlbumPaletteExtractor.palette(from: image)
+        albumMesh = AlbumPaletteExtractor.meshPalette(from: image)
     }
 
     private func tick() {

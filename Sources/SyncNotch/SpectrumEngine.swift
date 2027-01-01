@@ -1,15 +1,28 @@
 import Foundation
+import QuartzCore
 import Combine
 
 /// 6밴드 스펙트럼 데이터 소스.
 /// - "실시간 시스템 오디오 반응"이 켜져 있고 권한이 있으면 ScreenCaptureKit 실제 오디오 FFT를 쓴다.
 /// - 아니면 Apple Music 재생 상태에 맞춘 부드러운 재생 반응 애니메이션으로 대체한다
 ///   (재생 중일 때만 움직이고, 일시정지하면 조용히 가라앉는다).
+///
+/// v2.4.0 — 배터리/에너지 최적화:
+/// - `@Published bars` 발행을 22Hz(실시간 캡처는 최대 ~24Hz)로 스로틀 — 반응은 거의 그대로면서
+///   스펙트럼을 구독하는 모든 뷰(노치·바탕화면·엣지 라이트·가사 호흡)의 리렌더 횟수를 줄인다.
+/// - 일시정지·무음에서 이미 휴지(rest) 상태면 같은 값을 다시 발행하지 않고, 시뮬레이션 타이머는 정착 즉시 멈춘다.
+/// - 일시정지가 4초 넘게 이어지면 ScreenCaptureKit 캡처(SCStream)를 깨끗이 멈추고,
+///   다시 재생하면 자동으로 조용히 재시작한다.
 @MainActor
 final class SpectrumEngine: ObservableObject {
 
     static let restBars: [Double] = [0.10, 0.14, 0.18, 0.18, 0.14, 0.10]
-    private static let simFPS: Double = 30.0
+    /// 시뮬레이션 스펙트럼 발행 주기 — 22Hz (v2.4.0: 30Hz → 22Hz).
+    private static let simFPS: Double = 22.0
+    /// 실시간 캡처 발행 간 최소 간격(초) — 약 24Hz 상한 (FFT 버퍼 약 23Hz).
+    private static let minPublishGap: Double = 1.0 / 26.0
+    /// 일시정지 후 이 시간(초)이 지나도 계속 멈춰 있으면 ScreenCaptureKit 캡처를 잠시 멈춘다.
+    private static let idleCaptureStopDelay: Double = 4.0
 
     @Published private(set) var bars: [Double] = SpectrumEngine.restBars
     @Published private(set) var isRealCapturing = false
@@ -22,18 +35,23 @@ final class SpectrumEngine: ObservableObject {
     private var playing = false
     private var realRequested = false
     private var startingCapture = false
+    /// 일시정지가 길어져 SCStream 캡처를 잠시 멈춰 둔 상태 — 다시 재생하면 자동으로 재시작.
+    private var captureIdleStopped = false
+    private var idleStopWork: DispatchWorkItem?
+    private var lastPublishTime: CFTimeInterval = 0
 
     init() {
         analyzer.onBands = { [weak self] bands in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isRealCapturing, bands.count == 6 else { return }
-                self.bars = bands
+                self.accept(bands)
             }
         }
         analyzer.onError = { [weak self] message in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isRealCapturing = false
+                self.captureIdleStopped = false
                 self.lastError = message
                 self.statusMessage = "오디오 캡처가 멈춰 재생 반응 모드로 전환했어요."
                 self.updateSimTimer()
@@ -44,7 +62,20 @@ final class SpectrumEngine: ObservableObject {
     // MARK: - 재생 상태 연동
 
     func setPlaying(_ isPlaying: Bool) {
+        let wasPlaying = playing
         playing = isPlaying
+        if isPlaying {
+            cancelIdleStop()
+            if captureIdleStopped && realRequested {
+                // 일시정지 중 잠시 멈춰 둔 실시간 캡처를 조용히 다시 켠다.
+                captureIdleStopped = false
+                Task { @MainActor [weak self] in
+                    await self?.startRealCapture()
+                }
+            }
+        } else if wasPlaying && realRequested && isRealCapturing {
+            scheduleIdleCaptureStop()
+        }
         updateSimTimer()
     }
 
@@ -107,11 +138,29 @@ final class SpectrumEngine: ObservableObject {
             next.append(value)
         }
 
-        bars = next
-        if !playing && settled && !realRequested {
+        accept(next)
+        if !playing && settled && !isRealCapturing {
             stopSimTimer()
             simTime = 0
         }
+    }
+
+    /// 스펙트럼 값 발행 — 22–24Hz 스로틀 + 같은 값·휴지 상태 중복 발행 생략 (v2.4.0).
+    private func accept(_ next: [Double]) {
+        guard next.count == 6 else { return }
+        if next == bars { return }
+        let now = CACurrentMediaTime()
+        if now - lastPublishTime < Self.minPublishGap { return }
+        // 일시정지·무음: 이미 휴지 상태면 같은 값을 다시 발행하지 않는다.
+        if !playing && isNearRest(next) && isNearRest(bars) { return }
+        lastPublishTime = now
+        bars = next
+    }
+
+    private func isNearRest(_ values: [Double]) -> Bool {
+        guard values.count == Self.restBars.count else { return false }
+        for i in 0..<values.count where abs(values[i] - Self.restBars[i]) > 0.004 { return false }
+        return true
     }
 
     /// 권한 없이 도는 기본 반응 모드 — 왼쪽=저음 / 가운데=보컬 / 오른쪽=고음 특성을 살리면서
@@ -147,6 +196,8 @@ final class SpectrumEngine: ObservableObject {
 
     func setRealAudio(enabled: Bool) {
         realRequested = enabled
+        cancelIdleStop()
+        captureIdleStopped = false
         if enabled {
             Task { @MainActor [weak self] in
                 await self?.startRealCapture()
@@ -167,6 +218,9 @@ final class SpectrumEngine: ObservableObject {
             try await analyzer.start()
             startingCapture = false
             isRealCapturing = true
+            captureIdleStopped = false
+            realRequested = true
+            lastPublishTime = 0
             statusMessage = "실시간 시스템 오디오 반응 중 (FFT 6밴드)"
             stopSimTimer()
             AppLogger.shared.log("실시간 오디오 스펙트럼 캡처 시작")
@@ -182,11 +236,46 @@ final class SpectrumEngine: ObservableObject {
     }
 
     func stopRealCapture() async {
+        cancelIdleStop()
+        captureIdleStopped = false
         if isRealCapturing {
             await analyzer.stop()
         }
         isRealCapturing = false
         statusMessage = "기본 반응 모드 — Apple Music 재생에 맞춰 부드럽게 움직여요."
         updateSimTimer()
+    }
+
+    // MARK: - 일시정지 중 캡처 유휴 중단 (v2.4.0)
+
+    private func scheduleIdleCaptureStop() {
+        cancelIdleStop()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.idleStopWork = nil
+                self?.idleStopCaptureIfNeeded()
+            }
+        }
+        idleStopWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleCaptureStopDelay, execute: work)
+    }
+
+    private func cancelIdleStop() {
+        idleStopWork?.cancel()
+        idleStopWork = nil
+    }
+
+    private func idleStopCaptureIfNeeded() {
+        guard !playing, realRequested, isRealCapturing else { return }
+        captureIdleStopped = true
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            await self.analyzer.stop()
+            guard self.captureIdleStopped else { return }
+            self.isRealCapturing = false
+            self.statusMessage = "일시정지 중 — 다시 재생하면 실시간 스펙트럼을 자동으로 다시 켤게요."
+            self.updateSimTimer()
+            AppLogger.shared.log("일시정지 \(Int(Self.idleCaptureStopDelay))초 경과 → 시스템 오디오 캡처 일시 중단")
+        }
     }
 }

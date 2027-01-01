@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.3.3"
+    static let appVersion = "2.4.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -13,8 +13,10 @@ enum Constants {
     /// Apple Music 원본 가사(TTML) 캐시 파일 구분자 — LRCLIB/NetEase 캐시와 따로 저장한다.
     static let appleMusicCacheVariant = "apple"
 
-    /// Apple Music 재생 정보 폴링 주기(초).
-    static let refreshPeriod: Double = 1.0
+    /// Apple Music 재생 정보 폴링 주기(초) — v2.4.0: 알림(com.apple.Music.playerInfo)이 1차 신호,
+    /// 폴링은 드리프트 보정만 한다. 재생 중 2.2초, 일시정지·정지 중 7초.
+    static let refreshPeriodPlaying: Double = 2.2
+    static let refreshPeriodPaused: Double = 7.0
 
     /// 로컬 타임라인 보간 틱(초) — 20fps.
     static let tickInterval: Double = 0.05
@@ -119,4 +121,16 @@ enum SettingsKey {
     static let edgeGlowBlur = "edgeGlowBlur"
     /// 엣지 라이트를 노치 알약 둘레에도 표시할지 (기본 꺼짐 — 배경화면 위에만).
     static let edgeGlowShowOnNotch = "edgeGlowShowOnNotch"
+    /// 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0, 기본 켜짐 — 재생 중이거나 일시정지된 곡이 있을 때만).
+    static let lockScreenNowPlayingEnabled = "lockScreenNowPlayingEnabled"
+    /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 (v2.4.0, 기본 켜짐).
+    static let lockScreenNowPlayingShowLyrics = "lockScreenNowPlayingShowLyrics"
+    /// 라이브 가사 바탕화면 배경 스타일 — 흐르는 색 메시(fluidMesh) / 정적 블러 앨범 표지(blurredCover) (v2.4.0).
+    static let wallpaperBackgroundStyle = "wallpaperBackgroundStyle"
+    /// 흐르는 색 메시의 느린 소용돌이 움직임 ON/OFF (v2.4.0, 기본 켜짐).
+    static let wallpaperMotionEnabled = "wallpaperMotionEnabled"
+    /// 물방울 물결 왜곡 ON/OFF (v2.4.0, 기본 켜짐).
+    static let wallpaperRippleEnabled = "wallpaperRippleEnabled"
+    /// 물결 왜곡 강도 0.2…2.0 (v2.4.0, 기본 1.2).
+    static let wallpaperRippleStrength = "wallpaperRippleStrength"
 }
