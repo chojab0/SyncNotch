@@ -173,6 +173,33 @@ enum NotchForceClickAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// 노치 상단 이음새 스타일 (v2.5.2) — 화면 위 베젤과 만나는 노치 윗모서리 모양.
+enum NotchTopCornerStyle: String, CaseIterable, Identifiable {
+    /// 부드러운 이음새 (역라운드) — boringNotch처럼 노치 위 좌우 모서리가 바깥 위쪽 베젤로 오목하게 휘어
+    /// 노치와 화면 사이에 이음새(각진 틈)가 보이지 않는다. (기본)
+    case smooth = "smooth"
+    /// 기존 직각 — 노치 윗면이 90° 직각으로 베젤에 떨어지는 예전 모양 그대로.
+    case straight = "straight"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .smooth: return "부드러운 이음새 (역라운드)"
+        case .straight: return "기존 직각"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .smooth:
+            return "노치 위 좌우 모서리가 바깥 위쪽 베젤을 향해 오목하게 휘어(역라운드) 노치가 화면 위 가장자리에 자연스럽게 녹아들어요. 컴팩트·펼친 카드·HUD·연결/충전·타이머/알람·잠금화면 노치 모두에 적용돼요."
+        case .straight:
+            return "노치 윗면이 화면 위 베젤에 90° 직각으로 떨어지는 기존 모양 그대로예요(아래 모서리만 둥글어요)."
+        }
+    }
+}
+
 /// 음량·밝기 HUD 스타일 (v2.3.1).
 enum HUDStyle: String, CaseIterable, Identifiable {
     /// 기본 — 하드웨어 노치 아래 슬림 캡슐 진행 막대가 더 내려오는 초슬림 대칭 알약.

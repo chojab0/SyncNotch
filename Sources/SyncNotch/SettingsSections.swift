@@ -805,6 +805,20 @@ struct GeneralSectionView: View {
                 SettingsToggleRow(title: "메뉴 막대 아이콘 표시", subtitle: "기본은 꺼짐 — SyncNotch는 Dock과 이 설정 창이 있는 일반 앱으로 동작해요. 켜면 메뉴 막대에서도 빠르게 켜고 끌 수 있어요.", isOn: $settings.menuBarIcon)
                 SettingsToggleRow(title: "노치 표시", subtitle: "맥북 노치 앱 자체를 보여 주거나 완전히 숨겨요.", isOn: $settings.showNotch)
                 SettingsToggleRow(title: "호버하면 펼치기", subtitle: "노치에 마우스를 올리면 다이나믹 아일랜드처럼 펼쳐져요.", isOn: $settings.expandOnHover)
+                // v2.5.2 — 노치 상단 이음새: 부드러운 역라운드(기본) ↔ 기존 직각
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("노치 상단 이음새")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Picker("", selection: $settings.notchTopCornerStyle) {
+                        ForEach(NotchTopCornerStyle.allCases) { style in
+                            Text(style.label).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    SettingsNoteText(settings.notchTopCornerStyle.detail)
+                }
             }
 
             // v2.4.3 — 노치 세게 클릭(Force Click) 동작 선택
@@ -923,6 +937,7 @@ struct GeneralSectionView: View {
             }
 
             SettingsNoteText("'지금 업데이트'를 누르면 릴리스의 SyncNotch.zip을 ~/Library/Caches/SyncNotch/updates/에 내려받아 /usr/bin/ditto로 풀고, 앱이 종료된 뒤 지금 앱 위치의 SyncNotch.app을 새 버전으로 바꿔 xattr -cr 후 다시 열어요. 앱이 /Applications처럼 쓸 수 있는 폴더에 있어야 하고, 다운로드·네트워크·권한 오류는 여기에 그대로 표시해요.")
+            SettingsNoteText("v2.5.2 — 키체인에 코드 서명 인증서 'SyncNotch Local'이 있으면 새 버전을 설치한 직후 자동으로 그 인증서로 다시 서명해요. 서명이 업데이트마다 같아져 화면 및 시스템 오디오 녹음·전체 디스크 접근 권한(TCC)이 초기화되지 않아요. 인증서가 없으면 아무 팝업 없이 받은 그대로(ad-hoc) 열어요.")
         }
     }
 

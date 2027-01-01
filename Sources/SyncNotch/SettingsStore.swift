@@ -71,6 +71,8 @@ final class SettingsStore: ObservableObject {
     @Published var timerNotificationEnabled: Bool { didSet { defaults.set(timerNotificationEnabled, forKey: SettingsKey.timerNotificationEnabled) } }
     /// 내장 타이머 종료 차임 (v2.5.0 — 기본 켜짐).
     @Published var timerChimeEnabled: Bool { didSet { defaults.set(timerChimeEnabled, forKey: SettingsKey.timerChimeEnabled) } }
+    /// 노치 상단 이음새 스타일 (v2.5.2 — 기본 부드러운 역라운드).
+    @Published var notchTopCornerStyle: NotchTopCornerStyle { didSet { defaults.set(notchTopCornerStyle.rawValue, forKey: SettingsKey.notchTopCornerStyle) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -113,6 +115,7 @@ final class SettingsStore: ObservableObject {
         clockAppSyncEnabled = defaults.object(forKey: SettingsKey.clockAppSyncEnabled) as? Bool ?? true
         timerNotificationEnabled = defaults.object(forKey: SettingsKey.timerNotificationEnabled) as? Bool ?? true
         timerChimeEnabled = defaults.object(forKey: SettingsKey.timerChimeEnabled) as? Bool ?? true
+        notchTopCornerStyle = NotchTopCornerStyle(rawValue: defaults.string(forKey: SettingsKey.notchTopCornerStyle) ?? "") ?? .smooth
     }
 
     var customColor: Color {

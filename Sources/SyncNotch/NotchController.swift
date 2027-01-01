@@ -49,6 +49,8 @@ final class NotchController: ObservableObject {
     private var workspaceTokens: [NSObjectProtocol] = []
     private var clickGlobalMonitor: Any?
     private var clickLocalMonitor: Any?
+    /// v2.5.2 — 마우스 이동 감시(창 밖으로 나가는 즉시 클릭 통과로 전환).
+    private var mouseMoveMonitor: Any?
     /// v2.4.3 — Force Click(압력 stage 1 → 2) 로컬 모니터와 직전 압력 단계
     private var forcePressureMonitor: Any?
     private var forcePressureStage = 0
@@ -191,6 +193,7 @@ final class NotchController: ObservableObject {
         unlockReopenResetWork = nil
         if let m = clickGlobalMonitor { NSEvent.removeMonitor(m); clickGlobalMonitor = nil }
         if let m = clickLocalMonitor { NSEvent.removeMonitor(m); clickLocalMonitor = nil }
+        if let m = mouseMoveMonitor { NSEvent.removeMonitor(m); mouseMoveMonitor = nil }
         if let m = forcePressureMonitor { NSEvent.removeMonitor(m); forcePressureMonitor = nil }
         forcePressureStage = 0
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
@@ -215,7 +218,8 @@ final class NotchController: ObservableObject {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
-        p.ignoresMouseEvents = false
+        // v2.5.2 — 기본은 클릭 통과. 마우스가 보이는 알약 위에 있을 때만 pollHover/마우스 이동 감시가 false로 바꾼다.
+        p.ignoresMouseEvents = true
         p.animationBehavior = .none
         p.isExcludedFromWindowsMenu = true
         p.level = Self.normalLevel
@@ -393,6 +397,7 @@ final class NotchController: ObservableObject {
 
     func refreshPresentation() {
         guard let settings = settings, let locks = locks, let panel = panel else { return }
+        defer { refreshMousePassthrough() }
 
         if !settings.showNotch || locks.displayAsleep {
             hidePanel()
@@ -708,34 +713,29 @@ final class NotchController: ObservableObject {
         settleWork?.cancel()
         settleWork = nil
 
-        // 1단계: 펼침이 시작되자마자 접힌 날개의 작은 앨범 아트·스펙트럼을 먼저 쏙 집어넣는다.
-        // (다이나믹 노치가 아주 잠깐 비는 듯한 느낌 — 그 다음 알약이 커지며 큰 카드가 드러난다)
-        if !wingContentHidden {
-            withAnimation(NotchMotion.wingRecede) {
-                wingContentHidden = true
-            }
-        }
         if pin { pinned = true }
 
-        // 2단계: 아주 짧게 기다렸다가 창을 펼친 영역으로 키우고 알약을 스프링으로 자라게 한다.
+        // v2.5.2 — 날개 집어넣기 · 지연 없음: 앨범 아트·스펙트럼은 펼침이 시작되는 그 순간부터
+        // 알약 성장·제목·재생버·버튼과 **똑같은 하나의 expand 스프링**으로 접힌 자리 → 펼친 자리까지
+        // 끊김 없이 미끄러져 간다(중간에 사라졌다가 늦게 나타나지 않는다).
+        // 창을 펼친 영역으로 키우고 알약을 스프링으로 자라게 한다.
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.expandWork = nil
-                guard self.windowMode == .normal, !self.expanded, let panel = self.panel else {
-                    self.revealWingContent()
-                    return
-                }
+                guard self.windowMode == .normal, !self.expanded, let panel = self.panel else { return }
                 let extra = self.lyricBarVisible
                 self.lyricExtraInPanel = extra
                 self.applyPanelFrameImmediate(panel, NotchGeometry.expandedWindowFrame(self.metrics, lyricExtra: extra))
                 self.lastInsideExpanded = Date()
                 // 펼침 첫 순간에만 3pt 모션 블러를 넣고, 0.14초 ease-out으로 0pt까지 걷어 초점이 맞는다.
                 self.expandBlur = NotchMotion.expandBlurRadius
+                // 앨범 아트·스펙트럼·제목·아티스트·재생바·컨트롤·카드 껍데기 모두 이 하나의 스프링을 같이 쓴다.
                 withAnimation(NotchMotion.expand) {
                     self.expanded = true
                 }
                 panel.orderFrontRegardless()
+                self.refreshMousePassthrough()
                 let blur = DispatchWorkItem { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
@@ -749,46 +749,17 @@ final class NotchController: ObservableObject {
                 self.blurWork?.cancel()
                 self.blurWork = blur
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.015, execute: blur)
-
-                // 3단계: 펼침 스프링이 자리를 잡을 무렵 큰 카드 안의 아트·스펙트럼이 드러난다.
-                let reveal = DispatchWorkItem { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self = self else { return }
-                        self.wingRevealWork = nil
-                        self.revealWingContent()
-                    }
-                }
-                self.wingRevealWork?.cancel()
-                self.wingRevealWork = reveal
-                DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingRevealDelay, execute: reveal)
             }
         }
         expandWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingRecedeDelay, execute: work)
-    }
-
-    private func revealWingContent() {
-        guard wingContentHidden else { return }
-        withAnimation(NotchMotion.expand) {
-            wingContentHidden = false
-        }
-    }
-
-    /// 날개 숨김을 애니메이션 없이 즉시 해제한다 — 접힘·취소 순간에 큰 아트·스펙트럼이
-    /// 곧바로 보이는 상태에서 모핑을 시작해야 이중상 없이 한 흐름으로 이어진다.
-    private func resetWingContentHiddenImmediately() {
-        guard wingContentHidden else { return }
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) { wingContentHidden = false }
+        DispatchQueue.main.async(execute: work)
     }
 
     func collapse() {
-        // 펼침 대기 중에 접어 달라고 하면 펼치지 않고 날개만 되돌린다.
+        // 펼침 대기 중에 접어 달라고 하면 펼치지 않고 그대로 둔다.
         if expandWork != nil {
             cancelExpandSequence()
             if !expanded {
-                revealWingContent()
                 pinned = false
                 return
             }
@@ -797,18 +768,9 @@ final class NotchController: ObservableObject {
         wingRevealWork = nil
         blurWork?.cancel()
         blurWork = nil
-        guard expanded else {
-            // v2.3.1: 펼침이 막 시작된 직후(날개 집어넣기 0.075초)에 접혀도 날개가 숨은 채로 남지 않게
-            // 즉시(애니메이션 없이) 되돌린다.
-            resetWingContentHiddenImmediately()
-            return
-        }
+        guard expanded else { return }
         settleWork?.cancel()
         pinned = false
-        // v2.3.1: 접힘이 시작되는 순간 날개 숨김을 **즉시** 해제한다 — 큰 아트·스펙트럼이
-        // 펼친 카드 자리에서 접힌 날개 자리로 같은 스프링(NotchMotion.collapse)으로 끊김 없이
-        // 되돌아간다(v2.1 모핑 느낌). 늦게 되돌리면 두 개가 겹쳐 보이는 이중상이 생긴다.
-        resetWingContentHiddenImmediately()
         // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
         expandBlur = 0
         let m = metrics
@@ -822,6 +784,7 @@ final class NotchController: ObservableObject {
                     self.applyFrame(NotchGeometry.compactPanelFrame(m, lyricBarVisible: barVisible), force: true)
                 }
                 self.panel?.orderFrontRegardless()
+                self.refreshMousePassthrough()
             }
         }
         settleWork = work
@@ -1060,10 +1023,14 @@ final class NotchController: ObservableObject {
     }
 
     private func pollHover() {
+        guard settings != nil else { return }
+        // v2.5.2 — 마우스가 보이는 노치 밖에 있으면 창을 클릭 통과로 되돌린다(메뉴 막대 클릭 보호).
+        refreshMousePassthrough()
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
         let now = Date()
         guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil, !isTimerRinging() else {
             setHovered(false, at: now)
+            refreshMousePassthrough()
             return
         }
         let mouse = NSEvent.mouseLocation
@@ -1089,10 +1056,67 @@ final class NotchController: ObservableObject {
             }
             setHovered(inside, at: now)
         }
+        refreshMousePassthrough()
+    }
+
+    // MARK: - v2.5.2 메뉴 막대 클릭 통과 (투명 여백은 클릭을 가로채지 않는다)
+
+    /// 지금 화면에 **실제로 보이는 검은 노치**의 화면 좌표 영역 (NSPanel의 투명 여백·그림자 여유·이음새 바깥 제외).
+    private func visiblePillRect() -> CGRect {
+        let m = metrics
+        let top = m.screenFrame.maxY - m.topOffset
+        func centered(_ w: CGFloat, _ h: CGFloat) -> CGRect {
+            CGRect(x: m.screenFrame.midX - w / 2, y: top - h, width: w, height: h)
+        }
+        switch windowMode {
+        case .hidden:
+            return .null
+        case .lock:
+            return centered(m.compactWidth, m.notchHeight)
+        case .normal:
+            if isTimerRinging() {
+                return NotchGeometry.timerRingingShapeRect(m)
+            }
+            if expanded {
+                return NotchGeometry.expandedShapeRect(m, lyricExtra: lyricExtraInPanel)
+            }
+            if let currentAux = aux {
+                let w = auxPillWidth(currentAux)
+                let h = NotchGeometry.auxPillHeight(m, aux: currentAux, hudStyle: hudStyle)
+                return centered(w, h)
+            }
+            if let state = timerCompactState() {
+                let w = NotchGeometry.timerCompactWidth(m, kind: state.kind)
+                return centered(w, m.notchHeight)
+            }
+            // 컴팩트: 유휴(맨 하드웨어 실루엣)에는 하드웨어 노치 폭 그대로, 재생·호버·타이머 중에는 좌우 날개까지 보인다.
+            let bare = !(engine?.isPlaying ?? false) && !isHovered && !hasTimerActivity()
+            return centered(bare ? m.notchWidth : m.compactWidth, m.notchHeight)
+        }
+    }
+
+    /// 마우스가 보이는 노치 밖에 있으면 `ignoresMouseEvents = true` — 창의 투명 여백(좌우 40pt · 그림자 여유 · 이음새)이
+    /// 메뉴 막대 아이템 클릭을 가로채지 않고 그대로 통과시킨다. 보이는 알약 위에 있을 때만 클릭·호버·포스터치를 받는다.
+    /// (누르거나 드래그하는 중에는 상태를 바꾸지 않는다 — 진행 막대 스크럽이 끊기지 않게)
+    private func refreshMousePassthrough() {
+        guard let panel = panel else { return }
+        if NSEvent.pressedMouseButtons != 0 { return }
+        let shouldIgnore: Bool
+        if windowMode == .hidden {
+            shouldIgnore = true
+        } else {
+            let rect = visiblePillRect()
+            let inside = rect.isNull ? false
+                : (rect.contains(NSEvent.mouseLocation) || ForceTouchMonitor.shared.scrubBarActive)
+            shouldIgnore = !inside
+        }
+        if panel.ignoresMouseEvents != shouldIgnore {
+            panel.ignoresMouseEvents = shouldIgnore
+        }
     }
 
     /// v2.4.4 — 마우스가 노치 위로 "새로" 들어온 순간(false→true) `.normal` 모드에서만
-    /// 0.18초 디바운스로 `NSHapticFeedbackManager` `.alignment` 틱을 한 번 올린다.
+    /// 0.18초 디바운스로 `NSHapticFeedbackManager` `.levelChange` 틱을 한 번 올린다 (v2.5.2 — .alignment보다 또렷하고 묵직한 포스터치).
     /// 가장자리에서 살짝 들락날락해도 0.18초 안에는 다시 울리지 않는다.
     private func setHovered(_ inside: Bool, at now: Date) {
         guard isHovered != inside else { return }
@@ -1100,7 +1124,7 @@ final class NotchController: ObservableObject {
         guard inside, windowMode == .normal else { return }
         guard now.timeIntervalSince(lastHoverEnterHapticAt) >= Self.hoverHapticCooldown else { return }
         lastHoverEnterHapticAt = now
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
     }
 
     private func startClickMonitors() {
@@ -1109,18 +1133,30 @@ final class NotchController: ObservableObject {
                 self?.handleOutsideClick()
             }
         }
-        clickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            let isDown = event.type == .leftMouseDown
+        clickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .mouseMoved]) { [weak self] event in
+            let type = event.type
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if isDown {
+                switch type {
+                case .leftMouseDown:
                     self.handleLocalClick()
-                } else {
+                case .leftMouseUp:
                     // 버튼을 놓으면 압력 단계 초기화 — 다음 세게 클릭이 다시 1 → 2로 올라온다.
                     self.forcePressureStage = 0
+                case .mouseMoved:
+                    // v2.5.2 — 우리 앱이 활성일 때도 마우스 이동 즉시 클릭 통과 상태를 갱신한다.
+                    self.refreshMousePassthrough()
+                default:
+                    break
                 }
             }
             return event
+        }
+        // v2.5.2 — 마우스가 보이는 노치 밖으로 나가면 80ms 폴링을 기다리지 않고 즉시 창을 클릭 통과로 되돌린다.
+        mouseMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshMousePassthrough()
+            }
         }
         // v2.4.3 — 노치를 세게 클릭(Force Click)했을 때 선택한 동작 실행.
         forcePressureMonitor = NSEvent.addLocalMonitorForEvents(matching: [.pressure]) { [weak self] event in

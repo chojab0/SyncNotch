@@ -68,60 +68,127 @@ enum NotchMotion {
 
 // MARK: - 모양
 
-/// 접힌 노치: 위는 화면에 flush, 아래 두 모서리만 둥글다.
-/// roundTop = true면 노치 없는 디스플레이용 알약(네 모서리 모두 둥글게).
-struct CompactNotchShape: Shape {
-    var bottomRadius: CGFloat = 12
-    var roundTop: Bool = false
+// MARK: v2.5.2 노치 상단 이음새 (부드러운 역라운드 · 기존 직각)
 
-    /// 아래 모서리 반지름도 애니메이션 보간한다 (접힘 12 ↔ 펼침 32·26).
-    var animatableData: CGFloat {
-        get { bottomRadius }
-        set { bottomRadius = newValue }
+/// 노치 실루엣의 위 좌우 모서리를 화면 위 베젤로 오목하게 이어 주는 **역라운드(concave fillet) 이음새**의 반지름.
+/// boringNotch · 아이폰 다이나믹 아일랜드처럼 노치 윗면이 베젤에 자연스럽게 녹아들어 "이음새"가 사라져 보인다.
+enum NotchEar {
+    /// 컴팩트 · 보조 알약(HUD · 연결 · 충전) · 타이머 날개 · 잠금 알약 — 한 줄(노치 높이 안팎).
+    static let compactRadius: CGFloat = 7
+    /// 펼친 카드 · 알람(울림) 카드 — 큰 카드.
+    static let expandedRadius: CGFloat = 13
+
+    /// 지금 상태의 역라운드 반지름. `roundTop`(노치 없는 디스플레이의 떠 있는 알약)이거나 `straight`면 0(기존 직각).
+    static func radius(style: NotchTopCornerStyle, isWideCard: Bool, roundTop: Bool) -> CGFloat {
+        guard !roundTop, style == .smooth else { return 0 }
+        return isWideCard ? expandedRadius : compactRadius
     }
+}
 
-    func path(in rect: CGRect) -> Path {
-        let r = min(bottomRadius, min(rect.width, rect.height) / 2)
-        if roundTop {
-            return Path(roundedRect: rect, cornerRadius: r)
-        }
+/// 베젤에 flush인 노치 실루엣 경로를 만든다.
+/// - `rect`는 **이음새(귀)까지 포함한 전체 실루엣** 영역이다 — 알약 몸통은 좌우로 `topEarRadius`만큼 안쪽이다.
+///   (`topEarRadius == 0`이면 rect 전체가 몸통 = 기존 모양 그대로)
+enum NotchSilhouettePath {
+    /// - Parameters:
+    ///   - bottomRadius: 아래 두 모서리 반지름.
+    ///   - topEarRadius: 위 좌우 모서리의 오목한 역라운드 반지름(0이면 위는 직각).
+    ///   - circularBottom: true면 아래 모서리를 변에 정확히 접하는 원호로(컴팩트), false면 이차곡선으로(펼친 카드).
+    static func path(in rect: CGRect, bottomRadius: CGFloat, topEarRadius: CGFloat, circularBottom: Bool) -> Path {
+        let ear = max(0, min(topEarRadius, min(rect.width / 2 - 0.5, rect.height / 2)))
+        let bodyMinX = rect.minX + ear
+        let bodyMaxX = rect.maxX - ear
+        let bodyWidth = max(0, bodyMaxX - bodyMinX)
+        let r = max(0, min(bottomRadius, min(bodyWidth, rect.height) / 2))
+        let hasEar = ear > 0.01
+
         var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        // v2.4.3 — 아래 두 모서리를 이차곡선(모서리 가까이 붙는 얕은 곡선) 대신
-        // 두 변에 정확히 접하는 원호로 그려 더 둥글고 매끄러운 연속 곡률을 만든다.
-        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
-                 tangent2End: CGPoint(x: rect.minX, y: rect.maxY),
-                 radius: r)
-        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
-                 tangent2End: CGPoint(x: rect.minX, y: rect.minY),
-                 radius: r)
+        if hasEar {
+            // 위 베젤과 만나는 바깥 끝에서 시작 → 오목한 필렛을 그리며 몸통 왼쪽 변으로 내려간다.
+            // (시작점의 접선은 수평, 끝점의 접선은 수직 → 베젤과 몸통 변 모두에 매끄럽게 접한다)
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: bodyMinX, y: rect.minY + ear),
+                           control: CGPoint(x: bodyMinX, y: rect.minY))
+        } else {
+            p.move(to: CGPoint(x: bodyMinX, y: rect.minY))
+        }
+
+        if r > 0.01 && circularBottom {
+            // v2.4.3 — 아래 두 모서리를 두 변에 정확히 접하는 원호로 그려 더 둥글고 매끄러운 연속 곡률을 만든다.
+            p.addArc(tangent1End: CGPoint(x: bodyMinX, y: rect.maxY),
+                     tangent2End: CGPoint(x: bodyMaxX, y: rect.maxY), radius: r)
+            p.addArc(tangent1End: CGPoint(x: bodyMaxX, y: rect.maxY),
+                     tangent2End: CGPoint(x: bodyMaxX, y: rect.minY), radius: r)
+        } else if r > 0.01 {
+            p.addLine(to: CGPoint(x: bodyMinX, y: rect.maxY - r))
+            p.addQuadCurve(to: CGPoint(x: bodyMinX + r, y: rect.maxY),
+                           control: CGPoint(x: bodyMinX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: bodyMaxX - r, y: rect.maxY))
+            p.addQuadCurve(to: CGPoint(x: bodyMaxX, y: rect.maxY - r),
+                           control: CGPoint(x: bodyMaxX, y: rect.maxY))
+        } else {
+            p.addLine(to: CGPoint(x: bodyMinX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: bodyMaxX, y: rect.maxY))
+        }
+
+        if hasEar {
+            // 오른쪽 몸통 변을 타고 올라와 베젤 쪽 바깥 끝으로 오목하게 휘어 마무리한다.
+            p.addLine(to: CGPoint(x: bodyMaxX, y: rect.minY + ear))
+            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
+                           control: CGPoint(x: bodyMaxX, y: rect.minY))
+        }
         p.closeSubpath()
         return p
     }
 }
 
+/// 접힌 노치: 위는 화면에 flush, 아래 두 모서리만 둥글다.
+/// roundTop = true면 노치 없는 디스플레이용 알약(네 모서리 모두 둥글게).
+/// v2.5.2 — `topEarRadius > 0`이면 위 좌우 모서리가 바깥 위쪽으로 오목하게 휘는 역라운드 이음새가 된다.
+/// (이때 `path(in:)`의 rect는 좌우로 `topEarRadius`씩 넓은 **전체 실루엣** 영역이다)
+struct CompactNotchShape: Shape {
+    var bottomRadius: CGFloat = 12
+    var roundTop: Bool = false
+    var topEarRadius: CGFloat = 0
+
+    private var effectiveEar: CGFloat { roundTop ? 0 : max(0, topEarRadius) }
+
+    /// 아래 모서리 반지름과 위 역라운드 이음새를 함께 애니메이션 보간한다 (접힘 ↔ 펼침).
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(bottomRadius, effectiveEar) }
+        set { bottomRadius = newValue.first; topEarRadius = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        if roundTop {
+            let r = min(bottomRadius, min(rect.width, rect.height) / 2)
+            return Path(roundedRect: rect, cornerRadius: r)
+        }
+        return NotchSilhouettePath.path(in: rect, bottomRadius: bottomRadius,
+                                        topEarRadius: effectiveEar, circularBottom: true)
+    }
+}
+
 /// 펼친 노치: 위는 화면에 flush, 아래 모서리가 크게 둥근 다이나믹 아일랜드 모양.
+/// v2.5.2 — `topEarRadius > 0`이면 위 좌우 모서리가 바깥 위쪽으로 오목하게 휘는 역라운드 이음새가 된다.
 struct ExpandedNotchShape: Shape {
     var bottomRadius: CGFloat = 30
     var roundTop: Bool = false
+    var topEarRadius: CGFloat = 0
+
+    private var effectiveEar: CGFloat { roundTop ? 0 : max(0, topEarRadius) }
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(bottomRadius, effectiveEar) }
+        set { bottomRadius = newValue.first; topEarRadius = newValue.second }
+    }
 
     func path(in rect: CGRect) -> Path {
-        let r = min(bottomRadius, min(rect.width, rect.height) / 2)
         if roundTop {
+            let r = min(bottomRadius, min(rect.width, rect.height) / 2)
             return Path(roundedRect: rect, cornerRadius: r)
         }
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
-                       control: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
-                       control: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
-        return p
+        return NotchSilhouettePath.path(in: rect, bottomRadius: bottomRadius,
+                                        topEarRadius: effectiveEar, circularBottom: false)
     }
 }
 
@@ -316,11 +383,11 @@ struct NotchSlider: View {
         .frame(height: max(trackHeight + 4, 14))
     }
 
-    /// 감도 단계가 바뀌는 순간 한 번만 .alignment 촉각 틱.
+    /// 감도 단계가 바뀌는 순간 한 번만 .levelChange 촉각 틱 (v2.5.2 — 더 또렷하고 묵직하게).
     private func applyScrubTier(_ tier: FineScrubTier) {
         guard tier != scrubTier else { return }
         scrubTier = tier
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
     }
 
     private func tooltipCenterX(width w: CGFloat) -> CGFloat {

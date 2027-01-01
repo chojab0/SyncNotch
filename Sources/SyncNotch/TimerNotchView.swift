@@ -326,7 +326,8 @@ struct TimerCompactNotchView: View {
 
 // MARK: - 알람(울림) 카드
 
-/// 00:00이 되면 노치가 주황빛으로 번지며 벨이 흔들리고, 스누즈 / 다시 / 끄기 버튼을 보여 준다.
+/// 00:00이 되면 노치가 주황빛으로 번지며 벨이 흔들리고, 아이폰 다이나믹 아일랜드처럼 원형 아이콘 버튼(다시 · 끄기)만 보여 준다.
+/// v2.5.2 — 스누즈 버튼 제거 · 글자 없는 40pt 원형 아이콘 버튼만.
 struct TimerRingingView: View {
     let context: TimerRingingContext
     @ObservedObject var timer: BuiltInTimerStore
@@ -370,32 +371,18 @@ struct TimerRingingView: View {
                 .blur(radius: textPopped ? 0 : 5)
                 .opacity(textPopped ? 1 : 0)
 
+                // v2.5.2 — 아이폰 다이나믹 아일랜드 알람처럼 원형 아이콘 버튼만 (글자 없음 · 스누즈 없음).
                 HStack(spacing: 8) {
                     if context.source == .clockApp {
-                        ringingButton(title: "스누즈 (+5분)", icon: "moon.zzz.fill", filled: true, action: snoozeTapped)
-                        ringingButton(title: "시계 앱 열기", icon: "arrow.up.forward.app", filled: false) {
+                        ringCircleButton(icon: "arrow.up.forward.app", label: "시계 앱 열기", filled: true) {
                             clockApp.dismissRinging()
                             ClockAppMonitor.openClockApp()
                         }
                     } else {
-                        ringingButton(title: "스누즈 (+5분)", icon: "moon.zzz.fill", filled: true, action: snoozeTapped)
-                        ringingButton(title: "다시", icon: "arrow.counterclockwise", filled: false, action: restartTapped)
+                        ringCircleButton(icon: "arrow.counterclockwise", label: "다시", filled: true, action: restartTapped)
                     }
                     Spacer(minLength: 4)
-                    Button(action: closeTapped) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10.5, weight: .bold))
-                            Text("끄기")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
-                        .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
-                    }
-                    .buttonStyle(TimerPressButtonStyle())
+                    ringCircleButton(icon: "xmark", label: "끄기", filled: false, action: closeTapped)
                 }
                 .opacity(textPopped ? 1 : 0)
             }
@@ -411,35 +398,25 @@ struct TimerRingingView: View {
         }
     }
 
-    private func ringingButton(title: String, icon: String, filled: Bool, action: @escaping () -> Void) -> some View {
+    /// v2.5.2 — 아이폰 다이나믹 아일랜드 스타일 원형 아이콘 버튼 (40×40pt · 글자 없음).
+    /// - `filled: true` → 주황 원형(주요 동작: 다시 / 시계 앱 열기) · `false` → 짙은 회색 원형(끄기)
+    private func ringCircleButton(icon: String, label: String, filled: Bool,
+                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .bold))
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(filled ? Color.black.opacity(0.9) : Color.timerOrange)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(filled ? Color.timerOrange : Color.timerOrange.opacity(0.16))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(Color.timerOrange.opacity(filled ? 0 : 0.45), lineWidth: 1)
-            )
+            Image(systemName: icon)
+                .font(.system(size: filled ? 15.5 : 13.5, weight: .bold))
+                .foregroundStyle(filled ? Color.black.opacity(0.92) : Color.white.opacity(0.92))
+                .frame(width: 40, height: 40)
+                .background(
+                    Circle().fill(filled ? Color.timerOrange : Color.white.opacity(0.16))
+                )
+                .overlay(
+                    Circle().stroke(filled ? Color.clear : Color.white.opacity(0.10), lineWidth: 1)
+                )
         }
         .buttonStyle(TimerPressButtonStyle())
-    }
-
-    private func snoozeTapped() {
-        if context.source == .clockApp {
-            clockApp.dismissRinging()
-        }
-        timer.snoozeTimer(seconds: 300)
+        .accessibilityLabel(label)
+        .help(label)
     }
 
     private func restartTapped() {
@@ -468,15 +445,48 @@ struct TimerRingHalo: View {
     let height: CGFloat
     let radius: CGFloat
     let roundTop: Bool
+    /// v2.5.2 — 상단 역라운드 이음새 반지름(0 = 기존 직각).
+    var topEarRadius: CGFloat = 0
+    /// v2.5.2 — 화면 맨 위에서 헤일로를 지워 하드웨어 노치와 만나는 부분이 번지지 않게 하는 높이(보통 하드웨어 노치 높이).
+    var notchHeight: CGFloat = 30
     let pulse: Double
 
     var body: some View {
-        CompactNotchShape(bottomRadius: radius, roundTop: roundTop)
+        CompactNotchShape(bottomRadius: radius, roundTop: roundTop, topEarRadius: topEarRadius)
             .stroke(Color.timerOrange.opacity(0.45 + 0.35 * pulse), lineWidth: 11)
             .blur(radius: 12)
-            .frame(width: width, height: height)
+            .frame(width: width + topEarRadius * 2, height: height)
             .shadow(color: Color.timerAmber.opacity(0.55 + 0.3 * pulse), radius: 22)
+            // v2.5.2 — 화면 맨 위(하드웨어 노치·카메라 자리)에서는 헤일로가 0으로 사라지고,
+            // 좌우 낮은 변과 아래쪽에서만 주황빛이 번진다.
+            .mask(alignment: .top) {
+                RingTopFadeMask(height: height, notchHeight: notchHeight)
+            }
             .allowsHitTesting(false)
+    }
+}
+
+/// v2.5.2 — 알람 카드의 주황 키라인·헤일로가 화면 맨 위의 기존 하드웨어 노치와 만나는 부분에서
+/// 깨끗이 사라지도록 하는 세로 알파 마스크.
+/// 위에서부터 `notchHeight * 0.45`까지는 완전 투명 → `notchHeight * 0.95`에서 가득 찬다.
+struct RingTopFadeMask: View {
+    let height: CGFloat
+    let notchHeight: CGFloat
+
+    var body: some View {
+        let h = max(height, 1)
+        let clearEnd = min(1, max(0, (notchHeight * 0.45) / h))
+        let fullStart = min(1, max(clearEnd, (notchHeight * 0.95) / h))
+        LinearGradient(
+            stops: [
+                .init(color: Color.black.opacity(0), location: 0),
+                .init(color: Color.black.opacity(0), location: clearEnd),
+                .init(color: Color.black, location: fullStart),
+                .init(color: Color.black, location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 

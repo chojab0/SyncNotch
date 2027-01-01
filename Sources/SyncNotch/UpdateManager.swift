@@ -471,6 +471,22 @@ final class UpdateManager: ObservableObject {
     exec >> "$LOG" 2>&1
     echo "[update] 시작 $(date) — pid=$OLD_PID → $DEST"
 
+    # v2.5.2 — 자동 재서명: 사용자 키체인에 'SyncNotch Local' 코드 서명 인증서가 있으면
+    # 새 번들도 같은 인증서로 다시 서명한다. 서명이 업데이트마다 같아져
+    # TCC 권한(화면 및 시스템 오디오 녹음 · 전체 디스크 접근 권한)이 초기화되지 않는다.
+    # 인증서가 없으면 아무것도 하지 않고 조용히 넘어간다(팝업·오류 없음).
+    resign_with_local_identity() {
+      if /usr/bin/security find-identity -v -p codesigning 2>/dev/null | /usr/bin/grep -q '"SyncNotch Local"'; then
+        if /usr/bin/codesign --force --deep --sign "SyncNotch Local" "$1" 2>/dev/null; then
+          echo "[update] 'SyncNotch Local' 인증서로 재서명 완료 — 권한 유지"
+        else
+          echo "[update] 'SyncNotch Local' 재서명 실패 — 받은 서명 그대로 엽니다"
+        fi
+      else
+        echo "[update] 'SyncNotch Local' 인증서 없음 — ad-hoc 번들 그대로 엽니다"
+      fi
+    }
+
     # 1) 앱이 완전히 종료될 때까지 기다린다 (약 0.8초 먼저 기다린 뒤 최대 20초 확인)
     /bin/sleep 0.8
     i=0
@@ -490,6 +506,7 @@ final class UpdateManager: ObservableObject {
     if /usr/bin/ditto "$SRC" "$DEST"; then
       /usr/bin/xattr -cr "$DEST"
       echo "[update] 새 버전 설치 완료 → $DEST"
+      resign_with_local_identity "$DEST"
       /usr/bin/open "$DEST"
     else
       echo "[update] 복사 실패 — 이전 버전을 되돌린다"
@@ -497,6 +514,7 @@ final class UpdateManager: ObservableObject {
       if [ -d "$BACKUP" ]; then
         /usr/bin/ditto "$BACKUP" "$DEST"
         /usr/bin/xattr -cr "$DEST"
+        resign_with_local_identity "$DEST"
         /usr/bin/open "$DEST"
       fi
     fi

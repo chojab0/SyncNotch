@@ -15,6 +15,10 @@ final class EdgeGlowController: ObservableObject {
 
     @Published private(set) var isActive = false
     @Published private(set) var energy: Double = 0        // 0...1 평활된 오디오 에너지
+    /// v2.5.2 — 재생 중일 때만 빛난다: 0…1 페이드 프레즌스.
+    /// 일시정지·정지는 0.40초 easeOut으로 0까지 가라앉은 뒤 창을 `orderOut`(0% GPU/CPU),
+    /// 재생이 시작되면 0.50초 easeOut으로 0→1 떠오른다. 화면 가장자리 빛과 노치 랩 글로우 모두 이 값을 곱한다.
+    @Published private(set) var presence: Double = 0
     @Published private(set) var sweepDegrees: Double = 0  // 회전 스윕 각도(도)
     @Published private(set) var topColor: Color = .white
     @Published private(set) var bottomColor: Color = Color(white: 0.72)
@@ -38,6 +42,23 @@ final class EdgeGlowController: ObservableObject {
     private var suspended = false
     private var musicPlaying = false
     private var lastTick: CFTimeInterval = CACurrentMediaTime()
+
+    // MARK: - v2.5.2 재생 중일 때만 빛난다 (페이드 상태)
+
+    /// 재생 시작 → 0.50초 easeOut 페이드인 · 일시정지·정지 → 0.40초 easeOut 페이드아웃 후 `orderOut`.
+    static let revealDuration: Double = 0.50
+    static let hideDuration: Double = 0.40
+    static let idleStatusText = "재생 중일 때만 빛나요 — 일시정지·정지 중에는 엣지에 빛이 없어요"
+
+    private enum FadeKind { case revealing, hiding }
+    private var fadeKind: FadeKind?
+    private var fadeStart: CFTimeInterval = 0
+    private var fadeDuration: Double = 0.4
+    private var fadeFrom: Double = 0
+    private var fadeTo: Double = 0
+    private var fadeTimer: Timer?
+    /// 창이 지금 `orderOut`된 상태인지 (아직 한 번도 안 떴으면 true).
+    private var windowOrderedOut = true
 
     func configure(settings: SettingsStore, engine: PlayerEngine, notch: NotchController,
                    spectrum: SpectrumEngine, locks: LockScreenManager) {
@@ -84,7 +105,7 @@ final class EdgeGlowController: ObservableObject {
             Task { @MainActor [weak self] in self?.blurRadius = min(48, max(6, value)) }
         }.store(in: &cancellables)
         engine.$snapshot.receive(on: RunLoop.main).sink { [weak self] snap in
-            Task { @MainActor [weak self] in self?.musicPlaying = (snap.state == .playing) }
+            Task { @MainActor [weak self] in self?.setMusicPlaying(snap.state == .playing) }
         }.store(in: &cancellables)
 
         // 현재 설정값을 즉시 반영 (발행 시작값과 동기화)
@@ -101,42 +122,135 @@ final class EdgeGlowController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.positionWindow()
-                if self.enabled && !self.suspended { self.show() }
+                // v2.5.2 — 재생 중이라 빛이 살아 있을 때만 앞으로 다시 올린다(정지 중에는 창이 내려가 있다).
+                if self.enabled && !self.suspended && !self.windowOrderedOut {
+                    self.window?.orderFrontRegardless()
+                }
             }
         }
         refreshColors()
     }
 
-    // MARK: - 표시 상태
+    // MARK: - 표시 상태 (v2.5.2 — 재생 중일 때만 빛난다)
 
     func setEnabled(_ enabled: Bool, suspended: Bool) {
         self.enabled = enabled
         self.suspended = suspended
         if enabled && !suspended {
-            show()
-            statusText = "켜짐 — 배경화면 위(앱 창 뒤)에서 화면 가장자리가 음악에 맞춰 빛나요"
+            if musicPlaying {
+                reveal()
+            } else {
+                fadeOutAndOrderOut()
+                statusText = Self.idleStatusText
+            }
         } else {
-            hide()
+            hideImmediately()
             statusText = enabled ? "잠금 중에는 숨겨요" : "꺼짐"
         }
     }
 
-    private func show() {
+    /// 재생 상태가 바뀐 순간 — 재생 시작이면 페이드인, 일시정지·정지면 페이드아웃 후 `orderOut`.
+    private func setMusicPlaying(_ playing: Bool) {
+        guard musicPlaying != playing else { return }
+        musicPlaying = playing
+        guard enabled, !suspended else { return }
+        if playing {
+            reveal()
+        } else {
+            fadeOutAndOrderOut()
+            statusText = Self.idleStatusText
+        }
+    }
+
+    /// 재생 시작 → 창을 올리고 0.50초 easeOut 페이드인 (이미 켜져 있으면 그대로 둔다).
+    private func reveal() {
+        guard enabled, !suspended else { return }
         if window == nil { window = makeWindow() }
         guard let w = window else { return }
         positionWindow()
+        if fadeKind == .revealing { return }
         w.orderFrontRegardless()
+        windowOrderedOut = false
         if !isActive { isActive = true }
+        if occluded { occluded = false }
+        lastTick = CACurrentMediaTime()
         // 창이 막 올라오면 occlusionState가 아직 안 갱신될 수 있어 잠시 뒤 한 번 더 확인한다.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             Task { @MainActor [weak self] in self?.refreshOcclusion() }
         }
+        statusText = "켜짐 — 배경화면 위(앱 창 뒤)에서 화면 가장자리가 음악에 맞춰 빛나요"
+        if presence >= 0.999 { return }
+        startFade(.revealing, from: presence, to: 1.0, duration: Self.revealDuration)
     }
 
-    private func hide() {
+    /// 일시정지·정지 → 0.40초 easeOut 페이드아웃 → `orderOut` (그 뒤 0% GPU/CPU).
+    private func fadeOutAndOrderOut() {
+        guard window != nil, !windowOrderedOut else {
+            if presence != 0 { presence = 0 }
+            if isActive { isActive = false }
+            return
+        }
+        if fadeKind == .hiding { return }
+        if presence <= 0.001 { completeHide(); return }
+        startFade(.hiding, from: presence, to: 0.0, duration: Self.hideDuration)
+    }
+
+    /// 잠금·화면 잠자기·설정 끔처럼 즉시 숨겨야 할 때 (애니메이션 없음).
+    private func hideImmediately() {
+        stopFadeTimer()
+        fadeKind = nil
+        completeHide()
+    }
+
+    /// 창을 내리고 프레즌스·에너지를 0으로 — 그 뒤 렌더링 0회.
+    private func completeHide() {
+        stopFadeTimer()
+        fadeKind = nil
+        if presence != 0 { presence = 0 }
+        if energy != 0 { energy = 0 }
         window?.orderOut(nil)
+        windowOrderedOut = true
         if isActive { isActive = false }
         refreshOcclusion()
+    }
+
+    private func startFade(_ kind: FadeKind, from: Double, to: Double, duration: Double) {
+        stopFadeTimer()
+        fadeKind = kind
+        fadeStart = CACurrentMediaTime()
+        fadeFrom = from
+        fadeTo = to
+        fadeDuration = max(0.01, duration)
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.stepFade() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fadeTimer = timer
+        stepFade()
+    }
+
+    private func stopFadeTimer() {
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+    }
+
+    private func stepFade() {
+        guard fadeKind != nil else { stopFadeTimer(); return }
+        let raw = min(1.0, max(0.0, (CACurrentMediaTime() - fadeStart) / fadeDuration))
+        // easeOutCubic — 빠르게 시작해 끝에서 부드럽게 정착한다.
+        let eased = 1.0 - pow(1.0 - raw, 3.0)
+        let value = min(1.0, max(0.0, fadeFrom + (fadeTo - fadeFrom) * eased))
+        if abs(value - presence) > 0.0004 { presence = value }
+        if raw >= 1.0 {
+            let target = fadeTo
+            stopFadeTimer()
+            fadeKind = nil
+            if target <= 0.001 {
+                completeHide()
+            } else if presence < 1.0 {
+                presence = 1.0
+            }
+        }
     }
 
     // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 엣지 라이트는 0 fps)
@@ -239,6 +353,8 @@ final class EdgeGlowController: ObservableObject {
     }
 
     func shutdown() {
+        stopFadeTimer()
+        fadeKind = nil
         if let o = screenObserver {
             NotificationCenter.default.removeObserver(o)
             screenObserver = nil
@@ -275,8 +391,11 @@ struct EdgeGlowView: View {
             let intensity = CGFloat(controller.intensity)
             let spread = CGFloat(controller.blurRadius)
             let energy = controller.energy
+            // v2.5.2 — 재생 중일 때만 빛난다: 페이드 프레즌스(0…1)를 모든 빛 알파에 곱한다.
+            // 일시정지·정지 → 0.40초 easeOut으로 0까지 가라앉고 창이 orderOut, 재생 시작 → 0.50초 easeOut으로 떠오른다.
+            let presence = CGFloat(min(1.0, max(0.0, controller.presence)))
             // 기본 밝기를 높이고(0.52) 저음 펄스에 크게 반응(0.68)하도록 — 일반 음량에서도 빛이 살아 있다.
-            let peak = min(1.0, max(0.0, (0.52 + 0.68 * energy) * intensity))
+            let peak = min(1.0, max(0.0, (0.52 + 0.68 * energy) * intensity)) * presence
             // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더를 그대로 반영한다.
             let depth = max(24, thickness * 2.2 + spread * 2.0)
             let sweep = controller.sweepDegrees
@@ -381,12 +500,16 @@ struct NotchWrapGlow: View {
     let height: CGFloat
     let radius: CGFloat
     let roundTop: Bool
+    /// v2.5.2 — 상단 역라운드 이음새 반지름(0 = 기존 직각).
+    var topEarRadius: CGFloat = 0
 
     var body: some View {
+        let presence = CGFloat(min(1.0, max(0.0, glow.presence)))
         let thickness = CGFloat(glow.thickness)
         let intensity = CGFloat(glow.intensity)
         let spread = CGFloat(glow.blurRadius)
-        let peak = min(1.0, max(0.0, (0.55 + 0.68 * glow.energy) * intensity))
+        // v2.5.2 — 재생 중일 때만 빛난다: 프레즌스를 곱해 일시정지·정지 중에는 0으로 가라앉힌다(0이면 아예 그리지 않는다).
+        let peak = min(1.0, max(0.0, (0.55 + 0.68 * glow.energy) * intensity)) * presence
         let gradient = AngularGradient(
             gradient: Gradient(colors: [glow.topColor, glow.bottomColor,
                                         glow.topColor, glow.bottomColor,
@@ -397,15 +520,17 @@ struct NotchWrapGlow: View {
         // 알약 둘레로 새어 나오는 빛의 두께 — 두께·번짐 슬라이더에 부드럽게 반응한다.
         let halo = min(26, max(8, thickness * 0.42 + spread * 0.42))
         let blur = max(3.5, min(16, halo * 0.62))
-        CompactNotchShape(bottomRadius: radius + halo * 0.7, roundTop: roundTop)
-            .fill(gradient)
-            .frame(width: width + halo * 1.4, height: height + halo)
-            .opacity(min(1.0, 0.70 * peak))
-            .drawingGroup(opaque: false, colorMode: .linear)
-            .blur(radius: blur)
-            // v2.4.0: 위쪽으로는 절대 커지지 않는다 — 화면 맨 위(하드웨어 베젤 y = 0)에 flush로 고정되고
-            // 왼쪽·오른쪽·아래쪽으로만 빛이 번진다. (예전에는 halo/2 만큼 아래로 밀려 알약 위에 틈이 생겼다)
-            .frame(width: width + halo * 3, height: height + halo * 2, alignment: .top)
-            .allowsHitTesting(false)
+        if presence > 0.002 {
+            CompactNotchShape(bottomRadius: radius + halo * 0.7, roundTop: roundTop, topEarRadius: topEarRadius)
+                .fill(gradient)
+                .frame(width: width + topEarRadius * 2 + halo * 1.4, height: height + halo)
+                .opacity(min(1.0, 0.70 * peak))
+                .drawingGroup(opaque: false, colorMode: .linear)
+                .blur(radius: blur)
+                // v2.4.0: 위쪽으로는 절대 커지지 않는다 — 화면 맨 위(하드웨어 베젤 y = 0)에 flush로 고정되고
+                // 왼쪽·오른쪽·아래쪽으로만 빛이 번진다. (예전에는 halo/2 만큼 아래로 밀려 알약 위에 틈이 생겼다)
+                .frame(width: width + topEarRadius * 2 + halo * 3, height: height + halo * 2, alignment: .top)
+                .allowsHitTesting(false)
+        }
     }
 }

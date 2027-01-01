@@ -140,7 +140,13 @@ struct NotchRootView: View {
         let radius: CGFloat = (ringing || expanded) ? (m.hasNotch ? 32 : 26)
             : (bare ? (m.hasNotch ? 12 : m.notchHeight / 2)
                : NotchGeometry.auxCornerRadius(m, aux: aux, hudStyle: settings.hudStyle, hudShowPercent: settings.hudShowPercent))
-        let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch)
+        // v2.5.2 — 상단 이음새: 부드러운 역라운드(기본) · 기존 직각(0) — 컴팩트·보조 알약·타이머·펄친 카드·알람·잠금 알약 모두에 적용.
+        let ear: CGFloat = NotchEar.radius(style: settings.notchTopCornerStyle,
+                                           isWideCard: ringing || expanded,
+                                           roundTop: !m.hasNotch)
+        // 역라운드 이음새는 알약 몸통 **바깥**으로 휘어나므로 실루엣 영역은 좌우 `ear`씩 더 넓다.
+        let silhouetteWidth: CGFloat = width + ear * 2
+        let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch, topEarRadius: ear)
         let layout = PillLayout(width: width, height: height, radius: radius)
         // 잠금 중(.locked/.unlocking/.flash/.postUnlockClosed)에는 컴팩트 내용을 숨긴다.
         // 해제 순간에는 작은 아트가 슬쩍 들어오지 않고, 맨 노치로 닫혔다가 다시 열리며 라이브 액티비티가 들어온다.
@@ -151,11 +157,11 @@ struct NotchRootView: View {
         let showLyric = !expanded && aux == nil && controller.lyricBarVisible && lockPres == nil
             && (isPlaying || hoverReveal) && !ringing && !timerCompact
         let revealed = controller.auxRevealed
-        // v2.3: 펼침이 시작되면 접힌 날개의 작은 앨범 아트·스펙트럼을 먼저 집어넣고(wingContentHidden),
-        // 잠시 뒤 알약이 커지면서 큰 카드가 드러난다.
+        // v2.5.2 — 펼침 중에도 앨범 아트·스펙트럼을 숨기지 않는다(wingContentHidden 폐기).
+        // 접힌 자리에서 펼친 자리로 알약·제목·재생바·버튼과 같은 하나의 스프링으로 끊김 없이 미끄러져 간다.
         // v2.4.4: 재생 중이 아니면 호버·펼침 중일 때만 보인다(일시정지 아트·스펙트럼이 노치 밖으로 튀어나오지 않게).
         // v2.5.0 — 타이머가 컴팩트를 차지하거나, 펼친 카드가 타이머 탭이면 음악 날개는 숨긴다.
-        let musicVisible = aux == nil && revealed && lockPres == nil && !controller.wingContentHidden
+        let musicVisible = aux == nil && revealed && lockPres == nil
             && (isPlaying || expanded || hoverReveal)
             && !ringing && !timerCompact
             && !(expanded && controller.expandedTab == .timer)
@@ -164,15 +170,9 @@ struct NotchRootView: View {
         let ringContext: TimerRingingContext? = ringing ? TimerRingingContext.make(timer: timer, clockApp: clockApp) : nil
 
         return ZStack(alignment: .top) {
-            // 검은 알약 + 내용: 같은 마스크 모양으로 잘려서 순수 기하학(width·height·radius)으로만 모핑한다.
+            // 내용: 같은 마스크 모양으로 잘려서 순수 기하학(width·height·radius·이음새)으로만 모핑한다.
             // (페이드/블러 전환 없음 — 내용은 즉시 보이고 알약 껍데기가 자라며 드러난다)
             ZStack(alignment: .topLeading) {
-                shape
-                    .fill(Color.black)
-                    .frame(width: width, height: height)
-                    .shadow(color: expanded ? Color.black.opacity(0.55) : Color.clear,
-                            radius: expanded ? 26 : 0, x: 0, y: expanded ? 14 : 0)
-
                 // 펼친 카드 내용은 항상 마운트한 채 알약 마스크로만 드러낸다.
                 // (if expanded로 뷰를 갈아 끼우지 않아 접힐 때 내용이 뚝 끊기지 않는다)
                 // v2.3: 펼칠 때만 순간적으로 3pt → 0pt 모션 블러(0.14초 ease-out)가 초점이 맞춰지듯 걷힌다.
@@ -189,7 +189,9 @@ struct NotchRootView: View {
                     .allowsHitTesting(expanded && !ringing)
 
                 // 앨범 아트·스펙트럼: 접힘 ↔ 펼침에서 같은 지속 뷰가 실제로 이동·확대/축소된다.
-                // HUD(보조 알약) 전환·펼침 시작 시에는 opacity/scale로 먼저 쏙 접혔다가 다시 드러난다.
+                // v2.5.2 — 펼침/접힘 순간에는 다른 카드 내용과 **같은 하나의 스프링**(NotchMotion.expand · collapse)을
+                // 그대로 이어받아 중간에 사라지거나 늦게 나타나지 않고 알약 성장과 나란히 미끄러진다.
+                // (여기의 .animation은 HUD·잠금 연출로 musicVisible이 바뀔 때만 쓰인다)
                 MorphingTopRowView(engine: engine, settings: settings, spectrum: spectrum,
                                    palette: palette, metrics: m, expanded: expanded)
                     .opacity(musicVisible ? 1 : 0)
@@ -197,10 +199,8 @@ struct NotchRootView: View {
                     .allowsHitTesting(false)
                     // 잠금 해제 → 컴팩트: 잠금 연출이 흰색으로 끝나는 순간 앨범 아트·스펙트럼이
                     // 접힘과 같은 스프링(NotchMotion.seamless)으로 미끄러져 들어온다.
-                    // 펼침 시작(접힘 상태에서 날개 집어넣기)은 더 빠른 ease-in(0.075초)으로 쏙 사라진다.
                     .animation(unlockMorphing ? NotchMotion.seamless
-                               : (musicVisible ? NotchMotion.expand
-                                  : (expanded ? NotchMotion.collapse : NotchMotion.wingRecede)),
+                               : (musicVisible ? NotchMotion.expand : NotchMotion.collapse),
                                value: musicVisible)
 
                 // v2.5.0 — 접힌 노치의 타이머/스톱워치 날개 (주황 진행 링 + 카운트다운).
@@ -221,7 +221,7 @@ struct NotchRootView: View {
                                    value: revealed)
                 }
 
-                // v2.5.0 — 알람(울림) 카드: 벨 흔들림 + 타이머 종료 + 스누즈/다시/끄기.
+                // v2.5.0 — 알람(울림) 카드: 벨 흔들림 + 타이머 종료 + 다시/끄기 버튼 (v2.5.2: 스누즈 없이 원형 아이콘 버튼만).
                 if let ring = ringContext {
                     TimerRingingView(context: ring, timer: timer, clockApp: clockApp,
                                      metrics: m, width: width, height: height)
@@ -231,28 +231,44 @@ struct NotchRootView: View {
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
+            // v2.5.2 — 검은 실루엣(위 역라운드 이음새 포함)은 배경으로 깔고, 내용은 같은 실루엣의 몸통 영역으로 마스크한다.
+            // 배경·마스크 모두 `alignment: .top`(가로 가운데)이라 몸통(width)이 내용과 정확히 포개진다.
+            .background(alignment: .top) {
+                shape
+                    .fill(Color.black)
+                    .frame(width: silhouetteWidth, height: height)
+                    .shadow(color: expanded ? Color.black.opacity(0.55) : Color.clear,
+                            radius: expanded ? 26 : 0, x: 0, y: expanded ? 14 : 0)
+            }
             .mask(alignment: .top) {
                 shape
                     .fill(Color.white)
-                    .frame(width: width, height: height)
+                    .frame(width: silhouetteWidth, height: height)
             }
             // v2.4.0 — 노치 둘레 랩 글로우는 알약의 **배경(background, alignment: .top)**으로만 붙인다.
             // v2.5.0 — 알람(울림) 중에는 주황빛 앰버 헤일로가 알약 뒤에서 숨 쉰다.
             .background(alignment: .top) {
                 if ringing {
-                    TimerRingHalo(width: width, height: height, radius: radius, roundTop: !m.hasNotch, pulse: pulse)
+                    TimerRingHalo(width: width, height: height, radius: radius, roundTop: !m.hasNotch,
+                                  topEarRadius: ear, notchHeight: m.notchHeight, pulse: pulse)
                 } else if let glow = controller.edgeGlow, settings.edgeGlowEnabled, settings.edgeGlowShowOnNotch,
                    controller.windowMode == .normal, !lockCovering {
-                    NotchWrapGlow(glow: glow, width: width, height: height, radius: radius, roundTop: !m.hasNotch)
+                    NotchWrapGlow(glow: glow, width: width, height: height, radius: radius, roundTop: !m.hasNotch,
+                                  topEarRadius: ear)
                 }
             }
             // v2.5.0 — 알람(울림) 카드의 주황 키라인 테두리 (마스크 바깥이라 선명하게 보인다).
+            // v2.5.2 — 화면 맨 위(기존 하드웨어 노치·카메라 자리)에서는 키라인을 0으로 지우는 세로 알파 마스크를 써서
+            // 하드 베이지 위에 주황 선이 걸치지 않고, 좌우 낮은 변과 아래쪽에서만 빛난다.
             .overlay(alignment: .top) {
                 if ringing {
                     shape
                         .stroke(Color.timerOrange.opacity(0.78 + 0.2 * pulse), lineWidth: 1.6)
-                        .frame(width: width, height: height)
+                        .frame(width: silhouetteWidth, height: height)
                         .shadow(color: Color.timerOrange.opacity(0.75), radius: 5)
+                        .mask(alignment: .top) {
+                            RingTopFadeMask(height: height, notchHeight: m.notchHeight)
+                        }
                         .allowsHitTesting(false)
                 }
             }

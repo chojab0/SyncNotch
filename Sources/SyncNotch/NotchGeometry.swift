@@ -201,7 +201,8 @@ enum NotchGeometry {
     /// 컴팩트 스톱워치의 좌우 날개 폭 — `01:23.4` 같은 0.1초 표기를 담는다.
     static let stopwatchCompactWingWidth: CGFloat = 50
     /// 알람(울림) 카드가 하드웨어 노치 아래로 더 내려오는 높이.
-    static let timerRingingExtraHeight: CGFloat = 90
+    /// v2.5.2 — 원형 아이콘 버튼(40pt)에 맞춰 90 → 100pt.
+    static let timerRingingExtraHeight: CGFloat = 100
 
     static func timerCompactWidth(_ m: NotchMetrics, kind: TimerCompactKind) -> CGFloat {
         switch kind {
