@@ -136,6 +136,15 @@ final class NotchController: ObservableObject {
                 }
             })
         }
+        // v2.3.3: Space를 바꿀 때마다 노치 창을 화면 맨 위(하드웨어 노치 자리)에 다시 고정한다.
+        // (시스템이 창을 다른 위치로 미는 경우에도 바로 제자리로 돌아온다)
+        workspaceTokens.append(wc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.recomputeMetrics()
+                try? await Task.sleep(nanoseconds: 90_000_000)
+                self?.recomputeMetrics()
+            }
+        })
         refreshPresentation()
     }
 
@@ -959,4 +968,13 @@ final class NotchController: ObservableObject {
 final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// v2.3.3: macOS 기본 창 제약(`constrainFrameRect`)을 막는다.
+    /// 기본 AppKit 동작은 화면 위쪽·메뉴 바 영역을 침범한 창을 아래로 밀어내는데, 그 결과
+    /// Space 전환·잠금 해제·디스플레이 깨어남·리사이즈 때 하드웨어 노치 창이 메뉴 바 아래로
+    /// 점프하거나 화면 밖으로 밀려 “노치가 사라지거나 다른 곳으로 이동”했다.
+    /// 노치 패널은 항상 `screen.frame.maxY`에 꼭 붙어 있어야 하므로 제약을 그대로 통과시킨다.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return frameRect
+    }
 }
