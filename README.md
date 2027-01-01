@@ -26,6 +26,18 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🔧 v2.5.1 수정 — 지문 인식 실패가 비밀번호 오답으로 보이던 문제
+
+("그리고 비밀번호 누르다 등록되지 않은 지문인식하면 비밀번호에서 틀렸다고 나와")
+
+- **원인**: macOS 통합 로그는 등록되지 않은 지문을 읽으면 `APEventTouchIDNoMatch`를 남기고 **같은 밀리초 안에 `INCORRECT password`를 한 줄 더** 남겨요. 직전에 비밀번호를 입력해 비밀번호 모드(`typedWhileLocked`)로 떠 있던 상태에서 그 에코가 비밀번호 오답으로 처리돼, 지문 레드 흔들림 대신 비밀번호 오답으로 보였습니다.
+- **수정** (`LockScreenManager.swift` · `LockScreenNotchView.swift`):
+  - `APEventTouchIDNoMatch`가 오면 `lastTouchIDNoMatchAt`을 기록하고, `typedWhileLocked = false` · `authFailureWasTouchID = true`로 바꾼 뒤 오답 흔들림을 발동해요.
+  - 바로 따라오는 `INCORRECT password`는 **직후 0.85초 안이면 통째로 무시**해 비밀번호 모드로 뒤집히거나 두 번 번쩍이지 않아요. 진짜 비밀번호 오답일 때만 `typedWhileLocked = true` · `authFailureWasTouchID = false`로 발동합니다.
+  - 오답 연출(`authFailureActive`) 중 `authFailureWasTouchID`가 켜져 있으면, 직전에 비밀번호를 입력했어도 **항상 지문 레드 흔들림**으로 보여 줘요.
+
+---
+
 ## ⏱️ v2.5.0 하이라이트 — 시계 타이머 + 아이폰 다이나믹 아일랜드 알람
 
 1. **시계(Clock.app) 타이머 · 스톱워치 실시간 감지** (`ClockAppMonitor.swift` — "그리고 타이머나 알람이 울리거나 스톱워치 하면 뜨게 가능?")

@@ -169,9 +169,15 @@ struct LockScreenNotchView: View {
                         // v2.4.4 — 비밀번호로 해제했으면 `.unlocking` · `.flash` 동안에도 비밀번호 모드를 유지해
                         // Touch ID 완료(흰 지문)로 잘못 바뀌지 않고 깔끔한 해제(lock.open.fill + 흰 체크)를 보여 준다.
                         let unlockedAsPassword = stage != .locked && locks.lastUnlockWasPassword
+                        // v2.5.1 — 지문 불일치(등록되지 않은 지문)로 인한 오답 연출 동안에는
+                        // 직전에 비밀번호를 입력해 typedWhileLocked가 켜져 있었더라도
+                        // 항상 지문 레드 흔들림이 보이도록 비밀번호 모드를 잠시 누른다.
+                        let fingerFailureActive = stage == .locked
+                            && locks.authFailureActive
+                            && locks.authFailureWasTouchID
                         let showPassword = !presentation.biometric
                             || unlockedAsPassword
-                            || (autoSwitchToPasswordOnType && locks.typedWhileLocked && stage == .locked)
+                            || (autoSwitchToPasswordOnType && locks.typedWhileLocked && stage == .locked && !fingerFailureActive)
                         let failureDate: Date? = stage == .locked ? locks.authFailureDate : nil
                         ZStack {
                             TouchIDDuoView(

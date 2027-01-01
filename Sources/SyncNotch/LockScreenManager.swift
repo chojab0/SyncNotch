@@ -40,6 +40,11 @@ final class LockScreenManager: ObservableObject {
     /// 잠금 중 키 입력이 감지되어 오른쪽 날개가 비밀번호 마스크 애니메이션으로 바뀐 상태.
     /// 잠금 해제 시, 또는 마지막 키 입력 뒤 약 6초가 지나면 false로 돌아온다 (v2.4.4: 12초 → 6초).
     @Published private(set) var typedWhileLocked = false
+    /// v2.5.1 — 이번 오답 연출이 **지문 불일치(등록되지 않은 지문)** 때문인지 구분한다.
+    /// macOS는 등록되지 않은 지문에 `APEventTouchIDNoMatch` 직후 같은 밀리초에 `INCORRECT password`를
+    /// 함께 남기므로, 직전에 비밀번호를 입력해 `typedWhileLocked`가 켜져 있었더라도
+    /// 지문 실패는 항상 지문 레드 흔들림으로 보여 줘야 한다(비밀번호 오답으로 오판 금지).
+    @Published private(set) var authFailureWasTouchID = false
     /// v2.4.4 — 잠금 해제 순간 비밀번호 모드였는지 스냅샷. `.unlocking` · `.flash` 동안에도 true를 유지해
     /// 비밀번호로 해제했을 때 지문 완료 아이콘으로 잘못 바뀌지 않고 깔끔한 체크 해제 연출을 보여 준다.
     /// `.postUnlockClosed → nil`로 시퀀스가 끝날 때만 false로 리셋한다.
@@ -62,6 +67,9 @@ final class LockScreenManager: ObservableObject {
 
     // v2.4.3 — 잠금 중에만 살아 있는 감시 상태
     private var lastAuthFailureAt: Date?
+    /// v2.5.1 — 마지막 `APEventTouchIDNoMatch` 시각. 같은 지문 이벤트가 남기는
+    /// `INCORRECT password` 에코(0.85초 안)를 무시하는 창의 기준.
+    private var lastTouchIDNoMatchAt: Date?
     private var authFailureResetWork: DispatchWorkItem?
     private var authLogProcess: Process?
     private var authLogPipe: Pipe?
@@ -157,6 +165,8 @@ final class LockScreenManager: ObservableObject {
         authFailureResetWork?.cancel()
         authFailureResetWork = nil
         authFailureActive = false
+        authFailureWasTouchID = false
+        lastTouchIDNoMatchAt = nil
         lastUnlockWasPassword = false
         unlockStartedAt = nil
         let dnc = DistributedNotificationCenter.default()
@@ -294,6 +304,8 @@ final class LockScreenManager: ObservableObject {
     /// '오답 흔들림 미리보기' — 지금 보이는 잠금 연출(없으면 미리보기를 먼저 띄움)에서
     /// 흔들림 + 애플 레드 플래시를 한 번 재생한다.
     func previewAuthFailure() {
+        // v2.5.1 — 미리보기는 실제 지문 실패가 아니므로 지문 강제 표시 플래그를 끈다(기존 동작 유지).
+        authFailureWasTouchID = false
         if let p = presentation, p.stage == .locked {
             triggerAuthFailure(force: true)
             return
@@ -302,6 +314,7 @@ final class LockScreenManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, self.presentation?.stage == .locked else { return }
+                self.authFailureWasTouchID = false
                 self.triggerAuthFailure(force: true)
             }
         }
@@ -326,11 +339,26 @@ final class LockScreenManager: ObservableObject {
 
     private func handleAuthFailureLogLine(isTouchIDNoMatch: Bool) {
         guard isLocked, shakeEnabledProvider() else { return }
-        // v2.4.4 — Touch ID 불일치가 나면 비밀번호 모드로 떠 있더라도 즉시 지문 아이콘으로 되돌린다
-        // (빨갛게 번쩍이며 흔들리는 지문이 바로 보이도록).
+        let now = Date()
         if isTouchIDNoMatch {
+            // v2.5.1 — 등록되지 않은 지문. macOS가 같은 순간에 남기는 `INCORRECT password` 에코를
+            // 무시할 수 있도록 시각을 먼저 기록한다.
+            lastTouchIDNoMatchAt = now
+            // v2.4.4 — Touch ID 불일치가 나면 비밀번호 모드로 떠 있더라도 즉시 지문 아이콘으로 되돌린다
+            // (빨갛게 번쩍이며 흔들리는 지문이 바로 보이도록).
             typingActiveUntil = nil
             if typedWhileLocked { typedWhileLocked = false }
+            // v2.5.1 — 오답 연출이 지문 실패임을 표시한 뒤 발동한다.
+            authFailureWasTouchID = true
+        } else {
+            // v2.5.1 — 지문 불일치 직후(0.85초 안) 따라오는 같은 이벤트의 `INCORRECT password` 에코는
+            // 비밀번호 오답으로 오판하지 않고 통째로 무시한다(비밀번호 모드 전환·중복 발동 금지).
+            if let noMatchAt = lastTouchIDNoMatchAt, now.timeIntervalSince(noMatchAt) < 0.85 {
+                return
+            }
+            // 진짜 비밀번호 오답 — 비밀번호 모드로 전환하고 비밀번호 레드 흔들림으로 발동한다.
+            authFailureWasTouchID = false
+            if !typedWhileLocked { typedWhileLocked = true }
         }
         guard let p = presentation, p.stage == .locked else { return }
         triggerAuthFailure(force: false)
@@ -363,6 +391,8 @@ final class LockScreenManager: ObservableObject {
         lockBeganAt = nil
         typedWhileLocked = false
         lastAuthFailureAt = nil
+        lastTouchIDNoMatchAt = nil
+        authFailureWasTouchID = false
     }
 
     /// 잠금 중에만 `/usr/bin/log stream`으로 Touch ID 불일치(`APEventTouchIDNoMatch`)와
@@ -455,7 +485,11 @@ final class LockScreenManager: ObservableObject {
         if keyFresh {
             // v2.4.4 — 유휴 타임아웃 12초 → 6초: 지문으로 돌아가는 반응이 더 빠르다.
             typingActiveUntil = now.addingTimeInterval(6.0)
-            if !typedWhileLocked { typedWhileLocked = true }
+            // v2.5.1 — 지문 실패 레드 흔들림이 진행 중일 때는 방금 전 비밀번호 입력의 잔향으로
+            // 곧바로 비밀번호 모드에 덮이지 않게 한다.
+            if !typedWhileLocked && !(authFailureActive && authFailureWasTouchID) {
+                typedWhileLocked = true
+            }
         } else if let until = typingActiveUntil, now >= until {
             typingActiveUntil = nil
             typedWhileLocked = false
