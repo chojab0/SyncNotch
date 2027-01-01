@@ -498,6 +498,9 @@ struct TimerExpandedIslandView: View {
     @ObservedObject var timer: BuiltInTimerStore
     @ObservedObject var clockApp: ClockAppMonitor
 
+    /// v2.5.4 — 눈금자 슬라이더로 고른 분 (1…60, 기본 5분).
+    @State private var quickStartMinutes: Int = 5
+
     private var hasActive: Bool {
         timer.phase == .running || timer.phase == .paused || timer.stopwatchActive
             || (clockApp.timer?.isActive == true && !(clockApp.timer?.isFiring ?? false))
@@ -688,49 +691,160 @@ struct TimerExpandedIslandView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: 빠른 시작 (아무것도 없을 때)
+    // MARK: 빠른 시작 (아무것도 없을 때) — v2.5.4 눈금자 슬라이더
 
     private var quickStartView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "timer")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.timerOrange)
-                Text("빠른 타이머 시작")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.92))
-                Spacer()
-                Text("권한 필요 없음")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.4))
-            }
-            HStack(spacing: 7) {
-                ForEach(TimerPreset.all, id: \.self) { preset in
-                    Button {
-                        timer.startTimer(seconds: TimeInterval(preset.minutes * 60), label: "타이머")
-                    } label: {
-                        Text(preset.label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.timerOrange)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 30)
-                            .background(Capsule(style: .continuous).fill(Color.timerOrange.opacity(0.16)))
-                            .overlay(Capsule(style: .continuous).stroke(Color.timerOrange.opacity(0.4), lineWidth: 1))
-                    }
-                    .buttonStyle(TimerPressButtonStyle())
-                }
-            }
-            HStack(spacing: 8) {
-                TimerControlButton(title: "스톱워치 시작", icon: "stopwatch", style: .orange) {
+        let minutes = min(60, max(1, quickStartMinutes))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                // 큰 모노스페이스 카운트다운 미리보기 (05:00)
+                Text(formatTimerDuration(TimeInterval(minutes * 60)))
+                    .font(.system(size: 36, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.16), value: minutes)
+                Spacer(minLength: 6)
+                // 은은한 스톱워치 버튼
+                Button {
                     timer.startStopwatch()
+                } label: {
+                    Image(systemName: "stopwatch")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Color.white.opacity(0.09)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                 }
-                Spacer()
-                Text("직접 입력은 설정 → 타이머에서")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.white.opacity(0.4))
+                .buttonStyle(TimerPressButtonStyle())
+                .help("스톱워치 시작")
+                // 둥근 오렌지 시작 버튼
+                Button {
+                    timer.startTimer(seconds: TimeInterval(minutes * 60), label: "타이머")
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.black.opacity(0.86))
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(Color.timerOrange))
+                        .shadow(color: Color.timerOrange.opacity(0.45), radius: 6, y: 1)
+                }
+                .buttonStyle(TimerPressButtonStyle())
+                .help("\(minutes)분 타이머 시작")
             }
+            TimerMinuteRuler(minutes: $quickStartMinutes)
+                .frame(height: 36)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - v2.5.4 타이머 눈금자 슬라이더 (1…60분 · Apple Crown 또또또또또독 햅틱)
+
+/// 좌우로 드래그해 분을 고르는 가로 눈금자.
+/// - 5분마다 굵고 긴 오렌지-화이트 눈금, 1분마다 가는 보조 눈금, 가운데 오렌지 바늘.
+/// - 정수 분이 바뀔 때마다 `StrongHapticEngine.shared.thump(.scrubTick)`(5의 배수는 더 또렷한 `.hover`)로
+///   Apple Digital Crown을 돌릴 때의 "또또또또또독" 촉감을 만든다.
+struct TimerMinuteRuler: View {
+    @Binding var minutes: Int
+    var range: ClosedRange<Int> = 1...60
+    var spacing: CGFloat = 9
+
+    @State private var dragValue: CGFloat
+    @State private var dragStartValue: CGFloat? = nil
+
+    init(minutes: Binding<Int>, range: ClosedRange<Int> = 1...60, spacing: CGFloat = 9) {
+        self._minutes = minutes
+        self.range = range
+        self.spacing = spacing
+        self._dragValue = State(initialValue: CGFloat(min(range.upperBound, max(range.lowerBound, minutes.wrappedValue))))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let centerX = w / 2
+            ZStack {
+                // 눈금 — 가운데 바늘이 가리키는 위치가 지금 분(dragValue)이다.
+                Canvas { context, size in
+                    let cx = size.width / 2
+                    let span = max(1, cx / spacing)
+                    let lo = max(range.lowerBound, Int(floor(dragValue - span)) - 1)
+                    let hi = min(range.upperBound, Int(ceil(dragValue + span)) + 1)
+                    guard lo <= hi else { return }
+                    for m in lo...hi {
+                        let x = cx + (CGFloat(m) - dragValue) * spacing
+                        let major = m % 5 == 0
+                        let tickHeight: CGFloat = major ? 20 : 11
+                        let tickWidth: CGFloat = major ? 2 : 1
+                        let rect = CGRect(x: x - tickWidth / 2,
+                                          y: size.height - tickHeight - 4,
+                                          width: tickWidth,
+                                          height: tickHeight)
+                        context.fill(Path(rect), with: .color(major ? Color.timerOrange.opacity(0.95) : Color.white.opacity(0.36)))
+                    }
+                }
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.12),
+                        .init(color: .black, location: 0.88),
+                        .init(color: .clear, location: 1.0)
+                    ], startPoint: .leading, endPoint: .trailing)
+                )
+
+                // 가운데 오렌지 바늘
+                Capsule(style: .continuous)
+                    .fill(Color.timerOrange)
+                    .frame(width: 2.5, height: 28)
+                    .shadow(color: Color.timerOrange.opacity(0.75), radius: 4)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
+
+                // 왼쪽 끝 · 오른쪽 끝 분 표시 (1분 · 60분)
+                HStack {
+                    Text("\(range.lowerBound)분")
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.34))
+                    Spacer()
+                    Text("\(range.upperBound)분")
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.34))
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .offset(y: 1)
+                .allowsHitTesting(false)
+            }
+            .frame(width: w, height: max(geo.size.height, 1))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if dragStartValue == nil { dragStartValue = dragValue }
+                        let start = dragStartValue ?? dragValue
+                        // 왼쪽으로 끌면 눈금이 왼쪽으로 흐르며 분이 커진다 (실제 눈금자 스크롤).
+                        let raw = start - g.translation.width / spacing
+                        let clamped = min(CGFloat(range.upperBound), max(CGFloat(range.lowerBound), raw))
+                        dragValue = clamped
+                        let newMinute = Int(clamped.rounded())
+                        guard newMinute != minutes else { return }
+                        minutes = newMinute
+                        // 1분마다 또독 — 5의 배수는 조금 더 또렷한 .hover로 "또또또또또독".
+                        if newMinute % 5 == 0 {
+                            StrongHapticEngine.shared.thump(kind: .hover)
+                        } else {
+                            StrongHapticEngine.shared.thump(kind: .scrubTick)
+                        }
+                    }
+                    .onEnded { _ in
+                        dragStartValue = nil
+                        let snapped = CGFloat(min(range.upperBound, max(range.lowerBound, Int(dragValue.rounded()))))
+                        dragValue = snapped
+                        if minutes != Int(snapped) { minutes = Int(snapped) }
+                    }
+            )
+        }
     }
 }
 
