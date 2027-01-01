@@ -151,8 +151,31 @@ struct MusicSectionView: View {
 
             SettingsCard {
                 SettingsCardTitle(title: "가사 싱크 방식", systemImage: "text.quote")
-                SettingsNoteText("LRCLIB → NetEase → iTunes 영문 제목 폴백 순서로 진짜 시간 동기화 가사(LRC)를 찾아요. 줄 타임스탬프만 있는 가사는 가짜 단어 타이밍을 만들지 않고 부드러운 줄 크로스페이드로 전환하고, Enhanced LRC의 실제 단어 타임스탬프(<mm:ss.xx>)가 있을 때만 단어별로 강조해요.")
-                SettingsNoteText("Apple Music 재생 위치는 1초마다 읽고 그 사이는 20fps 로컬 타임라인으로 보간해서 가사가 끊기거나 늦게 튀지 않아요. 처음 실행하면 macOS가 'Music 제어' 권한을 물어요 — 허용을 눌러 주세요.")
+                SettingsNoteText("LRCLIB → NetEase → iTunes 영문 제목 폴백 순서로 진짜 시간 동기화 가사(LRC)를 찾아요. 아티스트·길이만 맞고 제목이 다른 후보는 받지 않아 다른 곡 가사가 붙지 않고, 제목·길이가 정확히 맞는 후보를 우선해 라이브·리마스터 버전이 섞이지 않아요. 줄 타임스탬프만 있는 가사는 가짜 단어 타이밍을 만들지 않고, Enhanced LRC의 실제 단어 타임스탬프(<mm:ss.xx>)가 있을 때만 단어별로 강조해요.")
+                SettingsNoteText("Apple Music 재생 위치는 1초마다 읽고, AppleScript 질의 왕복 시간의 중간 시각을 기준점(anchor)으로 삼아 그 사이를 20fps 로컬 타임라인으로 보간해요. 그래서 폴링 지연만큼 가사가 뒤처지지 않고, 탐색·일시정지는 즉시 반영돼요. 처음 실행하면 macOS가 'Music 제어' 권한을 물어요 — 허용을 눌러 주세요.")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "가사 싱크 미세 조정 (고급)", systemImage: "metronome")
+                HStack(spacing: 10) {
+                    Text("−3.0초")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                    Slider(value: $settings.lyricsOffsetSeconds, in: -3.0...3.0, step: 0.1)
+                        .controlSize(.small)
+                        .tint(Color.syncMint)
+                    Text("+3.0초")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                    Text(String(format: "%+.1f초", settings.lyricsOffsetSeconds))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(settings.lyricsOffsetSeconds == 0 ? Color.white.opacity(0.55) : Color.syncMint)
+                        .frame(width: 58, alignment: .trailing)
+                    SettingsButton(title: "0.0초 초기화", systemImage: "arrow.uturn.backward", enabled: settings.lyricsOffsetSeconds != 0) {
+                        settings.lyricsOffsetSeconds = 0.0
+                    }
+                }
+                SettingsNoteText("보통은 그대로 두면 돼요(기본 0.0초 — 자동으로 노래에 맞춰요). 가사가 노래보다 살짝 빠르거나 늦을 때만 0.1초씩 조정하세요. 노치 가사 바·펼친 카드·라이브 가사 바탕화면에 똑같이 적용되고, 값을 키우면 가사가 그만큼 늦게 넘어가요.")
             }
         }
     }
@@ -164,6 +187,7 @@ struct SpectrumSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var engine: PlayerEngine
     @ObservedObject var spectrum: SpectrumEngine
+    @ObservedObject var edgeGlow: EdgeGlowController
 
     private var palette: NotchPalette {
         resolvedPalette(settings: settings, engine: engine)
@@ -271,6 +295,36 @@ struct SpectrumSectionView: View {
                     Text("지금 스펙트럼과 선택한 색이 노치와 카드에 이대로 적용돼요.")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.55))
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "엣지 라이트 색상", systemImage: "light.max")
+                SettingsToggleRow(
+                    title: "엣지 라이트 (오디오 반응 · 기본 꺼짐)",
+                    subtitle: "화면 가장자리와 노치 알약 둘레를 따라 빛이 번지고, 음악 에너지에 맞춰 밝아지거나 스윕이 빨라져요. 노치가 펼쳐지거나 HUD가 뜨면 그 크기에 맞춰 엣지도 함께 움직여요.",
+                    isOn: $settings.edgeGlowEnabled
+                )
+                Picker("", selection: $settings.edgeGlowColorMode) {
+                    ForEach(SpectrumColorMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if settings.edgeGlowColorMode == .custom {
+                    EdgeGlowCustomColorRow(settings: settings)
+                } else {
+                    SettingsNoteText("지금 재생 중인 앨범 표지에서 뽑은 두 색(위→아래)이 엣지 라이트에 그대로 쓰여요. 표지가 바뀌면 색도 따라 바뀌어요.")
+                }
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
+                        .frame(width: 7, height: 7)
+                    Text(edgeGlow.statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
                     Spacer()
                 }
             }
@@ -448,6 +502,7 @@ struct WallpaperSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var wallpaper: WallpaperSyncController
     @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
+    @ObservedObject var edgeGlow: EdgeGlowController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -492,6 +547,37 @@ struct WallpaperSectionView: View {
                     Spacer()
                 }
                 SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요.")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "엣지 라이트 (오디오 반응 · 기본 꺼짐)", systemImage: "light.max")
+                SettingsToggleRow(
+                    title: "화면 가장자리 · 노치 둘레 엣지 라이트",
+                    subtitle: "화면 네 변과 상단 노치 알약을 감싸는 부드러운 빛이 실시간 음악 에너지(서브베이스·전체 음량)에 맞춰 밝아지고, 회전하는 그라데이션 스윕이 빨라지거나 느려져요. 노치에 음악 표시가 있으면 그 알약 크기·모서리 모양을 그대로 따라가고, 노치를 펼치거나 HUD가 뜨면 같은 스프링으로 함께 움직여요. 클릭 통과 창이라 다른 앱 조작을 막지 않아요.",
+                    isOn: $settings.edgeGlowEnabled
+                )
+                Picker("", selection: $settings.edgeGlowColorMode) {
+                    ForEach(SpectrumColorMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if settings.edgeGlowColorMode == .custom {
+                    EdgeGlowCustomColorRow(settings: settings)
+                } else {
+                    SettingsNoteText("앨범 표지 색 자동 — 지금 표지에서 뽑은 두 색이 위→아래 그라데이션으로 엣지에 흘러요. 표지가 바뀌면 엣지 색도 바로 따라 바뀌어요.")
+                }
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
+                        .frame(width: 7, height: 7)
+                    Text(edgeGlow.statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Spacer()
+                }
+                SettingsNoteText("라이브 가사 바탕화면과 함께 켜거나 따로 켤 수 있어요. 잠금 중·화면 잠자기 중에는 자동으로 숨겨요.")
             }
 
             SettingsCard {
@@ -600,6 +686,37 @@ struct GeneralSectionView: View {
                     Spacer()
                 }
             }
+        }
+    }
+}
+
+/// 엣지 라이트 직접 지정 색 — 프리셋 스와치 + ColorPicker (스펙트럼 직접 지정 색과 같은 팔레트를 쓴다).
+struct EdgeGlowCustomColorRow: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(NotchPalette.presetSwatches.enumerated()), id: \.offset) { pair in
+                let swatch = pair.element
+                let hexString = String(format: "%02X%02X%02X", (swatch.hex >> 16) & 0xFF, (swatch.hex >> 8) & 0xFF, swatch.hex & 0xFF)
+                Button {
+                    settings.selectSwatch(swatch.hex)
+                } label: {
+                    Circle()
+                        .fill(Color(hexValue: swatch.hex))
+                        .frame(width: 24, height: 24)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(settings.customColorHex.uppercased() == hexString ? 0.95 : 0.15), lineWidth: settings.customColorHex.uppercased() == hexString ? 2.5 : 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(swatch.name)
+            }
+            Spacer()
+            ColorPicker("직접 고르기", selection: Binding(get: { settings.customColor }, set: { settings.setCustomColor($0) }), supportsOpacity: false)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
         }
     }
 }

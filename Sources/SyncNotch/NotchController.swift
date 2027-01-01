@@ -232,8 +232,11 @@ final class NotchController: ObservableObject {
 
         if locks.presentation != nil {
             // 잠금화면 노치 UI (실제 잠금 또는 미리보기)
+            // — 잠금 중에도 같은 알약·같은 NSWindow를 그대로 유지한다. 해제되면(.unlocking → .flash)
+            //   창을 새로 만들거나 프레임을 바꾸지 않고, 알약 내용이 컴팩트 노치로 모핑한다.
+            let enteringLock = (windowMode != .lock)
             if expanded {
-                expanded = false
+                withAnimation(NotchMotion.collapse) { expanded = false }
                 pinned = false
             }
             lyricExtraInPanel = false
@@ -241,8 +244,8 @@ final class NotchController: ObservableObject {
             windowMode = .lock
             panel.level = Self.lockLevel
             panel.collectionBehavior = Self.behavior
-            applyFrame(NotchGeometry.lockWindowFrame(metrics), force: true)
-            panel.orderFrontRegardless()
+            applyFrame(NotchGeometry.lockWindowFrame(metrics), force: enteringLock)
+            if enteringLock { panel.orderFrontRegardless() }
             if locks.isLocked {
                 if Self.isScreenActuallyLocked() {
                     delegateLockSpace(panel)
@@ -251,7 +254,8 @@ final class NotchController: ObservableObject {
                     scheduleLockReassert()
                 }
             } else {
-                // 미리보기이거나 해제 애니메이션 중 → 실제 잠금이 아니므로 SkyLight space에서 분리.
+                // 미리보기이거나 해제 애니메이션 중 → 실제 잠금이 아니므로 SkyLight space에서만 분리한다.
+                // (창·프레임·레벨은 해제 모핑이 끝날 때까지 그대로 — 화면이 튀지 않는다)
                 undelegateLockSpace(panel)
                 lockReassertAttempts = 0
             }
@@ -386,7 +390,7 @@ final class NotchController: ObservableObject {
         panel.setFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), display: true)
         pinned = pin
         lastInsideExpanded = Date()
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+        withAnimation(NotchMotion.expand) {
             expanded = true
         }
         panel.orderFrontRegardless()
@@ -412,7 +416,7 @@ final class NotchController: ObservableObject {
         settleWork = work
         // 접힘은 실제 하드웨어 노치보다 좁아지지 않도록 오버슈트 없는 스프링(response 0.32 · damping 0.96).
         // 창 크기는 스프링이 마지막 픽셀까지 완전히 정착한 뒤에 줄인다(여유 0.62초).
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
+        withAnimation(NotchMotion.collapse) {
             expanded = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.62, execute: work)
@@ -451,7 +455,7 @@ final class NotchController: ObservableObject {
     /// 충전 중 배터리 %가 바뀌면 떠 있는 충전 알약만 조용히 갱신한다.
     func updateCharging(_ notice: ChargingNotice) {
         guard case .charging = aux else { return }
-        withAnimation(.easeOut(duration: 0.20)) {
+        withAnimation(NotchMotion.expand) {
             aux = .charging(notice)
         }
     }
@@ -465,8 +469,9 @@ final class NotchController: ObservableObject {
         if aux != nil {
             auxRevealWork?.cancel()
             auxRevealWork = nil
+            let growing = NotchGeometry.auxPillWidth(metrics, aux: newAux) >= NotchGeometry.auxPillWidth(metrics, aux: aux)
             if auxRevealed {
-                withAnimation(.easeOut(duration: 0.16)) { aux = newAux }
+                withAnimation(growing ? NotchMotion.expand : NotchMotion.collapse) { aux = newAux }
             } else {
                 aux = newAux
             }
@@ -483,8 +488,8 @@ final class NotchController: ObservableObject {
         auxRevealWork?.cancel()
         auxRevealWork = nil
 
-        // 1단계: 지금 떠 있는 접힌 음악 내용(앨범 아트·스펙트럼)을 먼저 쏙 접어 넣는다.
-        withAnimation(.easeIn(duration: 0.12)) { auxRevealed = false }
+        // 1단계: 지금 떠 있는 접힌 음악 내용(앨범 아트·스펙트럼)을 먼저 접어 넣는다 (접힘 스프링).
+        withAnimation(NotchMotion.collapse) { auxRevealed = false }
 
         // 2단계: 그 다음 알약을 넓히며 새 HUD/알림 내용을 드러낸다.
         let reveal = DispatchWorkItem { [weak self] in
@@ -495,7 +500,7 @@ final class NotchController: ObservableObject {
                     if !self.auxRevealed { self.auxRevealed = true }
                     return
                 }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
+                withAnimation(NotchMotion.expand) {
                     self.aux = newAux
                 }
                 if let panel = self.panel {
@@ -505,7 +510,7 @@ final class NotchController: ObservableObject {
                 // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.aux != nil else { return }
-                    withAnimation(.easeOut(duration: 0.16)) { self.auxRevealed = true }
+                    withAnimation(NotchMotion.expand) { self.auxRevealed = true }
                 }
                 self.scheduleAuxHide(after: duration)
             }
@@ -537,8 +542,8 @@ final class NotchController: ObservableObject {
         let dismissedAux = aux
         let barVisible = lyricBarVisible
 
-        // 1단계: 보조 HUD 내용을 먼저 쏙 접어 넣는다.
-        withAnimation(.easeIn(duration: 0.12)) { auxRevealed = false }
+        // 1단계: 보조 HUD 내용을 먼저 접어 넣는다 (접힘 스프링).
+        withAnimation(NotchMotion.collapse) { auxRevealed = false }
         guard windowMode == .normal, !expanded, let panel = panel else { return }
 
         // 2단계: 그 다음 알약을 원래 노치 폭으로 접으면서 접힌 음악 내용을 다시 드러낸다.
@@ -551,7 +556,7 @@ final class NotchController: ObservableObject {
                     return
                 }
                 let wideWidth = NotchGeometry.auxWindowFrame(self.metrics, aux: dismissedAux).width
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
+                withAnimation(NotchMotion.collapse) {
                     self.aux = nil
                 }
                 // 알약이 줄어드는 동안에도 가사 알약이 잘리지 않도록, 세로는 최종 높이로 미리 맞춘 중간 창을 쓴다.
@@ -565,7 +570,7 @@ final class NotchController: ObservableObject {
                 panel.orderFrontRegardless()
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.aux == nil, !self.expanded else { return }
-                    withAnimation(.easeOut(duration: 0.18)) { self.auxRevealed = true }
+                    withAnimation(NotchMotion.expand) { self.auxRevealed = true }
                 }
                 self.scheduleAuxSettle(after: 0.62)
             }

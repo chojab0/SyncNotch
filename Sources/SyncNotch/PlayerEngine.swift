@@ -17,8 +17,18 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var lyricsLoading = false
     @Published private(set) var lyricsFailed = false
     @Published private(set) var currentLineIndex: Int? = nil
+    /// 가사 싱크용 재생 위치(초) — `position + lyricsOffsetSeconds`. 가사 줄 판정·단어 강조·라이브 가사가 모두 이 값을 쓴다.
+    @Published private(set) var lyricPosition: Double = 0
+    /// 가사 싱크 미세 조정(초) — 기본 0.0. 사용자가 설정에서 조정할 때만 바뀐다.
+    private(set) var lyricsOffsetSeconds: Double = 0
     /// 접힌 노치 아래 1줄 가사 바에 표시할 텍스트 (""이면 숨김).
     @Published private(set) var barText: String = ""
+
+    // 타임라인 앵커: (anchorDate 시각의 재생 위치 = anchorPosition).
+    // AppleScript 폴링이 값을 읽는 시점은 폴링 구간의 대략 중간이므로, 그 중간 시각을 기준점으로 삼아
+    // 폴링 왕복 지연(rtt/2)만큼 가사가 뒤처지지 않게 한다.
+    private var anchorPosition: Double = 0
+    private var anchorDate: Date = Date()
 
     private let monitor = MusicMonitor.shared
     private let lyricsService = LyricsService.shared
@@ -107,37 +117,79 @@ final class PlayerEngine: ObservableObject {
     func refresh() async {
         if pollInFlight { return }
         pollInFlight = true
+        let queryStart = Date()
         let snap = await monitor.readNowPlaying()
+        let queryEnd = Date()
         pollInFlight = false
-        apply(snap)
+        let rtt = max(0, queryEnd.timeIntervalSince(queryStart))
+        // AppleScript가 Music에서 위치를 읽는 순간 ≈ 질의 구간의 중간. 그 시각을 앵커로 삼는다.
+        let midpoint = queryStart.addingTimeInterval(rtt * 0.5)
+        apply(snap, at: midpoint)
     }
 
-    private func apply(_ snap: MusicSnapshot) {
+    private func apply(_ snap: MusicSnapshot, at reference: Date = Date()) {
         let newKey = snap.isActive ? snap.trackKey : ""
         if newKey != currentTrackKey {
             currentTrackKey = newKey
             snapshot = snap
-            position = snap.position
+            anchorPosition = snap.position
+            anchorDate = reference
+            publishPosition(snap.position)
             if newKey.isEmpty {
                 clearTrack()
             } else {
                 beginTrackLoad(snap)
             }
+            updateCurrentLine()
             return
         }
 
         snapshot = snap
         if snap.state != .playing {
-            position = snap.position
+            // 일시정지 · 정지: 그 위치에 즉시 고정한다.
+            anchorPosition = snap.position
+            anchorDate = reference
+            publishPosition(snap.position)
         } else {
-            let drift = snap.position - position
-            if abs(drift) > 0.6 {
-                position = snap.position
+            // 기준점(폴링 중간 시각)에서 예측한 위치와 실제 위치를 맞춘다.
+            let predicted = timelinePosition(at: reference)
+            let drift = snap.position - predicted
+            if abs(drift) > 0.35 {
+                // 탐색(seek) · 트랙 반복 등 큰 변화는 즉시 반영한다.
+                anchorPosition = snap.position
+                anchorDate = reference
+            } else if abs(drift) > 0.008 {
+                // 작은 오차는 절반만 보정 — 위치가 튀지 않으면서 다음 폴링에 정확히 맞는다.
+                anchorPosition = predicted + drift * 0.5
+                anchorDate = reference
             } else {
-                position += drift * 0.2
+                anchorPosition = predicted
+                anchorDate = reference
             }
+            publishPosition(timelinePosition(at: Date()))
         }
         updateCurrentLine()
+    }
+
+    /// 기준 시각 기준으로 보간한 현재 재생 위치(초).
+    private func timelinePosition(at date: Date) -> Double {
+        let raw: Double
+        if snapshot.state == .playing {
+            raw = anchorPosition + date.timeIntervalSince(anchorDate)
+        } else {
+            raw = anchorPosition
+        }
+        let duration = snapshot.duration
+        if duration > 0 { return min(max(0, raw), duration) }
+        return max(0, raw)
+    }
+
+    /// 재생 위치와 가사 싱크 위치(position + 오프셋)를 함께 발행한다.
+    private func publishPosition(_ value: Double) {
+        let clamped = max(0, value)
+        if abs(clamped - position) > 0.0001 { position = clamped }
+        let lyric = clamped + lyricsOffsetSeconds
+        if abs(lyric - lyricPosition) > 0.0001 { lyricPosition = lyric }
     }
 
     private func clearTrack() {
@@ -227,13 +279,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func tick() {
-        let now = CACurrentMediaTime()
-        let dt = now - lastTickTime
-        lastTickTime = now
         guard snapshot.isActive, snapshot.state == .playing else { return }
-        if dt > 0 && dt < 1.0 {
-            position = min(max(snapshot.duration, position), position + dt)
-        }
+        // 앵커(anchorDate + anchorPosition)로 매 틱 현재 시각의 위치를 계산한다 — 폴링 사이에도 정확히 흐른다.
+        publishPosition(timelinePosition(at: Date()))
         updateCurrentLine()
     }
 
@@ -243,7 +291,7 @@ final class PlayerEngine: ObservableObject {
             publishBar()
             return
         }
-        let idx = LyricTimeline.lineIndex(at: position, in: lyrics)
+        let idx = LyricTimeline.lineIndex(at: lyricPosition, in: lyrics)
         if idx != currentLineIndex {
             currentLineIndex = idx
         }
@@ -296,12 +344,25 @@ final class PlayerEngine: ObservableObject {
 
     func seek(to seconds: Double) {
         let maxTime = max(snapshot.duration, seconds)
-        position = max(0, min(seconds, maxTime))
+        let clamped = max(0, min(seconds, maxTime))
+        // 탐색은 즉시 반영: 앵커를 새 위치로 옮기고 가사 줄·단어 강조를 바로 다시 계산한다.
+        anchorPosition = clamped
+        anchorDate = Date()
+        publishPosition(clamped)
         updateCurrentLine()
         Task { @MainActor [weak self] in
             await MusicController.shared.seek(to: seconds)
             await self?.refresh()
         }
+    }
+
+    /// 가사 싱크 미세 조정(초) — 설정 슬라이더(−3.0…+3.0)가 호출한다. 기본값 0.0.
+    func setLyricsOffset(_ seconds: Double) {
+        let clamped = max(-3.0, min(3.0, seconds))
+        guard abs(clamped - lyricsOffsetSeconds) > 0.0001 else { return }
+        lyricsOffsetSeconds = clamped
+        lyricPosition = position + clamped
+        updateCurrentLine()
     }
 
     func toggleLoved() {

@@ -186,13 +186,15 @@ final class LockScreenManager: ObservableObject {
         generation += 1
         let gen = generation
         presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview)
-        schedule(after: 0.55, generation: gen) { [weak self] in
+        // 흰색 잠금 해제 완료 연출(≈0.46초) 뒤, 흰 체크 플래시와 함께 알약이 컴팩트 노치로 이어진다.
+        schedule(after: 0.46, generation: gen) { [weak self] in
             guard let self = self, var p = self.presentation else { return }
             p.stage = .flash
             self.presentation = p
         }
-        // 체크 플래시는 스케일 스프링이 정확히 1.0으로 정착할 시간(0.50초)을 풀으로 남겨 두고 닫는다.
-        schedule(after: 0.55 + 0.50, generation: gen) { [weak self] in
+        // 해제 모핑 스프링(NotchMotion.seamless: response 0.32 · damping 0.96)이 마지막 픽셀까지
+        // 정착할 시간(0.60초)을 남겨 두고 닫는다 — 끝에서 잘리거나 튀는 느낌 없음.
+        schedule(after: 0.46 + 0.60, generation: gen) { [weak self] in
             guard let self = self else { return }
             self.presentation = nil
         }

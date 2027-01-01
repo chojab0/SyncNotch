@@ -70,6 +70,7 @@ struct SettingsRootView: View {
     @ObservedObject var wallpaper: WallpaperSyncController
     @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
     @ObservedObject var notch: NotchController
+    @ObservedObject var edgeGlow: EdgeGlowController
     let actions: SettingsActions
 
     @State private var section: SettingsSection = .home
@@ -189,13 +190,13 @@ struct SettingsRootView: View {
         case .music:
             MusicSectionView(settings: settings, engine: engine, actions: actions)
         case .spectrum:
-            SpectrumSectionView(settings: settings, engine: engine, spectrum: spectrum)
+            SpectrumSectionView(settings: settings, engine: engine, spectrum: spectrum, edgeGlow: edgeGlow)
         case .audio:
             AudioSectionView(settings: settings, system: system, notch: notch)
         case .lock:
             LockSectionView(settings: settings, locks: locks, actions: actions)
         case .wallpaper:
-            WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper)
+            WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper, edgeGlow: edgeGlow)
         case .general:
             GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, actions: actions)
         }

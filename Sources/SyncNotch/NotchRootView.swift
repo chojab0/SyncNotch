@@ -18,15 +18,26 @@ struct NotchRootView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if controller.windowMode == .lock, let pres = locks.presentation {
+            // 항상 마운트된 하나의 지속 알약(접힘 ↔ 펼침 ↔ HUD·연결·충전) — 잠금 중에도 그대로 살아 있다.
+            // 잠금 → 해제 → 컴팩트로 갈 때 창·알약·뷰를 새로 만들거나 바꿔 끼우지 않는다.
+            normalLayer
+
+            // 잠금 연출은 같은 알약 위에 아이콘만 얹는다(알약 배경은 normalLayer의 검은 알약 하나뿐).
+            if let pres = activeLockPresentation {
                 LockScreenNotchView(presentation: pres, metrics: controller.metrics, palette: palette)
                     .frame(width: controller.metrics.compactWidth, height: controller.metrics.notchHeight, alignment: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else if controller.windowMode == .normal {
-                normalLayer
+                    .allowsHitTesting(false)
+                    .transition(.identity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// 지금 잠금 연출을 보여야 하는지 (잠금 또는 미리보기 · 해제 모핑 포함).
+    private var activeLockPresentation: LockScreenManager.LockPresentation? {
+        guard controller.windowMode == .lock else { return nil }
+        return locks.presentation
     }
 
     // MARK: - 일반(접힘 / 펼침 / 보조 알약)
@@ -43,9 +54,13 @@ struct NotchRootView: View {
         let radius: CGFloat = expanded ? (m.hasNotch ? 32 : 26) : (m.hasNotch ? 12 : m.notchHeight / 2)
         let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch)
         let layout = PillLayout(width: width, height: height, radius: radius)
-        let showLyric = !expanded && aux == nil && controller.lyricBarVisible
+        let lockPres = activeLockPresentation
+        // 잠금 중(.locked/.unlocking)에는 컴팩트 내용을 숨기고, 해제 모핑(.flash)에서 같은 스프링으로 들어온다.
+        let lockCovering = lockPres != nil && lockPres?.stage != .flash
+        let unlockMorphing = lockPres?.stage == .flash
+        let showLyric = !expanded && aux == nil && controller.lyricBarVisible && lockPres == nil
         let revealed = controller.auxRevealed
-        let musicVisible = aux == nil && revealed
+        let musicVisible = aux == nil && revealed && !lockCovering
 
         return ZStack(alignment: .top) {
             // 검은 알약 + 내용: 같은 마스크 모양으로 잘려서 순수 기하학(width·height·radius)으로만 모핑한다.
@@ -71,7 +86,10 @@ struct NotchRootView: View {
                     .opacity(musicVisible ? 1 : 0)
                     .scaleEffect(musicVisible ? 1 : 0.86)
                     .allowsHitTesting(false)
-                    .animation(musicVisible ? .easeOut(duration: 0.18) : .easeIn(duration: 0.12),
+                    // 잠금 해제 → 컴팩트: 잠금 연출이 흰색으로 끝나는 순간 앨범 아트·스펙트럼이
+                    // 접힘과 같은 스프링(NotchMotion.seamless)으로 미끄러져 들어온다.
+                    .animation(unlockMorphing ? NotchMotion.seamless
+                               : (musicVisible ? NotchMotion.expand : NotchMotion.collapse),
                                value: musicVisible)
 
                 if let aux = aux {
@@ -80,7 +98,7 @@ struct NotchRootView: View {
                         .opacity(revealed ? 1 : 0)
                         .scaleEffect(revealed ? 1 : 0.92)
                         .allowsHitTesting(false)
-                        .animation(revealed ? .easeOut(duration: 0.16) : .easeIn(duration: 0.12),
+                        .animation(revealed ? NotchMotion.expand : NotchMotion.collapse,
                                    value: revealed)
                 }
             }
@@ -101,8 +119,7 @@ struct NotchRootView: View {
         // 애플 다이나믹 아일랜드 실제 스프링 커브:
         // 펼침은 살짝 탄성 오버슈트(response 0.35 · damping 0.72),
         // 접힘은 실제 노치보다 좁아지지 않도록 오버슈트 없이 빠르게 정착(response 0.32 · damping 0.96).
-        .animation(expanded ? .spring(response: 0.35, dampingFraction: 0.72)
-                            : .spring(response: 0.32, dampingFraction: 0.96),
+        .animation(expanded ? NotchMotion.expand : NotchMotion.collapse,
                    value: layout)
     }
 }

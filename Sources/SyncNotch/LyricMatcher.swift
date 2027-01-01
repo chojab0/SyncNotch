@@ -28,6 +28,13 @@ enum LyricMatcher {
     private static let featureTagRegex = try! NSRegularExpression(
         pattern: #"^\s*(?:feat\.?|ft\.?|with)\b"#,
         options: [.caseInsensitive])
+    // Enhanced LRC의 단어별 타임스탬프 `<?mm:ss.xx?>` — 있는 후보를 살짝 우선한다.
+    private static let wordTimestampRegex = try! NSRegularExpression(
+        pattern: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#)
+
+    /// 후보가 재생 중인 곡과 '진짜 같은 제목'인지 판정하는 엄격 기준.
+    /// 아티스트·길이가 아무리 잘 맞아도 이 기준을 통과하지 못한 후보는 다른 곡으로 본다.
+    static let genuineTitleThreshold: Double = 0.85
 
     // MARK: - 문자열 도우미
 
@@ -108,6 +115,29 @@ enum LyricMatcher {
             if !variants.contains(subTitle) { variants.append(subTitle) }
         }
         return variants
+    }
+
+    /// Enhanced LRC 단어 타임스탬프(<?mm:ss.xx?>)가 실제로 들어 있는지.
+    static func hasWordTimestamps(_ lrc: String?) -> Bool {
+        guard let lrc = lrc, !lrc.isEmpty else { return false }
+        return regexMatches(wordTimestampRegex, in: lrc)
+    }
+
+    /// 후보 제목이 재생 중인 곡의 '진짜 제목'인지 엄격하게 판정한다.
+    /// 정규화 완전 일치 · 포함 관계(길이비 0.6 이상) · 편집 유사도 0.85 이상만 통과.
+    /// (아티스트·길이가 맞아도 제목이 다른 곡의 가사는 절대 띄우지 않는다 — 없으면 "가사가 없어요".)
+    static func isGenuineTitleMatch(title: String?, candidateTitle: String?, candidateAliases: [String]? = nil) -> Bool {
+        guard let title = title else { return false }
+        return titleSimilarity(title, candidateTitle, aliases: candidateAliases) >= genuineTitleThreshold
+    }
+
+    static func isGenuineTitleMatch(titles: [String?], candidateTitle: String?, candidateAliases: [String]? = nil) -> Bool {
+        var best = 0.0
+        for title in titles {
+            guard let title = title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            best = max(best, titleSimilarity(title, candidateTitle, aliases: candidateAliases))
+        }
+        return best >= genuineTitleThreshold
     }
 
     static func isExactTitle(_ title: String?, _ candidateTitle: String?) -> Bool {

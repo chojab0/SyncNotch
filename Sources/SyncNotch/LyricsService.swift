@@ -30,6 +30,8 @@ final class LyricsService {
 
     private static let durationToleranceSeconds = 5.0
     private static let titleMatchThreshold = 0.85
+    /// 제목·길이가 모두 정확히 맞는 후보에 주는 가산점 기준(±2초).
+    private static let exactDurationToleranceSeconds = 2.0
 
     private init() {}
 
@@ -234,19 +236,24 @@ final class LyricsService {
             let titleScore = LyricMatcher.bestTitleSimilarity(titles: matchTitles, candidateTitle: trackName)
             let artistScore = LyricMatcher.bestArtistSimilarity(artists: matchArtists, candidateArtists: [artistName])
             let titleExact = matchTitles.contains { LyricMatcher.isExactTitle($0, trackName) }
+            let titleGenuine = LyricMatcher.isGenuineTitleMatch(titles: matchTitles, candidateTitle: trackName)
             let closeDuration = durationDiff != nil && durationDiff! <= LyricMatcher.scriptMismatchDurationToleranceSeconds
+            let exactDuration = durationDiff != nil && durationDiff! <= Self.exactDurationToleranceSeconds
             let scriptMismatch = matchArtists.contains { LyricMatcher.isScriptMismatch($0, artistName) }
 
-            // 제목이 실제로 맞아야 한다. (같은 앨범의 다른 곡 LADYBIRD 등 차단)
-            let acceptable = (titleScore >= Self.titleMatchThreshold && artistScore >= 0.4)
+            // 제목이 진짜로 같아야 한다. 아티스트·길이만 맞고 제목이 다른 후보(같은 아티스트의 다른 곡)는
+            // 어떤 경우에도 받지 않는다 — 틀린 가사보다 "가사가 없어요"가 낫다.
+            let acceptable = (titleGenuine && artistScore >= 0.4)
                 || (titleExact && currentRank <= 2)
                 || (titleExact && scriptMismatch)
-                || (artistScore >= 0.9 && titleScore >= 0.5)
-                || (titleScore >= Self.titleMatchThreshold && closeDuration && scriptMismatch)
+                || (titleScore >= 0.92 && scriptMismatch && closeDuration)
             if !acceptable { continue }
 
             let durationScore = durationDiff == nil ? 0.75 : max(0.0, 1.0 - durationDiff! / Self.durationToleranceSeconds)
-            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 - Double(currentRank) * 0.001
+            // 제목 정확 + 길이 정확(±2초) 후보를 우선하고, Enhanced LRC(단어별 타임스탬프)가 있는 후보를 살짝 더 쳐 준다.
+            let exactBonus = (titleExact ? 0.03 : 0.0) + (exactDuration ? 0.06 : 0.0)
+            let wordSyncBonus = LyricMatcher.hasWordTimestamps(synced) ? 0.02 : 0.0
+            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 + exactBonus + wordSyncBonus - Double(currentRank) * 0.001
 
             if best == nil || score > best!.score {
                 best = LrcLibMatch(syncedLyrics: synced, duration: apiDuration,
@@ -332,21 +339,25 @@ final class LyricsService {
             let titleScore = LyricMatcher.bestTitleSimilarity(titles: matchTitles, candidateTitle: candidate.name, candidateAliases: candidate.aliases)
             let artistScore = LyricMatcher.bestArtistSimilarity(artists: matchArtists, candidateArtists: candidate.artists)
             let titleExact = matchTitles.contains { LyricMatcher.isExactTitle($0, candidate.name) }
+            let titleGenuine = LyricMatcher.isGenuineTitleMatch(titles: matchTitles, candidateTitle: candidate.name, candidateAliases: candidate.aliases)
             let closeDuration = durationDiff != nil && durationDiff! <= LyricMatcher.scriptMismatchDurationToleranceSeconds
+            let exactDuration = durationDiff != nil && durationDiff! <= Self.exactDurationToleranceSeconds
             let scriptMismatch = matchArtists.contains { artist in
                 candidate.artists.contains { LyricMatcher.isScriptMismatch(artist, $0) }
             }
 
-            let acceptable = (titleScore >= Self.titleMatchThreshold && artistScore >= 0.4)
+            // 제목이 진짜로 같아야 한다. 예전의 "아티스트만 같으면 상위 2개 허용" 규칙 때문에
+            // 고백극장(잔나비)에 JUNGLE(잔나비) 가사가 붙었다 — 그 규칙을 완전히 제거했다.
+            let acceptable = (titleGenuine && artistScore >= 0.4)
                 || (titleExact && currentRank <= 2)
                 || (titleExact && scriptMismatch)
-                || (artistScore >= 0.9 && titleScore >= 0.5)
-                || (artistScore >= 0.9 && titleScore < 0.5 && currentRank <= 2)
-                || (titleScore >= Self.titleMatchThreshold && closeDuration && scriptMismatch)
+                || (titleScore >= 0.92 && scriptMismatch && closeDuration)
             if !acceptable { continue }
 
             let durationScore = durationDiff == nil ? 0.75 : max(0.0, 1.0 - durationDiff! / 10.0)
-            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 - Double(currentRank) * 0.001
+            // 제목 정확 + 길이 정확(±2초) 후보를 우선한다 — 같은 곡의 라이브·리마스터·방송 버전 대신 정확한 스튜디오 버전을 고른다.
+            let exactBonus = (titleExact ? 0.03 : 0.0) + (exactDuration ? 0.06 : 0.0)
+            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 + exactBonus - Double(currentRank) * 0.001
 
             if best == nil || score > bestScore {
                 best = candidate

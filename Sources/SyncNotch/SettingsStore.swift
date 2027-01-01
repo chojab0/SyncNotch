@@ -21,6 +21,12 @@ final class SettingsStore: ObservableObject {
     @Published var deviceNoticeEnabled: Bool { didSet { defaults.set(deviceNoticeEnabled, forKey: SettingsKey.deviceNoticeEnabled) } }
     @Published var chargingNoticeEnabled: Bool { didSet { defaults.set(chargingNoticeEnabled, forKey: SettingsKey.chargingNoticeEnabled) } }
     @Published var liveLyricsWallpaper: Bool { didSet { defaults.set(liveLyricsWallpaper, forKey: SettingsKey.liveLyricsWallpaper) } }
+    /// 가사 싱크 미세 조정(초) — 기본 0.0, -3.0…+3.0. 노치 가사 바·카드·라이브 가사 바탕화면에 모두 적용.
+    @Published var lyricsOffsetSeconds: Double { didSet { defaults.set(lyricsOffsetSeconds, forKey: SettingsKey.lyricsOffsetSeconds) } }
+    /// 오디오에 반응하는 화면 가장자리 엣지 라이트 (기본 꺼짐).
+    @Published var edgeGlowEnabled: Bool { didSet { defaults.set(edgeGlowEnabled, forKey: SettingsKey.edgeGlowEnabled) } }
+    /// 엣지 라이트 색상 모드 — 앨범 표지 색 자동 / 직접 지정.
+    @Published var edgeGlowColorMode: SpectrumColorMode { didSet { defaults.set(edgeGlowColorMode.rawValue, forKey: SettingsKey.edgeGlowColorMode) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -38,6 +44,9 @@ final class SettingsStore: ObservableObject {
         deviceNoticeEnabled = defaults.object(forKey: SettingsKey.deviceNoticeEnabled) as? Bool ?? true
         chargingNoticeEnabled = defaults.object(forKey: SettingsKey.chargingNoticeEnabled) as? Bool ?? true
         liveLyricsWallpaper = defaults.object(forKey: SettingsKey.liveLyricsWallpaper) as? Bool ?? false
+        lyricsOffsetSeconds = max(-3.0, min(3.0, defaults.object(forKey: SettingsKey.lyricsOffsetSeconds) as? Double ?? 0.0))
+        edgeGlowEnabled = defaults.object(forKey: SettingsKey.edgeGlowEnabled) as? Bool ?? false
+        edgeGlowColorMode = SpectrumColorMode(rawValue: defaults.string(forKey: SettingsKey.edgeGlowColorMode) ?? "") ?? .album
     }
 
     var customColor: Color {

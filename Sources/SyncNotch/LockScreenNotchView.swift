@@ -1,10 +1,25 @@
 import SwiftUI
 
-/// 잠금 화면에서 노치에 뜨는 연출 — 모든 색은 순수 흰색(.white)만 사용한다 (초록/민트 없음).
-/// 왼쪽: lock.fill → (해제) lock.open.fill
-/// 오른쪽: Touch ID 지문 스캔(Gemini/Apple Face ID 등록 스타일의 분절 아크 다이얼이 touchid 심볼 주위를 돌며 물결처럼 빛난다)
-///          또는 Touch ID가 없으면 비밀번호 글리프가 한 칸씩 순서대로 나타난다.
-/// 해제 순간: 다이나믹 아일랜드식 스케일 바운스 + 흰 체크 플래시 (바깥 테두리·글로우 링 없음).
+/// 잠금 화면 노치 연출 v2.2 — **iPhone Duo Touch ID 애니메이션**.
+/// (YouTube `SDeponkMKzE` — “Touch ID and Airplane Mode animations on iPhone Duo.” by ShoesTuber 를
+///  실제 프레임으로 한 장씩 확인해 옮겼다.)
+///
+/// 영상에서 확인한 Touch ID 연출 (30fps · 0.00~2.20초 구간):
+/// - Apple 공식 `touchid` SF Symbol(둥근 획 지문)이 검은 배경 가득 크게 놓인다.
+/// - 기본색은 애주르 블루(측정 RGB ≈ 2,123,196 · #027BC4).
+/// - 지문 중심(코어)에서 바깥 능선으로 **밝은 시안(측정 RGB ≈ 4,238,255 · #04EEFF) 소나 펄스 링**이
+///   약 0.95초마다 퍼져 나가며 능선을 훑는다 (1.10초 코어 → 1.20초 안쪽 고리 → 1.50초 바깥 고리 → 1.87초 잦아듦 → 2.07초 다시 코어).
+/// - 등장(0.10~0.45초): 초점이 맞아오듯 흐린 블러 → 선명, 살짝 커지며(≈0.86 → 1.0) 페이드 인.
+/// - 퇴장(2.07~2.20초): 다시 블러 + 페이드 아웃으로 사라진다.
+///
+/// 노치 안에서는 같은 연출을 작은 크기로 옮기고, 준우가 확정한 규칙을 지킨다:
+/// - 해제 완료(`.unlocking`) 색은 **순수 흰색(`.white`)** — 초록/민트 없음.
+/// - 검은 알약 바깥 테두리·글로우 스트로크 없음 — 알약은 `NotchRootView`의 **지속 알약 하나**만 그린다.
+///   (잠금 중에도 같은 알약·같은 NSWindow가 살아 있고, 여기서는 아이콘만 그 위에 얹는다.)
+/// - 해제되면 흰 체크가 작아지며 사라지고 **같은 스프링**으로 컴팩트 노치(앨범 아트·스펙트럼)가
+///   들어와 끊김 없이 이어진다 (`flashDismissed` + `NotchMotion.seamless`).
+/// - Touch ID가 없는 기기(비밀번호 모드)에서는 한 칸에서 글리프가 순서대로 페이드되는
+///   `PasswordMaskField`(@ → # → $ → %)를 그대로 유지한다.
 struct LockScreenNotchView: View {
     let presentation: LockScreenManager.LockPresentation
     let metrics: NotchMetrics
@@ -12,25 +27,25 @@ struct LockScreenNotchView: View {
 
     private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
 
-    /// 해제 순간의 스케일 바운스. `.flash`에서는 곧바로 1.0으로 크리티컬 정착시켜
-    /// 마지막 프레임이 뷰 제거(창 모드 전환)와 동시에 떨리지 않고 정확히 100%에서 끝나게 한다.
+    /// `.flash`(해제 모핑)가 시작되고 잠시 뒤 — 흰 체크가 컴팩트 노치로 자리를 내준다.
+    @State private var flashDismissed = false
+
+    private var contentOpacity: Double {
+        guard stage == .flash else { return 1 }
+        return flashDismissed ? 0 : 1
+    }
+
     private var contentScale: CGFloat {
         switch stage {
         case .locked: return 1.0
-        case .unlocking: return 1.05
-        case .flash: return 1.0
+        case .unlocking: return 1.04
+        case .flash: return flashDismissed ? 0.80 : 1.0
         }
     }
 
     var body: some View {
         let m = metrics
-        let shape = CompactNotchShape(bottomRadius: m.hasNotch ? 12 : m.notchHeight / 2, roundTop: !m.hasNotch)
         ZStack(alignment: .top) {
-            // 순수 #000000 검은 알약 — 바깥 테두리·스트로크·글로우 없음.
-            shape
-                .fill(Color.black)
-                .frame(width: m.compactWidth, height: m.notchHeight)
-
             HStack(spacing: 0) {
                 // 왼쪽: 잠금 아이콘 (white)
                 ZStack {
@@ -44,7 +59,7 @@ struct LockScreenNotchView: View {
 
                 Spacer(minLength: 0)
 
-                // 오른쪽: Touch ID 스캔 다이얼 또는 비밀번호 글리프 → 해제 순간 흰 체크
+                // 오른쪽: iPhone Duo Touch ID 지문 / 비밀번호 글리프 → 해제 순간 흰 체크
                 ZStack {
                     if stage == .flash {
                         Image(systemName: "checkmark.circle.fill")
@@ -53,7 +68,7 @@ struct LockScreenNotchView: View {
                             .symbolEffect(.bounce, value: stage)
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
                     } else if presentation.biometric {
-                        TouchIDScanView(active: stage == .locked, completed: stage == .unlocking)
+                        TouchIDDuoView(active: stage == .locked, completing: stage == .unlocking)
                             .transition(.opacity)
                     } else {
                         PasswordMaskField(active: stage == .locked)
@@ -64,63 +79,114 @@ struct LockScreenNotchView: View {
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
             }
             .frame(width: m.compactWidth, height: m.notchHeight)
+            .opacity(contentOpacity)
+            .scaleEffect(contentScale, anchor: .top)
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: stage)
         }
         .frame(width: m.compactWidth, height: m.notchHeight, alignment: .top)
-        .scaleEffect(contentScale, anchor: .top)
-        .animation(stage == .unlocking
-                   ? .spring(response: 0.36, dampingFraction: 0.56)
-                   : .spring(response: 0.30, dampingFraction: 1.0),
-                   value: stage)
+        .onAppear { flashDismissed = false }
+        .onChange(of: stage) { _, newStage in
+            if newStage == .flash {
+                flashDismissed = false
+                // 흰 체크를 잠깐(0.16초) 보여 준 뒤, 컴팩트 노치 내용이 들어오는 것과 같은 스프링으로
+                // 작아지며 자리를 내준다 — 화면이 뚝 끊기지 않는다.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                    withAnimation(NotchMotion.seamless) { flashDismissed = true }
+                }
+            } else {
+                flashDismissed = false
+            }
+        }
     }
 }
 
-/// Apple의 Face ID 등록 애니메이션을 Touch ID 버전으로 옮긴 스캔 다이얼.
-/// 가운데는 Apple 공식 `touchid` SF Symbol(흰색), 바깥은 둥근 끝의 분절 아크 4개(바깥 다이얼)와
-/// 짧은 분절 아크 4개(안쪽 다이얼)가 천천히 회전하며 차례로 물결처럼 밝아진다.
-/// 해제(.unlocking) 순간에는 모든 분절이 하나의 밝은 흰 링으로 완성된다.
-struct TouchIDScanView: View {
+/// iPhone Duo Touch ID 연출 재현 뷰.
+/// - Apple 공식 `touchid` SF Symbol(둥근 획 지문)을 기본 애주르 블루로 그리고,
+///   같은 심볼을 시안색으로 겹쳐 **중심에서 바깥 능선으로 퍼지는 소나 펄스 마스크**로 훑는다.
+/// - 등장: 블러(초점 흐림) → 선명, 0.86 → 1.0 스케일, 페이드 인 (약 0.42초)
+/// - 해제(`completing`): 지문 전체가 순수 흰색(`.white`)으로 차오르며 살짝 부풀어 오른다.
+struct TouchIDDuoView: View {
     let active: Bool
-    let completed: Bool
+    let completing: Bool
+
+    @State private var startDate: Date = Date()
+
+    /// 영상에서 잰 색 — 기본 블루 RGB(2,123,196) / 하이라이트 시안 RGB(4,238,255).
+    private static let baseBlue = Color(red: 0.047, green: 0.482, blue: 0.784)
+    private static let glowCyan = Color(red: 0.165, green: 0.925, blue: 1.000)
+    private static let glyphSize: CGFloat = 17
+    /// 시안 펄스가 지문 중심에서 바깥 능선까지 퍼지는 주기(초) — 영상 펄스 주기 ≈ 0.95초.
+    private static let pulsePeriod: Double = 0.95
+    /// 펄스 마스크의 반지름(pt) — 17pt 지문의 모서리 능선까지 닿는다.
+    private static let pulseRadius: CGFloat = 12.5
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active && !completed)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            ZStack {
-                if completed {
-                    Circle()
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
-                        .frame(width: 28, height: 28)
-                } else {
-                    ZStack {
-                        // 바깥 다이얼: 둥근 끝 분절 아크 4개
-                        ForEach(0..<4, id: \.self) { i in
-                            let wave = 0.5 + 0.5 * sin((t * 1.1 - Double(i) * 0.25) * 2 * .pi)
-                            Circle()
-                                .trim(from: CGFloat(i) / 4.0 + 0.045, to: CGFloat(i + 1) / 4.0 - 0.045)
-                                .stroke(Color.white.opacity(active ? (0.30 + 0.62 * wave) : 0.32),
-                                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                                .frame(width: 28, height: 28)
-                        }
-                        // 안쪽 다이얼: 짧은 분절 아크 4개 (반대 위상으로 물결)
-                        ForEach(0..<4, id: \.self) { i in
-                            let wave = 0.5 + 0.5 * sin((t * 1.1 - Double(i) * 0.25 + 0.5) * 2 * .pi)
-                            Circle()
-                                .trim(from: CGFloat(i) / 4.0 + 0.24, to: CGFloat(i + 1) / 4.0 - 0.24)
-                                .stroke(Color.white.opacity(active ? (0.20 + 0.42 * wave) : 0.24),
-                                        style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
-                                .frame(width: 21, height: 21)
-                        }
-                    }
-                    // 천천히 한 바퀴씩 도는 정밀 다이얼 느낌
-                    .rotationEffect(.degrees((t.truncatingRemainder(dividingBy: 8.0)) * 45.0))
-                }
-
-                Image(systemName: "touchid")
-                    .font(.system(size: 14.5, weight: .medium))
-                    .foregroundStyle(Color.white)
-            }
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active && !completing)) { timeline in
+            let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
+            glyph(elapsed: elapsed)
         }
         .frame(width: 30, height: 30)
+        .onAppear { startDate = Date() }
+    }
+
+    private func glyph(elapsed: Double) -> some View {
+        let intro = Self.easedOut(min(1.0, elapsed / 0.42))
+        let blur = CGFloat((1.0 - intro) * 5.0)
+        let scale = CGFloat(0.86 + 0.14 * intro)
+        let opacity = intro
+
+        return ZStack {
+            Image(systemName: "touchid")
+                .font(.system(size: Self.glyphSize, weight: .medium))
+                .foregroundStyle(Self.baseBlue)
+
+            Image(systemName: "touchid")
+                .font(.system(size: Self.glyphSize, weight: .medium))
+                .foregroundStyle(Self.glowCyan)
+                .mask { pulseMask(elapsed: elapsed) }
+
+            Image(systemName: "touchid")
+                .font(.system(size: Self.glyphSize, weight: .medium))
+                .foregroundStyle(Color.white)
+                .opacity(completing ? 1 : 0)
+        }
+        .frame(width: 26, height: 26)
+        .scaleEffect(completing ? 1.06 : scale, anchor: .center)
+        .blur(radius: completing ? 0 : blur)
+        .opacity(completing ? 1 : opacity)
+        .animation(.spring(response: 0.26, dampingFraction: 0.76), value: completing)
+    }
+
+    /// 지문 중심에서 바깥으로 퍼져 나가는 시안 하이라이트 밴드.
+    /// phase 0(중심) → 1(바깥 능선 너머)로 갈수록 밝은 띠가 바깥으로 이동하고, 끝에서 부드럽게 사그라든다.
+    private func pulseMask(elapsed: Double) -> some View {
+        let phase = elapsed.truncatingRemainder(dividingBy: Self.pulsePeriod) / Self.pulsePeriod
+        let fade = phase < 0.80 ? 1.0 : max(0.0, 1.0 - (phase - 0.80) / 0.20)
+        let half = 0.30
+        let c = min(0.99, max(0.01, phase))
+        let raw: [(Double, Double)] = [
+            (0.0, 0.0),
+            (c - half, 0.0),
+            (c - half * 0.5, 0.62 * fade),
+            (c, 1.0 * fade),
+            (c + half * 0.5, 0.62 * fade),
+            (c + half, 0.0),
+            (1.0, 0.0)
+        ]
+        var stops: [Gradient.Stop] = []
+        var lastLocation = 0.0
+        for item in raw {
+            let loc = min(1.0, max(lastLocation, item.0))
+            lastLocation = loc
+            let alpha = min(1.0, max(0.0, item.1))
+            stops.append(Gradient.Stop(color: Color.white.opacity(alpha), location: CGFloat(loc)))
+        }
+        return RadialGradient(stops: stops, center: .center, startRadius: 0, endRadius: Self.pulseRadius)
+    }
+
+    private static func easedOut(_ x: Double) -> Double {
+        let c = min(1.0, max(0.0, x))
+        return 1.0 - pow(1.0 - c, 3.0)
     }
 }
 

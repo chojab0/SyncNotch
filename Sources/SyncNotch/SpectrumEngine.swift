@@ -90,13 +90,13 @@ final class SpectrumEngine: ObservableObject {
                 target = Self.restBars[i]
             }
             let current = bars[i]
-            // 실제 오디오 모드와 같은 비대칭 스무딩: 재생 중엔 어택 0.84 / 릴리즈 0.30으로 격렬하게,
+            // 실제 오디오 모드와 같은 비대칭 스무딩: 재생 중엔 어택 0.90 / 릴리즈 0.36으로 즉각적이고 탄력 있게,
             // 일시정지하면 빠르게 잔잔한 휴지 상태로 가라앉는다.
             let factor: Double
             if target > current {
-                factor = playing ? 0.84 : 0.25
+                factor = playing ? 0.90 : 0.25
             } else {
-                factor = playing ? 0.30 : 0.16
+                factor = playing ? 0.36 : 0.16
             }
             var value = current + (target - current) * factor
             if !playing && abs(value - Self.restBars[i]) < 0.015 {
@@ -120,26 +120,26 @@ final class SpectrumEngine: ObservableObject {
         let twoPi = 2.0 * Double.pi
         switch i {
         case 0, 1:
-            // 저음(킥·베이스): 0.5초 주기(120BPM)의 날카로운 킥 트랜지언트 + 둥근 베이스 그루브
-            let beat = twoPi * t / 0.5 + Double(i) * 0.16
-            let kick = pow(max(0.0, sin(beat)), 6.0)
-            let accent = 0.72 + 0.28 * sin(twoPi * t / 1.0 + Double(i) * 0.4)
-            let groove = 0.5 + 0.5 * sin(t * (1.5 + Double(i) * 0.32) + Double(i) * 0.9)
-            let value = 0.08 + 0.80 * kick * accent + 0.16 * groove
-            return min(0.95, max(0.08, value))
+            // 저음(킥·베이스): 0.5초 주기(120BPM)의 더 날카로운 킥 트랜지언트 + 둥근 베이스 그루브
+            let beat = twoPi * t / 0.5 + Double(i) * 0.18
+            let kick = pow(max(0.0, sin(beat)), 8.0)
+            let accent = 0.70 + 0.30 * sin(twoPi * t / 1.0 + Double(i) * 0.5)
+            let groove = 0.5 + 0.5 * sin(t * (1.9 + Double(i) * 0.45) + Double(i) * 0.9)
+            let value = 0.06 + 0.84 * kick * accent + 0.22 * groove
+            return min(0.94, max(0.06, value))
         case 2, 3:
             // 중음(보컬): 음절 리듬의 통통 튀는 피크 + 프레이즈 강약
-            let syl = pow(0.5 + 0.5 * sin(twoPi * t * 3.1 + Double(i) * 1.2), 2.4)
-            let phrase = 0.42 + 0.58 * (0.5 + 0.5 * sin(twoPi * t * 0.43 + Double(i) * 0.8))
-            let value = 0.08 + 0.82 * syl * phrase + 0.10 * phrase
-            return min(0.93, max(0.08, value))
+            let syl = pow(0.5 + 0.5 * sin(twoPi * t * 3.1 + Double(i) * 1.3), 3.0)
+            let phrase = 0.30 + 0.70 * (0.5 + 0.5 * sin(twoPi * t * 0.47 + Double(i) * 0.8))
+            let value = 0.06 + 0.88 * syl * phrase + 0.12 * phrase
+            return min(0.93, max(0.06, value))
         default:
             // 고음(존재감·공기): 빠른 스파클 버스트 + 숨쉬는 강약
             let spark = abs(sin(t * (6.6 + Double(i) * 0.9) + Double(i) * 1.3)
-                            * sin(t * 2.7 + Double(i) * 0.5))
-            let air = 0.5 + 0.5 * sin(twoPi * t * 0.72 + Double(i) * 2.1)
-            let value = 0.08 + 0.74 * pow(spark, 1.25) * (0.42 + 0.58 * air) + 0.10 * air
-            return min(0.90, max(0.08, value))
+                            * sin(t * 3.1 + Double(i) * 0.6))
+            let air = 0.5 + 0.5 * sin(twoPi * t * 0.78 + Double(i) * 2.1)
+            let value = 0.06 + 0.82 * pow(spark, 1.6) * (0.36 + 0.64 * air) + 0.12 * air
+            return min(0.90, max(0.06, value))
         }
     }
 

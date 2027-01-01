@@ -4,6 +4,13 @@ import SwiftUI
 import Combine
 import CoreGraphics
 
+/// 라이브 가사 카라오케 와이프(Enhanced LRC 단어 타임스탬프)용 재생 헤드(초).
+/// 전체 화면 뷰가 아니라 **활성 줄 뷰 하나만** 이 값을 구독해 20fps 갱신이 화면 전체를 다시 그리지 않는다.
+@MainActor
+final class LiveLyricPlayhead: ObservableObject {
+    @Published var position: Double = 0
+}
+
 /// 라이브 가사 바탕화면(“beatpaper” 느낌)의 화면 모델.
 /// PlayerEngine의 20fps position 틱을 그대로 구독하지 않고, 가사 줄·트랙·재생 상태가
 /// 실제로 바뀔 때만 @Published 값을 갱신해 전체 화면 SwiftUI가 불필요하게 다시 그려지지 않는다.
@@ -18,6 +25,8 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var artworkImage: NSImage? = nil
     @Published var ambientImage: NSImage? = nil
     var trackKey: String = ""
+    /// 가사 싱크(오프셋 포함) 재생 위치 — 활성 줄 카라오케 와이프만 구독한다.
+    let playhead = LiveLyricPlayhead()
 }
 
 /// 배경화면 바로 위·데스크톱 아이콘 바로 아래에 깔리는 클릭 통과 창.
@@ -63,6 +72,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if self.model.activeIndex != idx { self.model.activeIndex = idx }
+            }
+        }.store(in: &cancellables)
+
+        // 카라오케 와이프용 재생 헤드 — 20fps 위치(가사 오프셋 포함)를 활성 줄 뷰에만 흘려보낸다.
+        engine.$lyricPosition.receive(on: RunLoop.main).sink { [weak self] pos in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if abs(self.model.playhead.position - pos) > 0.0001 { self.model.playhead.position = pos }
             }
         }.store(in: &cancellables)
 
@@ -263,7 +280,6 @@ struct LiveLyricsWallpaperView: View {
             let rightW = max(200, size.width - padX * 2 - spacing - leftW)
             let artSide = min(leftW, size.height * 0.52)
             let activeSize = min(44, max(26, size.width * 0.028))
-            let passiveSize = max(18, activeSize * 0.70)
 
             ZStack {
                 // 1) 꽉 찬 블러 앨범 아트 배경 (이미 만들어 둔 앰비언트 이미지 — 정적)
@@ -298,7 +314,7 @@ struct LiveLyricsWallpaperView: View {
                     leftColumn(artSide: artSide)
                         .frame(width: leftW, alignment: .leading)
 
-                    lyricsColumn(activeSize: activeSize, passiveSize: passiveSize)
+                    lyricsColumn(activeSize: activeSize)
                         .frame(width: rightW, height: max(200, size.height - size.height * 0.16), alignment: .leading)
                 }
                 .padding(.horizontal, padX)
@@ -351,15 +367,23 @@ struct LiveLyricsWallpaperView: View {
         }
     }
 
-    // MARK: 오른쪽 실시간 가사
+    // MARK: 오른쪽 실시간 가사 (Apple Music 풀스크린 스타일 · v2.2)
 
-    private func lyricsColumn(activeSize: CGFloat, passiveSize: CGFloat) -> some View {
+    /// Apple Music 풀스크린 가사처럼:
+    /// - 모든 줄을 한 흐름(VStack)으로 두고, 활성 줄이 초점 슬롯(세로 중앙)에 오도록 각 줄을 스프링으로 스크롤한다.
+    /// - 활성 줄이 넘어갈 때 **바로 아래 줄부터 맨 끝 줄까지 `rel × 0.038초`씩 늦게 출발**해
+    ///   가사 블록이 물결(캐스케이드)처럼 차례로 따라 올라온다 — 줄이 순간이동하거나 잘리지 않는다.
+    /// - 활성 줄: 흰색 100% · scale 1.0 / 한 줄 아래: 38% · 0.96 / 그 아래: 16% · 0.94
+    /// - Enhanced LRC의 실제 단어 타임스탬프가 있는 활성 줄은 노래방처럼 왼쪽→오른쪽으로 흰색이 차오른다.
+    ///   단어 타임스탬프가 없는 일반 LRC 활성 줄은 은은한 글로우 강조만 한다(가짜 단어 점프 없음).
+    private func lyricsColumn(activeSize: CGFloat) -> some View {
         GeometryReader { lgeo in
             let centerY = lgeo.size.height * 0.5
-            let lineStep = activeSize * 1.50
+            let lineStep = activeSize * 1.80
             let current = model.activeIndex ?? 0
+            let count = model.lines.count
             ZStack(alignment: .topLeading) {
-                if model.lines.isEmpty {
+                if count == 0 {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(model.hasTrack ? "가사가 없어요" : "Apple Music에서 노래를 재생해 보세요")
                             .font(.system(size: 34, weight: .bold))
@@ -372,29 +396,124 @@ struct LiveLyricsWallpaperView: View {
                     }
                     .frame(width: lgeo.size.width, height: lgeo.size.height, alignment: .leading)
                 } else {
-                    let lower = max(0, current - 3)
-                    let upper = min(model.lines.count - 1, current + 3)
-                    if lower <= upper {
-                        ForEach(lower...upper, id: \.self) { i in
-                            let delta = i - current
-                            let isActive = model.activeIndex == i
-                            let raw = model.lines[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Text(raw)
-                                .font(.system(size: isActive ? activeSize : passiveSize,
-                                              weight: isActive ? .bold : .semibold))
-                                .foregroundStyle(isActive ? Color.white
-                                                          : Color.white.opacity(max(0.14, 0.44 - Double(abs(delta)) * 0.09)))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(width: lgeo.size.width, alignment: .leading)
-                                .position(x: lgeo.size.width / 2,
-                                          y: centerY + CGFloat(delta) * lineStep)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(0..<count, id: \.self) { i in
+                            let rel = i - current
+                            let distance = abs(rel)
+                            let isActive = rel == 0
+                            let delay = Double(max(0, rel)) * 0.038
+                            lyricRow(index: i,
+                                     isActive: isActive,
+                                     rowOpacity: isActive ? 1.0 : (distance == 1 ? 0.38 : 0.16),
+                                     rowScale: isActive ? 1.0 : (distance == 1 ? 0.96 : 0.94),
+                                     fontSize: activeSize,
+                                     lineStep: lineStep,
+                                     width: lgeo.size.width,
+                                     nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
+                                .offset(y: -CGFloat(current) * lineStep)
+                                .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
                         }
                     }
+                    .frame(width: lgeo.size.width, alignment: .leading)
+                    .offset(y: centerY - lineStep / 2)
+                    .id(model.trackKey)
                 }
             }
             .frame(width: lgeo.size.width, height: lgeo.size.height)
-            .animation(.easeInOut(duration: 0.45), value: model.activeIndex)
+            .clipped()
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: Color.white.opacity(0.0), location: 0.0),
+                    .init(color: Color.white.opacity(1.0), location: 0.14),
+                    .init(color: Color.white.opacity(1.0), location: 0.86),
+                    .init(color: Color.white.opacity(0.0), location: 1.0)
+                ], startPoint: .top, endPoint: .bottom)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func lyricRow(index i: Int, isActive: Bool, rowOpacity: Double, rowScale: CGFloat,
+                          fontSize: CGFloat, lineStep: CGFloat, width: CGFloat, nextTime: Double) -> some View {
+        let line = model.lines[i]
+        let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        Group {
+            if isActive, let words = line.words, !words.isEmpty {
+                // 실제 단어 타임스탬프(Enhanced LRC)가 있는 활성 줄 — 노래방 와이프
+                KaraokeLineText(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
+                                playhead: model.playhead)
+            } else {
+                // 단어 타임스탬프가 없거나 활성 줄이 아닌 줄 — 깔끔한 텍스트(활성 줄은 은은한 글로우)
+                Text(raw)
+                    .font(.system(size: fontSize, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
+                            radius: isActive ? 9 : 0)
+            }
+        }
+        .frame(width: width, height: lineStep, alignment: .leading)
+        .scaleEffect(rowScale, anchor: .leading)
+        .opacity(rowOpacity)
+    }
+}
+
+/// Enhanced LRC의 실제 단어 타임스탬프가 있는 활성 줄 — Apple Music 노래방 가사처럼
+/// 왼쪽에서 오른쪽으로 흰색이 부드럽게 차오른다(채워진 부분 white · 남은 부분 white 35%).
+/// 단어 타임스탬프가 없으면 이 뷰를 쓰지 않는다 — 가짜 동일 간격 단어 점프를 만들지 않는다.
+private struct KaraokeLineText: View {
+    let text: String
+    let fontSize: CGFloat
+    let words: [LyricWord]
+    let lineEnd: Double
+    @ObservedObject var playhead: LiveLyricPlayhead
+
+    /// 0...1 — 줄의 글자 수 기준으로 단어 경계 사이를 선형 보간한 진행률.
+    private var progress: Double {
+        let t = playhead.position
+        let total = max(1.0, Double(words.reduce(0) { $0 + max(1, $1.text.count) }))
+        var done = 0.0
+        for (i, word) in words.enumerated() {
+            let start = word.time
+            let end = (i + 1 < words.count) ? words[i + 1].time : max(lineEnd, start + 0.8)
+            let chars = Double(max(1, word.text.count))
+            if t >= end { done += chars; continue }
+            if t <= start { break }
+            let span = max(0.08, end - start)
+            done += chars * min(1.0, max(0.0, (t - start) / span))
+            break
+        }
+        return min(1.0, max(0.0, done / total))
+    }
+
+    var body: some View {
+        let p = progress
+        let soft = min(0.985, max(0.0, p - 0.02))
+        let edge = min(1.0, max(soft + 0.02, p + 0.02))
+        return Text(text)
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundStyle(Color.white.opacity(0.35))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .overlay {
+                GeometryReader { geo in
+                    Text(text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                        .mask {
+                            LinearGradient(stops: [
+                                .init(color: Color.white, location: 0.0),
+                                .init(color: Color.white, location: CGFloat(soft)),
+                                .init(color: Color.white.opacity(0.0), location: CGFloat(edge)),
+                                .init(color: Color.white.opacity(0.0), location: 1.0)
+                            ], startPoint: .leading, endPoint: .trailing)
+                        }
+                }
+            }
+            .shadow(color: Color.white.opacity(0.22), radius: 8)
     }
 }

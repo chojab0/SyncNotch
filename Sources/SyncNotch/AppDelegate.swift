@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let wallpaper = WallpaperSyncController()
     let liveWallpaper = LiveLyricsWallpaperController()
     let notch = NotchController()
+    let edgeGlow = EdgeGlowController()
     let deviceMonitor = DeviceConnectionMonitor.shared
     let powerMonitor = PowerSourceMonitor.shared
 
@@ -31,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
         liveWallpaper.configure(engine: engine)
+        edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
+        engine.setLyricsOffset(settings.lyricsOffsetSeconds)
 
         // 2) 잠금 화면 감시
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
@@ -73,7 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let root = SettingsRootView(
             settings: settings, engine: engine, system: system, locks: locks,
             login: login, keyboardClean: keyboardClean, spectrum: spectrum,
-            wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, actions: actions
+            wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, edgeGlow: edgeGlow,
+            actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
 
@@ -131,6 +135,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        // 가사 싱크 미세 조정(설정 → 음악 & 가사 · 고급) → 재생 타임라인 오프셋
+        settings.$lyricsOffsetSeconds.receive(on: RunLoop.main).sink { [weak self] seconds in
+            Task { @MainActor [weak self] in
+                self?.engine.setLyricsOffset(seconds)
+            }
+        }.store(in: &cancellables)
+
         // 라이브 가사 바탕화면 (기본 OFF · 잠금/화면 잠자기 중에는 숨김)
         Publishers.CombineLatest3(settings.$liveLyricsWallpaper, locks.$isLocked, locks.$displayAsleep)
             .receive(on: RunLoop.main)
@@ -156,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         wallpaper.shutdown()
         liveWallpaper.shutdown()
+        edgeGlow.shutdown()
         keyboardClean.deactivate()
         deviceMonitor.stop()
         powerMonitor.stop()

@@ -183,7 +183,7 @@ struct NowPlayingIslandView: View {
     @ViewBuilder private var lyricRow: some View {
         Group {
             if let line = engine.currentLine, let words = line.words, !words.isEmpty {
-                WordHighlightLine(words: words, time: engine.position,
+                WordHighlightLine(words: words, time: engine.lyricPosition,
                                   font: .system(size: 12.5, weight: .semibold), activeOpacity: 0.95)
             } else {
                 ZStack {

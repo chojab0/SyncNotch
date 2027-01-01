@@ -21,7 +21,7 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
     private var fftSetup: FFTSetup?
     private var window: [Float] = []
     private var pending: [Float] = []
-    /// 밴드별 비대칭 스무딩 상태 (attack 0.82 / release 0.30 — 비트에 즉각 튀고 빠르게 가라앉음).
+    /// 밴드별 비대칭 스무딩 상태 (attack 0.90 / release 0.36 — 비트에 즉각 튀고 탄력 있게 가라앉음).
     private var smoothed: [Double] = [0.08, 0.08, 0.08, 0.08, 0.08, 0.08]
     /// 왼쪽(저음) → 오른쪽(고음) 로그 밴드 경계 (48kHz, FFT 2048 기준).
     /// Bar 0 sub-bass 40–100 · 1 bass/kick 100–250 · 2 low-mid 250–700 ·
@@ -170,17 +170,20 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
                 power = Double(sum / Float(hi - lo + 1))
             }
             let amp = sqrt(power) / Double(fftSize)
-            // dB 스케일(-48 … -6 dB)을 0.08 … 0.95로 매핑 + 밴드별 기울기 보정.
-            // pow(1.35)로 중간값을 눌러 조용한 순간은 낮게(0.08), 드럼/보컬 피크는 높게(0.95) — 강약 대비를 키운다.
+            // dB 스케일(-54 … -10 dB)을 0.08 … 0.93으로 매핑 + 밴드별 기울기 보정.
+            // 바닥을 -54 dB까지 낮추고 천장을 -10 dB로 올려, 잔나비·wave to earth 같은 잔잔한 인디 곡도
+            // 6개 바가 모두 또렷하게 출렁인다. 소프트 니(1-(1-x)^1.7)로 중간값을 부드럽게 끌어올려
+            // 조용한 구간은 낮게, 드럼·보컬 피크는 높게 — 강약 대비를 살린다.
             let db = 20.0 * log10(amp + 1e-9) + bandTiltDb[i]
-            let norm = max(0.0, min(1.0, (db + 48.0) / 42.0))
-            let shaped = pow(norm, 1.35)
-            let target = db < -49.0 ? 0.08 : (0.08 + 0.87 * shaped)
-            // 비대칭 어택/릴리즈: 빠르게 올라가고(0.82) 빠르게 가라앉는다(0.30) — 격렬하고 탄력 있게.
+            let norm = max(0.0, min(1.0, (db + 54.0) / 44.0))
+            let soft = 1.0 - pow(1.0 - norm, 1.7)
+            let target = db < -55.0 ? 0.08 : (0.08 + 0.85 * soft)
+            // 비대칭 어택/릴리즈: 즉각 튀고(0.90) 탄력 있게 가라앉는다(0.36).
             let prev = smoothed[i]
-            let factor = target > prev ? 0.82 : 0.30
+            let factor = target > prev ? 0.90 : 0.36
             let next = prev + (target - prev) * factor
-            smoothed[i] = max(0.04, min(0.95, next))
+            // 0.93 상한 — 바가 100%에서 평평하게 잘리지 않는다(flat-top 방지).
+            smoothed[i] = max(0.05, min(0.93, next))
             bands[i] = smoothed[i]
         }
         return bands

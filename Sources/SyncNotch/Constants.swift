@@ -4,11 +4,11 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.1.0"
+    static let appVersion = "2.2.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
-    /// 가사 캐시 버전 (LyricLine.words 확장 포함).
-    static let cacheVersion = 5
+    /// 가사 캐시 버전 (v2.2: 엄격한 제목 검증 이전에 캐시된 오매칭 가사를 자동 폐기).
+    static let cacheVersion = 6
 
     /// Apple Music 재생 정보 폴링 주기(초).
     static let refreshPeriod: Double = 1.0
@@ -90,4 +90,7 @@ enum SettingsKey {
     static let deviceNoticeEnabled = "deviceNoticeEnabled"
     static let chargingNoticeEnabled = "chargingNoticeEnabled"
     static let liveLyricsWallpaper = "liveLyricsWallpaperEnabled"
+    static let lyricsOffsetSeconds = "lyricsOffsetSeconds"
+    static let edgeGlowEnabled = "edgeGlowEnabled"
+    static let edgeGlowColorMode = "edgeGlowColorMode"
 }

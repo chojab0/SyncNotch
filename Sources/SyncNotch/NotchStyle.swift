@@ -41,6 +41,18 @@ func formatClock(_ seconds: Double) -> String {
     return String(format: "%d:%02d", total / 60, total % 60)
 }
 
+// MARK: - 모션 (v2.2: 모든 노치 상태 전환이 하나의 연속 스프링으로 이어진다)
+
+/// 접힘 ↔ 펼침 ↔ HUD/연결/충전 ↔ 잠금/해제까지 — 노치의 모든 상태 전환에 같은 스프링을 쓴다.
+enum NotchMotion {
+    /// 커질 때(펼침 · 보조 알약 등장): 살짝 탄성 있는 다이나믹 아일랜드 스프링.
+    static let expand = Animation.spring(response: 0.35, dampingFraction: 0.72)
+    /// 줄어들 때(접힘 · 보조 알약 퇴장): 실제 하드웨어 노치보다 좁아지지 않게 오버슈트 없이 정착.
+    static let collapse = Animation.spring(response: 0.32, dampingFraction: 0.96)
+    /// 잠금 해제 → 컴팩트 노치: 접힘과 같은 스프링으로 끊김 없이 이어진다.
+    static let seamless = Animation.spring(response: 0.32, dampingFraction: 0.96)
+}
+
 // MARK: - 모양
 
 /// 접힌 노치: 위는 화면에 flush, 아래 두 모서리만 둥글다.
