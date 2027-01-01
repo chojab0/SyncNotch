@@ -807,6 +807,20 @@ struct GeneralSectionView: View {
                 SettingsToggleRow(title: "호버하면 펼치기", subtitle: "노치에 마우스를 올리면 다이나믹 아일랜드처럼 펼쳐져요.", isOn: $settings.expandOnHover)
             }
 
+            // v2.4.3 — 노치 세게 클릭(Force Click) 동작 선택
+            SettingsCard {
+                SettingsCardTitle(title: "노치 세게 클릭 (Force Click)", systemImage: "hand.tap.fill")
+                Picker("", selection: $settings.notchForceClickAction) {
+                    ForEach(NotchForceClickAction.allCases) { action in
+                        Text(action.label).tag(action)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                SettingsNoteText(settings.notchForceClickAction.detail)
+                SettingsNoteText("트랙패드에서 노치 알약(또는 펼친 카드) 위를 세게 누르면 압력 단계가 1 → 2로 넘어가는 순간 한 번만 촉각 틱(.generic)과 함께 위 동작을 실행해요. 펼친 노치·잠금화면 카드의 진행 막대 위에서 세게 누르면 이 동작 대신 0.25× 정밀 미세 탐색(‘정밀 0.25×’)으로 전환돼요.")
+            }
+
             SettingsCard {
                 SettingsCardTitle(title: "키보드 청소 잠금", systemImage: "keyboard")
                 SettingsNoteText("전체 화면 어두운 오버레이로 키보드 입력을 막아요. 해제는 버튼 1.6초 길게 누르기, Esc 1.5초 길게 누르기, 또는 Cmd+⌥+Esc(항상 허용).")

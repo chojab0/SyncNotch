@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
+        // v2.4.3 — Force Click 압력 단계 공유 감시자 (노치 세게 클릭 동작 · 진행 막대 정밀 스크럽)
+        ForceTouchMonitor.shared.start()
         liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
@@ -100,6 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
+        // v2.4.3 — 노치 Force Click 동작이 'SyncNotch 설정 열기'일 때 설정 창을 앞으로 부른다.
+        notch.openSettingsHandler = { [weak self] in
+            guard let self = self else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            self.settingsWindow?.show()
+        }
 
         // 5) 선택형 메뉴 막대 아이콘
         let bar = StatusBarController()
@@ -205,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.stop()
         system.stop()
         locks.stop()
+        ForceTouchMonitor.shared.stop()
         lockCard.shutdown()
         notch.shutdown()
         statusBar?.setVisible(false)

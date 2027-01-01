@@ -41,6 +41,11 @@ final class NotchController: ObservableObject {
     private var workspaceTokens: [NSObjectProtocol] = []
     private var clickGlobalMonitor: Any?
     private var clickLocalMonitor: Any?
+    /// v2.4.3 — Force Click(압력 stage 1 → 2) 로컬 모니터와 직전 압력 단계
+    private var forcePressureMonitor: Any?
+    private var forcePressureStage = 0
+    /// Force Click 동작이 '설정 열기'일 때 설정 창을 앞으로 부르는 클로저 (AppDelegate가 연결).
+    var openSettingsHandler: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
 
     // 보조 알약 자동 접힘 · 접힘 애니메이션 후 창 크기 정리
@@ -167,6 +172,8 @@ final class NotchController: ObservableObject {
         unlockReopenResetWork = nil
         if let m = clickGlobalMonitor { NSEvent.removeMonitor(m); clickGlobalMonitor = nil }
         if let m = clickLocalMonitor { NSEvent.removeMonitor(m); clickLocalMonitor = nil }
+        if let m = forcePressureMonitor { NSEvent.removeMonitor(m); forcePressureMonitor = nil }
+        forcePressureStage = 0
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
         let wc = NSWorkspace.shared.notificationCenter
         for token in workspaceTokens { wc.removeObserver(token) }
@@ -939,7 +946,8 @@ final class NotchController: ObservableObject {
 
         if expanded {
             let rect = NotchGeometry.expandedShapeRect(metrics, lyricExtra: lyricExtraInPanel).insetBy(dx: -4, dy: -4)
-            if rect.contains(mouse) {
+            if rect.contains(mouse) || ForceTouchMonitor.shared.scrubBarActive {
+                // v2.4.3 — 진행 막대를 미세 탐색하느라 마우스가 카드 밖으로 나가도 스크럽이 끝날 때까지 접지 않는다.
                 lastInsideExpanded = now
             } else if !pinned && now.timeIntervalSince(lastInsideExpanded) > 0.32 {
                 collapse()
@@ -961,11 +969,83 @@ final class NotchController: ObservableObject {
                 self?.handleOutsideClick()
             }
         }
-        clickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+        clickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            let isDown = event.type == .leftMouseDown
             Task { @MainActor [weak self] in
-                self?.handleLocalClick()
+                guard let self = self else { return }
+                if isDown {
+                    self.handleLocalClick()
+                } else {
+                    // 버튼을 놓으면 압력 단계 초기화 — 다음 세게 클릭이 다시 1 → 2로 올라온다.
+                    self.forcePressureStage = 0
+                }
             }
             return event
+        }
+        // v2.4.3 — 노치를 세게 클릭(Force Click)했을 때 선택한 동작 실행.
+        forcePressureMonitor = NSEvent.addLocalMonitorForEvents(matching: [.pressure]) { [weak self] event in
+            let stage = event.stage
+            Task { @MainActor [weak self] in
+                self?.handlePressureEvent(stage: stage)
+            }
+            return event
+        }
+    }
+
+    // MARK: - v2.4.3 노치 세게 클릭 (Force Click)
+
+    /// 압력 `stage`가 1 → 2로 넘어가는 순간 한 번만 반응한다(같은 누름에서 stage 2 이벤트가 반복돼도 무시).
+    private func handlePressureEvent(stage: Int) {
+        let previous = forcePressureStage
+        forcePressureStage = stage
+        guard stage == 2, previous == 1 else { return }
+        // 펼친 노치·잠금 카드의 진행 막대에서 세게 누른 것은 미세 탐색(0.25×) 전용 — 전역 동작을 실행하지 않는다.
+        guard !ForceTouchMonitor.shared.scrubBarActive else { return }
+        guard windowMode == .normal, let settings = settings, settings.showNotch else { return }
+        let mouse = NSEvent.mouseLocation
+        guard isInsideNotchPill(mouse) else { return }
+        let action = settings.notchForceClickAction
+        guard action != .none else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        performForceClickAction(action)
+        AppLogger.shared.log("노치 세게 클릭(stage 1→2) → \(action.label)")
+    }
+
+    /// 지금 마우스가 노치 알약(또는 펼친 카드) 안에 있는지.
+    private func isInsideNotchPill(_ mouse: NSPoint) -> Bool {
+        guard windowMode == .normal, let settings = settings, settings.showNotch else { return false }
+        if expanded {
+            return NotchGeometry.expandedShapeRect(metrics, lyricExtra: lyricExtraInPanel)
+                .insetBy(dx: -2, dy: -2)
+                .contains(mouse)
+        }
+        if let currentAux = aux {
+            let w = auxPillWidth(currentAux)
+            let h = NotchGeometry.auxPillHeight(metrics, aux: currentAux, hudStyle: hudStyle)
+            let rect = CGRect(x: metrics.screenFrame.midX - w / 2,
+                              y: metrics.screenFrame.maxY - metrics.topOffset - h,
+                              width: w, height: h)
+            return rect.contains(mouse)
+        }
+        return NotchGeometry.compactShapeRect(metrics).contains(mouse)
+    }
+
+    private func performForceClickAction(_ action: NotchForceClickAction) {
+        switch action {
+        case .none:
+            break
+        case .playPause:
+            engine?.togglePlayPause()
+        case .nextTrack:
+            engine?.nextTrack()
+        case .previousTrack:
+            engine?.previousTrack()
+        case .toggleFavorite:
+            engine?.toggleLoved()
+        case .toggleLiveLyricsWallpaper:
+            settings?.liveLyricsWallpaper.toggle()
+        case .openSettings:
+            openSettingsHandler?()
         }
     }
 

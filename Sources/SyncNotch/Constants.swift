@@ -129,6 +129,8 @@ enum SettingsKey {
     static let lockScreenAuthFailureShakeEnabled = "lockScreenAuthFailureShakeEnabled"
     /// 잠금 중 키 입력을 감지하면 노치 오른쪽 날개를 Touch ID → 비밀번호 마스크 애니메이션으로 전환 (v2.4.3, 기본 켜짐).
     static let lockScreenAutoSwitchToPasswordOnType = "lockScreenAutoSwitchToPasswordOnType"
+    /// 노치를 세게 클릭(Force Click)했을 때 실행할 동작 (v2.4.3, 기본 playPause).
+    static let notchForceClickAction = "notchForceClickAction"
     /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — leading / center(기본) / trailing).
     static let lockScreenCardPosition = "lockScreenCardPosition"
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).

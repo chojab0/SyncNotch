@@ -102,6 +102,7 @@ struct NowPlayingIslandView: View {
                 trackHeight: 6.5,
                 fillColor: Color.white.opacity(0.58),
                 trackColor: Color.white.opacity(0.22),
+                timeTooltip: true,
                 onChanged: { v in
                     dragValue = v
                 },

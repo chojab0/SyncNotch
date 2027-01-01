@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 // MARK: - 색
 
@@ -146,6 +147,76 @@ struct AppleBounceButtonStyle: ButtonStyle {
 
 // MARK: - 두께가 변하는 캡슐 슬라이더 (iOS/macOS 진행 막대 느낌)
 
+// MARK: - v2.4.3 iOS 스타일 미세 탐색(Fine Scrubbing)
+
+/// 진행 막대를 드래그할 때의 민감도 단계.
+/// - 세로 거리: `< 24pt → 1.0×` · `24…60pt → 0.5×` · `> 60pt → 0.25×`
+/// - 진행 막대 위에서 Force Click(`stage == 2`)이면 즉시 `.precision`(정밀 0.25×)으로 고정된다.
+enum FineScrubTier: Equatable {
+    case normal
+    case fine
+    case ultraFine
+    case precision
+
+    init(verticalOffset: CGFloat) {
+        let d = abs(verticalOffset)
+        if d > 60 { self = .ultraFine }
+        else if d >= 24 { self = .fine }
+        else { self = .normal }
+    }
+
+    var scale: CGFloat {
+        switch self {
+        case .normal: return 1.0
+        case .fine: return 0.5
+        case .ultraFine, .precision: return 0.25
+        }
+    }
+
+    /// 툴팁에 붙는 배율 표시 — 1.0×는 표시하지 않는다.
+    var label: String? {
+        switch self {
+        case .normal: return nil
+        case .fine: return "0.5×"
+        case .ultraFine: return "0.25×"
+        case .precision: return "정밀 0.25×"
+        }
+    }
+}
+
+/// 스크럽 중 드래그 지점 위에 뜨는 시간 툴팁 (`1:23` 또는 `1:23 · 0.25×` / `1:23 · 정밀 0.25×`).
+struct ScrubTimeTooltip: View {
+    let time: String
+    let tier: FineScrubTier
+
+    private var label: String {
+        if let scale = tier.label { return "\(time) · \(scale)" }
+        return time
+    }
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(0.86))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.7)
+            )
+            .fixedSize()
+            .shadow(color: Color.black.opacity(0.35), radius: 4, x: 0, y: 2)
+    }
+}
+
+/// 가로 슬라이더 + 진행 막대 공용.
+/// v2.4.3 — `timeTooltip: true`를 주면(iOS 음악 재생 막대처럼) 시간 툴팁과 미세 탐색이 켜진다:
+/// 드래그 중 세로로 멀어지거나 Force Click하면 감도가 1.0× → 0.5× → 0.25×로 낮아져
+/// 긴 곡도 초 단위로 세밀하게 고를 수 있다. 실제 탐색(seek)은 놀 때(onEditingChanged(false)) 한 번만 커밋한다.
 struct NotchSlider: View {
     var value: Double
     var range: ClosedRange<Double>
@@ -153,11 +224,18 @@ struct NotchSlider: View {
     var fillColor: Color = Color.white.opacity(0.58)
     var trackColor: Color = Color.white.opacity(0.22)
     var growsOnHover: Bool = true
+    /// v2.4.3 — 진행 막대(초 단위)에만 켜는 시간 툴팁 + 미세 탐색.
+    var timeTooltip: Bool = false
     var onChanged: (Double) -> Void
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     @State private var dragging = false
     @State private var hovering = false
+    // v2.4.3 — 미세 탐색 상태
+    @State private var dragFraction: CGFloat = 0
+    @State private var lastDragX: CGFloat = 0
+    @State private var lastVerticalOffset: CGFloat = 0
+    @State private var scrubTier: FineScrubTier = .normal
 
     private var fraction: CGFloat {
         let span = range.upperBound - range.lowerBound
@@ -193,19 +271,62 @@ struct NotchSlider: View {
                         if !dragging {
                             dragging = true
                             onEditingChanged(true)
+                            dragFraction = min(max(g.location.x / w, 0), 1)
+                            lastDragX = g.location.x
+                            lastVerticalOffset = 0
+                            scrubTier = (timeTooltip && ForceTouchMonitor.shared.pressureStage >= 2) ? .precision : .normal
+                            if timeTooltip { ForceTouchMonitor.shared.scrubBarActive = true }
+                        } else if timeTooltip {
+                            // v2.4.3 — iOS 스타일 미세 탐색: 수직 거리(또는 Force Click)로 민감도를 낮춘다.
+                            lastVerticalOffset = g.location.y - g.startLocation.y
+                            let force = ForceTouchMonitor.shared.pressureStage >= 2
+                            applyScrubTier(force ? .precision : FineScrubTier(verticalOffset: lastVerticalOffset))
+                            let dx = g.location.x - lastDragX
+                            lastDragX = g.location.x
+                            dragFraction = min(max(dragFraction + (dx / w) * scrubTier.scale, 0), 1)
+                        } else {
+                            dragFraction = min(max(g.location.x / w, 0), 1)
                         }
-                        let f = min(max(g.location.x / w, 0), 1)
+                        let f: CGFloat = timeTooltip ? dragFraction : min(max(g.location.x / w, 0), 1)
                         let v = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
                         onChanged(v)
                     }
                     .onEnded { _ in
+                        if timeTooltip { ForceTouchMonitor.shared.scrubBarActive = false }
                         dragging = false
+                        scrubTier = .normal
+                        lastVerticalOffset = 0
                         onEditingChanged(false)
                     }
             )
             .animation(.spring(response: 0.26, dampingFraction: 0.72), value: currentHeight)
+            .overlay(alignment: .topLeading) {
+                if timeTooltip && dragging {
+                    ScrubTimeTooltip(time: formatClock(value), tier: scrubTier)
+                        .position(x: tooltipCenterX(width: w), y: -13)
+                        .allowsHitTesting(false)
+                }
+            }
+            // Force Click(stage 2)은 포인터를 움직이지 않아도 즉시 정밀 0.25×로 전환한다.
+            .onReceive(ForceTouchMonitor.shared.$pressureStage) { stage in
+                guard dragging && timeTooltip else { return }
+                applyScrubTier(stage >= 2 ? .precision : FineScrubTier(verticalOffset: lastVerticalOffset))
+            }
         }
         .frame(height: max(trackHeight + 4, 14))
+    }
+
+    /// 감도 단계가 바뀌는 순간 한 번만 .alignment 촉각 틱.
+    private func applyScrubTier(_ tier: FineScrubTier) {
+        guard tier != scrubTier else { return }
+        scrubTier = tier
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
+    private func tooltipCenterX(width w: CGFloat) -> CGFloat {
+        let x = w * min(max(timeTooltip ? dragFraction : fraction, 0), 1)
+        let half: CGFloat = 44
+        return min(max(x, half), max(half, w - half))
     }
 }
 

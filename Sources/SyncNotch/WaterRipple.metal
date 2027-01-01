@@ -13,6 +13,13 @@
 //   · 본 파문 뒤를 따라오는 두 번째 조화 파문(secondary trailing harmonic)으로 물결이 겹겹이 출렁임
 //   · 코스틱/스페큘러 마루 밝기를 ±15~19%로 살짝 올리되 하드한 선은 그대로 없음
 //
+//  v2.4.3 — "그림자 같아 저퀄" 수정 (맑은 물결 업그레이드):
+//   · 어두운 그림자 골 완전 제거: 밝기 감소(음수 bright)를 없애고, 코스틱은 아주 옅은
+//     스페큘러 마루 하이라이트(+3~6%)만 남겼다 (어두운 초록 줄무늬 없음).
+//   · 순수한 광학 굴절: 매끄러운 가우시안 엔벨로프로 배경 색과 가사가 맑은 물처럼 부드럽게 휜다.
+//   · 크로마틱 분산: 마루(crest)에서만 파동 법선 방향으로 R/G/B를 ~1.6pt × waveStrength
+//     어긋나게 샘플해 액정 유리 같은 미세한 무지개 광택을 준다.
+//
 //  SwiftUI 쪽 호출: WaterRippleShader.swift
 //    .layerEffect(shader, maxSampleOffset: CGSize(width: 62, height: 62))
 //
@@ -75,6 +82,8 @@ static inline float snRippleFade(float age, float lifetime) {
     float2 rel = position - center;
     float2 offset = float2(0.0f);
     float crest = 0.0f;
+    // v2.4.3 — 크로마틱 분산 방향(파동 법선)을 모으는 누적 벡터
+    float2 normalAcc = float2(0.0f);
 
     for (int i = 0; i < 4; ++i) {
         float age = ageArr[i];
@@ -105,6 +114,7 @@ static inline float snRippleFade(float age, float lifetime) {
         // 본 물결: sin 위상으로 번갈아 밀고 당기며, 가우시안 밴드가 마루 주변만 움직인다.
         offset += grad * (sin(phase) * band * amp);
         crest += cos(phase) * band * fade * decay;
+        normalAcc += grad * (max(cos(phase), 0.0f) * band * fade * decay);
 
         // v2.4.0: 본 파문 뒤(앨범 쪽)를 따라오는 두 번째 조화 파문 — 물결이 겹겹이 출렁인다.
         float signedDist2 = signedDist + 24.0f;
@@ -114,6 +124,7 @@ static inline float snRippleFade(float age, float lifetime) {
         float amp2 = amp * 0.42f;
         offset += grad * (sin(phase2) * band2 * amp2);
         crest += cos(phase2) * band2 * fade * decay * 0.42f;
+        normalAcc += grad * (max(cos(phase2), 0.0f) * band2 * fade * decay * 0.42f);
     }
 
     float offLen = length(offset);
@@ -121,15 +132,31 @@ static inline float snRippleFade(float age, float lifetime) {
         offset *= kRippleMaxOffset / offLen;
     }
 
-    float2 samplePos = position + offset;
-    samplePos = clamp(samplePos, float2(0.5f), max(float2(0.5f), viewSize - 0.5f));
-    half4 col = layer.sample(samplePos);
+    // v2.4.3 — 마루(crest) 양만 사용해 어두운 그림자 골을 완전히 제거한다.
+    float crestPos = max(crest, 0.0f);
+    float crestAmount = clamp(crestPos, 0.0f, 1.0f);
+    float2 normal = (length(normalAcc) > 1e-4f) ? normalize(normalAcc) : float2(0.0f);
 
-    float alpha = float(col.a);
-    // 옅은 코스틱/스페큘러 마루 — 하드한 선 없이 밝기만 ±15~19% 출렁이게 한다.
-    float bright = clamp(crest * 0.17f, -0.15f, 0.19f);
-    float3 rgb = float3(col.rgb) * (1.0f + bright);
-    float glow = max(crest, 0.0f) * 0.075f;
+    float2 lo = float2(0.5f);
+    float2 hi = max(float2(0.5f), viewSize - 0.5f);
+    float2 sampleCenter = clamp(position + offset, lo, hi);
+    half4 colCenter = layer.sample(sampleCenter);
+    half4 col = colCenter;
+
+    // v2.4.3 — 크로마틱 분산: 마루에서만 파동 법선 방향으로 R/G/B를 ~1.6pt × strength 어긋나게 샘플.
+    float dispersion = 1.6f * gain * crestAmount;
+    if (dispersion > 0.05f) {
+        float2 d = normal * dispersion;
+        half4 cR = layer.sample(clamp(sampleCenter + d, lo, hi));
+        half4 cB = layer.sample(clamp(sampleCenter - d, lo, hi));
+        col = half4(cR.r, colCenter.g, cB.b, colCenter.a);
+    }
+
+    float alpha = float(colCenter.a);
+    // v2.4.3 — 어두운 골 없이, 아주 옅은 스페큘러 마루 하이라이트만(+0~6%) — 맑은 물결.
+    float highlight = clamp(crestPos * 0.055f, 0.0f, 0.06f);
+    float3 rgb = float3(col.rgb) * (1.0f + highlight);
+    float glow = crestPos * 0.05f;
     rgb += tint * (glow * alpha);
     rgb = clamp(rgb, float3(0.0f), float3(alpha));
     return half4(half3(rgb), col.a);

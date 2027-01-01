@@ -129,6 +129,50 @@ enum LockCardPosition: String, CaseIterable, Identifiable {
     }
 }
 
+/// 노치를 세게 클릭(Force Click)했을 때 실행할 동작 (v2.4.3 — 설정 → 일반에서 고른다).
+enum NotchForceClickAction: String, CaseIterable, Identifiable {
+    case none = "none"
+    case playPause = "playPause"
+    case nextTrack = "nextTrack"
+    case previousTrack = "previousTrack"
+    case toggleFavorite = "toggleFavorite"
+    case toggleLiveLyricsWallpaper = "toggleLiveLyricsWallpaper"
+    case openSettings = "openSettings"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "사용 안 함"
+        case .playPause: return "재생 / 일시정지"
+        case .nextTrack: return "다음 곡"
+        case .previousTrack: return "이전 곡"
+        case .toggleFavorite: return "좋아요(★) 토글"
+        case .toggleLiveLyricsWallpaper: return "라이브 가사 바탕화면 켜기/끄기"
+        case .openSettings: return "SyncNotch 설정 열기"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .none:
+            return "세게 클릭해도 아무 동작도 하지 않아요."
+        case .playPause:
+            return "재생 중이면 일시정지, 멈춰 있으면 다시 재생해요. (기본값)"
+        case .nextTrack:
+            return "Apple Music 다음 곡으로 넘어가요."
+        case .previousTrack:
+            return "Apple Music 이전 곡으로 돌아가요."
+        case .toggleFavorite:
+            return "지금 곡의 좋아요(★)를 켜고 꺼요."
+        case .toggleLiveLyricsWallpaper:
+            return "라이브 가사 바탕화면을 켜거나 꺼요."
+        case .openSettings:
+            return "SyncNotch 설정 창을 앞으로 불러와요."
+        }
+    }
+}
+
 /// 음량·밝기 HUD 스타일 (v2.3.1).
 enum HUDStyle: String, CaseIterable, Identifiable {
     /// 기본 — 하드웨어 노치 아래 슬림 캡슐 진행 막대가 더 내려오는 초슬림 대칭 알약.

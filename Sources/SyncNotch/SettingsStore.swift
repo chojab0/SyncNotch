@@ -51,6 +51,8 @@ final class SettingsStore: ObservableObject {
     @Published var lockScreenAuthFailureShakeEnabled: Bool { didSet { defaults.set(lockScreenAuthFailureShakeEnabled, forKey: SettingsKey.lockScreenAuthFailureShakeEnabled) } }
     /// 잠금 중 키 입력 시 Touch ID → 비밀번호 마스크 애니메이션으로 전환 (v2.4.3 — 기본 켜짐).
     @Published var lockScreenAutoSwitchToPasswordOnType: Bool { didSet { defaults.set(lockScreenAutoSwitchToPasswordOnType, forKey: SettingsKey.lockScreenAutoSwitchToPasswordOnType) } }
+    /// 노치를 세게 클릭(Force Click)했을 때 실행할 동작 (v2.4.3 — 기본 재생/일시정지).
+    @Published var notchForceClickAction: NotchForceClickAction { didSet { defaults.set(notchForceClickAction.rawValue, forKey: SettingsKey.notchForceClickAction) } }
     /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — 왼쪽 아래 / 가운데 아래(기본) / 오른쪽 아래).
     @Published var lockScreenCardPosition: LockCardPosition { didSet { defaults.set(lockScreenCardPosition.rawValue, forKey: SettingsKey.lockScreenCardPosition) } }
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
@@ -95,6 +97,7 @@ final class SettingsStore: ObservableObject {
         lockScreenNowPlayingShowLyrics = defaults.object(forKey: SettingsKey.lockScreenNowPlayingShowLyrics) as? Bool ?? true
         lockScreenAuthFailureShakeEnabled = defaults.object(forKey: SettingsKey.lockScreenAuthFailureShakeEnabled) as? Bool ?? true
         lockScreenAutoSwitchToPasswordOnType = defaults.object(forKey: SettingsKey.lockScreenAutoSwitchToPasswordOnType) as? Bool ?? true
+        notchForceClickAction = NotchForceClickAction(rawValue: defaults.string(forKey: SettingsKey.notchForceClickAction) ?? "") ?? .playPause
         lockScreenCardPosition = LockCardPosition(rawValue: defaults.string(forKey: SettingsKey.lockScreenCardPosition) ?? "") ?? .center
         lockScreenCardBottomOffset = min(240, max(24, defaults.object(forKey: SettingsKey.lockScreenCardBottomOffset) as? Double ?? 64.0))
         wallpaperBackgroundStyle = WallpaperBackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.wallpaperBackgroundStyle) ?? "") ?? .fluidMesh

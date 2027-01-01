@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import QuartzCore
+import Combine
 
 /// 잠금화면 리퀴드 글래스 재생 카드 (v2.4.2 — 애플 iOS 26 정품 Liquid Glass · 4행 레이아웃) 레이아웃 상수.
 /// 아이폰(iOS 26) 잠금화면 '지금 재생 중' 카드를 실측해 1:1 값으로 잡았다(폭 412pt · 높이 198pt · 모서리 28pt).
@@ -278,6 +279,7 @@ struct LockScreenNowPlayingView: View {
                 fraction: shownFraction,
                 height: LockCardLayout.progressBarHeight,
                 dragGrowth: 1.3,
+                scrubDuration: duration,
                 onDragChanged: { f in
                     scrubFraction = f
                 },
@@ -414,16 +416,25 @@ private struct LockCapsuleBar: View {
     var trackOpacity: Double = 0.20
     var fillOpacity: Double = 0.72
     var dragGrowth: CGFloat = 1.3
+    /// v2.4.3 — 값이 있으면 진행 막대용 iOS 스타일 미세 탐색(수직 거리·Force Click 감도) + 시간 툴팁을 켠다.
+    /// nil이면 일반 슬라이더(음량 등) — 누른 지점으로 바로 이동하고 드래그를 그대로 따라간다.
+    var scrubDuration: Double? = nil
     var onDragBegan: () -> Void = {}
     var onDragChanged: (CGFloat) -> Void = { _ in }
     var onDragEnded: (CGFloat) -> Void = { _ in }
 
     @State private var dragging = false
+    @State private var dragFraction: CGFloat = 0
+    @State private var lastDragX: CGFloat = 0
+    @State private var lastVerticalOffset: CGFloat = 0
+    @State private var scrubTier: FineScrubTier = .normal
 
     var body: some View {
         GeometryReader { geo in
             let w = max(geo.size.width, 1)
-            let clamped = min(max(fraction, 0), 1)
+            let fine = scrubDuration != nil
+            let shownFraction = (fine && dragging) ? dragFraction : fraction
+            let clamped = min(max(shownFraction, 0), 1)
             let fillWidth: CGFloat = clamped <= 0 ? 0 : max(height, w * clamped)
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
@@ -442,18 +453,65 @@ private struct LockCapsuleBar: View {
                         if !dragging {
                             dragging = true
                             onDragBegan()
+                            dragFraction = min(max(value.location.x / w, 0), 1)
+                            lastDragX = value.location.x
+                            lastVerticalOffset = 0
+                            scrubTier = (fine && ForceTouchMonitor.shared.pressureStage >= 2) ? .precision : .normal
+                            if fine { ForceTouchMonitor.shared.scrubBarActive = true }
+                            onDragChanged(fine ? dragFraction : min(max(value.location.x / w, 0), 1))
+                            return
                         }
-                        let f = min(max(value.location.x / w, 0), 1)
-                        onDragChanged(f)
+                        if fine {
+                            // v2.4.3 — iOS 스타일 미세 탐색: 수직 거리(또는 Force Click)로 민감도를 낮춘다.
+                            lastVerticalOffset = value.location.y - value.startLocation.y
+                            let force = ForceTouchMonitor.shared.pressureStage >= 2
+                            applyScrubTier(force ? .precision : FineScrubTier(verticalOffset: lastVerticalOffset))
+                            let dx = value.location.x - lastDragX
+                            lastDragX = value.location.x
+                            dragFraction = min(max(dragFraction + (dx / w) * scrubTier.scale, 0), 1)
+                            onDragChanged(dragFraction)
+                        } else {
+                            onDragChanged(min(max(value.location.x / w, 0), 1))
+                        }
                     }
                     .onEnded { value in
-                        let f = min(max(value.location.x / w, 0), 1)
-                        onDragEnded(f)
+                        if fine {
+                            onDragEnded(dragFraction)
+                            scrubTier = .normal
+                            lastVerticalOffset = 0
+                            ForceTouchMonitor.shared.scrubBarActive = false
+                        } else {
+                            onDragEnded(min(max(value.location.x / w, 0), 1))
+                        }
                         dragging = false
                     }
             )
             .animation(.easeOut(duration: 0.12), value: dragging)
+            .overlay(alignment: .topLeading) {
+                if fine, let total = scrubDuration, dragging {
+                    ScrubTimeTooltip(time: formatClock(Double(clamped) * max(0, total)), tier: scrubTier)
+                        .position(x: tooltipCenterX(width: w, clamped: clamped), y: -13)
+                        .allowsHitTesting(false)
+                }
+            }
+            // Force Click(stage 2)은 포인터를 움직이지 않아도 즉시 정밀 0.25×로 전환한다.
+            .onReceive(ForceTouchMonitor.shared.$pressureStage) { stage in
+                guard dragging && fine else { return }
+                applyScrubTier(stage >= 2 ? .precision : FineScrubTier(verticalOffset: lastVerticalOffset))
+            }
         }
+    }
+
+    /// 감도 단계가 바뀌는 순간 한 번만 .alignment 촉각 틱.
+    private func applyScrubTier(_ tier: FineScrubTier) {
+        guard tier != scrubTier else { return }
+        scrubTier = tier
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
+    private func tooltipCenterX(width w: CGFloat, clamped: CGFloat) -> CGFloat {
+        let half: CGFloat = 44
+        return min(max(w * clamped, half), max(half, w - half))
     }
 }
 
