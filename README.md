@@ -50,6 +50,13 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 6. **오답·해제 순간 노치 알약이 살짝 굵어짐(swell)** (`NotchRootView.swift` — "노치 위로 좀 굵어지게 (틀리면 굵어지게 그리고 해제할때도)" 수정)
    - 오답 흔들림(`authFailureActive`)과 해제 성공(`.unlocking` · `.flash`) 동안 알약+아이콘 전체가 **`scaleEffect(x: 1.055, y: 1.14, anchor: .top)`** 로 부드럽게 부풀었다가 연출이 끝나며 1.0으로 돌아온다. `anchor: .top`이라 상단 베젤(`y = 0`)에 그대로 붙어 있고 좌우·아래로만 굵어진다.
    - 같은 60fps TimelineView(`pillAnimating`)가 흔들림과 굵어짐을 함께 그리며, 평소에는 paused(0 fps).
+7. **재생 중일 때만: 라이브 바탕화면 등장/퇴장 + 노치 컴기** (`LiveLyricsWallpaperController.swift` · `NotchRootView.swift` — "배경화면이랑 노치엔 아무것도 띄우지마 … 노래를 틀면 배경화면이 적용되게" 수정)
+   - **일시정지·유휴(`!isPlaying`)** 이면 라이브 바탕화면을 완전히 숨긴다 — 창 불투명도를 **0.45초** 동안 부드럽게 페이드아웃한 뒤 `orderOut` → **0% CPU/GPU**.
+   - 같은 순간 노치도 **하드웨어 노치 실루엣**(`m.notchWidth` · 모서리 12pt)만 남기고 앨범 아트·스펙트럼·가사 알약을 내힌다(호버 중이거나 HUD·기기·충전 알약, 잠금 UI, 펼진 카드가 있으면 평소처럼 보임).
+   - **재생이 시작(false→true)** 되면 라이브 바탕화면이 **애플뮤직 스타일 크로스페이드 + 살짝 줌인**: `alphaValue 0→1` + `scaleEffect 1.045→1.0` 을 **0.65초 easeOut**으로 부드럽게 드러난다.
+8. **노치 호버 진입 햅틱** (`NotchController.swift` — "마우스를 노치 위로 올리면 햅틱")
+   - `.normal` 모드에서 마우스가 노치 위로 새로 들어오는 순간(`isHovered false→true`) **`NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)`** 한 번.
+   - **0.18초 디바운스**로 가장자리에서 살짝 들락날락해도 연타하지 않는다.
 
 ---
 

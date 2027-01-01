@@ -32,6 +32,12 @@ final class NotchController: ObservableObject {
     @Published private(set) var expandBlur: CGFloat = 0
     /// v2.3.1: 잠금 해제에서 막 돌아와 컴팩트 노치가 다시 열리는 중 — 재등장 스프링을 expand로 쓴다.
     @Published private(set) var unlockReopenActive = false
+    /// v2.4.4 — 마우스가 지금 노치 위에 있는지. 호버 진입 햅틱과
+    /// 일시정지 중 호버 시에만 내용 보이기(NotchRootView)에 쓴다.
+    @Published private(set) var isHovered = false
+    /// v2.4.4 — 호버 진입 햅틱 0.18초 디바운스.
+    private var lastHoverEnterHapticAt: Date = .distantPast
+    private static let hoverHapticCooldown: TimeInterval = 0.18
 
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
@@ -940,27 +946,46 @@ final class NotchController: ObservableObject {
 
     private func pollHover() {
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
-        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil else { return }
-        let mouse = NSEvent.mouseLocation
         let now = Date()
+        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil else {
+            setHovered(false, at: now)
+            return
+        }
+        let mouse = NSEvent.mouseLocation
 
         if expanded {
             let rect = NotchGeometry.expandedShapeRect(metrics, lyricExtra: lyricExtraInPanel).insetBy(dx: -4, dy: -4)
-            if rect.contains(mouse) || ForceTouchMonitor.shared.scrubBarActive {
+            let inside = rect.contains(mouse) || ForceTouchMonitor.shared.scrubBarActive
+            if inside {
                 // v2.4.3 — 진행 막대를 미세 탐색하느라 마우스가 카드 밖으로 나가도 스크럽이 끝날 때까지 접지 않는다.
                 lastInsideExpanded = now
             } else if !pinned && now.timeIntervalSince(lastInsideExpanded) > 0.32 {
                 collapse()
             }
+            setHovered(inside, at: now)
         } else {
             let rect = NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
-            if rect.contains(mouse) {
+            let inside = rect.contains(mouse)
+            if inside {
                 if settings.expandOnHover {
                     expand(pinned: false)
                 }
                 lastInsideExpanded = now
             }
+            setHovered(inside, at: now)
         }
+    }
+
+    /// v2.4.4 — 마우스가 노치 위로 "새로" 들어온 순간(false→true) `.normal` 모드에서만
+    /// 0.18초 디바운스로 `NSHapticFeedbackManager` `.alignment` 틱을 한 번 올린다.
+    /// 가장자리에서 살짝 들락날락해도 0.18초 안에는 다시 울리지 않는다.
+    private func setHovered(_ inside: Bool, at now: Date) {
+        guard isHovered != inside else { return }
+        isHovered = inside
+        guard inside, windowMode == .normal else { return }
+        guard now.timeIntervalSince(lastHoverEnterHapticAt) >= Self.hoverHapticCooldown else { return }
+        lastHoverEnterHapticAt = now
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
     private func startClickMonitors() {

@@ -102,15 +102,22 @@ struct NotchRootView: View {
         // v2.3: 해제 체크 플래시가 끝나면 날개를 모두 비운 맨 하드웨어 노치로 완전히 닫혔다가
         // (postUnlockClosed, 약 0.20초) 다시 라이브 액티비티로 스프링 열린다.
         let postUnlockClosed = lockPres?.stage == .postUnlockClosed
+        // v2.4.4 — 재생 중이 아니거나 아무것도 하지 않을 때(!isPlaying)에는 노치를 하드웨어 노치
+        // 실루엣만 남기고 앨범 아트·스펙트럼·가사 알약을 띄우지 않는다.
+        // 단 호버 중이거나 HUD·기기·충전 알약(aux), 잠금 UI, 펼친 카드가 있으면 평소처럼 보인다.
+        let isPlaying = engine.isPlaying
+        let hoverReveal = controller.isHovered
+        let bareIdle = lockPres == nil && aux == nil && !expanded && !isPlaying && !hoverReveal
+        let bare = postUnlockClosed || bareIdle
         let width: CGFloat = expanded ? m.expandedWidth
-            : (postUnlockClosed ? m.notchWidth
+            : (bare ? m.notchWidth
                : NotchGeometry.auxPillWidth(m, aux: aux, hudStyle: settings.hudStyle, hudShowPercent: settings.hudShowPercent))
         let auxHeight = NotchGeometry.auxPillHeight(m, aux: aux, hudStyle: settings.hudStyle)
         let height: CGFloat = expanded
             ? NotchGeometry.expandedShapeHeight(m, lyricExtra: extra)
             : auxHeight
         let radius: CGFloat = expanded ? (m.hasNotch ? 32 : 26)
-            : (postUnlockClosed ? (m.hasNotch ? 12 : m.notchHeight / 2)
+            : (bare ? (m.hasNotch ? 12 : m.notchHeight / 2)
                : NotchGeometry.auxCornerRadius(m, aux: aux, hudStyle: settings.hudStyle, hudShowPercent: settings.hudShowPercent))
         let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch)
         let layout = PillLayout(width: width, height: height, radius: radius)
@@ -118,11 +125,14 @@ struct NotchRootView: View {
         // 해제 순간에는 작은 아트가 슬쩍 들어오지 않고, 맨 노치로 닫혔다가 다시 열리며 라이브 액티비티가 들어온다.
         let lockCovering = lockPres != nil && lockPres?.stage != .flash
         let unlockMorphing = lockPres?.stage == .flash
-        let showLyric = !expanded && aux == nil && controller.lyricBarVisible && lockPres == nil
+        // v2.4.4 — 일시정지·유휴 중에는 가사 알약도 숨긴다(재생 중이거나 호버 중에만).
+        let showLyric = !expanded && aux == nil && controller.lyricBarVisible && lockPres == nil && (isPlaying || hoverReveal)
         let revealed = controller.auxRevealed
         // v2.3: 펼침이 시작되면 접힌 날개의 작은 앨범 아트·스펙트럼을 먼저 집어넣고(wingContentHidden),
         // 잠시 뒤 알약이 커지면서 큰 카드가 드러난다.
+        // v2.4.4: 재생 중이 아니면 호버·펼침 중일 때만 보인다(일시정지 아트·스펙트럼이 노치 밖으로 튀어나오지 않게).
         let musicVisible = aux == nil && revealed && lockPres == nil && !controller.wingContentHidden
+            && (isPlaying || expanded || hoverReveal)
         // v2.3.1: 펼친 카드 내용은 **펼쳐져 있고 HUD·잠금 연출이 덮지 않을 때만** 보인다.
         // HUD 알약은 `hudExtraHeight`(+15pt)만큼 더 내려오기 때문에, 카드가 살아 있으면
         // 진행 막대 아래로 제목 윗글자가 비친다 — HUD·잠금 순간에는 즉시 opacity 0으로 숨긴다.

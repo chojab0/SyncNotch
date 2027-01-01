@@ -149,6 +149,9 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var rippleEnabled: Bool = true
     /// v2.4.0 — 물결 왜곡 강도 (0.2…2.0, 기본 1.2).
     @Published var rippleStrength: Double = 1.2
+    /// v2.4.4 — 재생이 시작될 때 라이브 바탕화면이 살짝 줌인하며 나타나는 배율 (1.045 → 1.0, 0.65초 easeOut).
+    /// 페이드(불투명도)는 창의 `alphaValue`로 구동하므로 여기서는 줌 스케일만 다룬다.
+    @Published var revealScale: Double = 1.0
     /// v2.4.0 — 바탕화면 창이 다른 앱 창에 **완전히 가려진** 상태. 가려진 동안 배경 애니메이션·물결 셰이더를 완전히 멈춘다.
     @Published var occluded: Bool = false
 }
@@ -190,6 +193,23 @@ final class LiveLyricsWallpaperController: ObservableObject {
     private var lastRippleSpawn: TimeInterval = 0
     /// 물방울이 떨어지는 듯한 여유 있는 간격(초) — v2.4.4: 0.48 → 0.36초로 줄여 박자감 있는 저음에 더 생동감 있게.
     private let rippleCooldown: TimeInterval = 0.36
+
+    // MARK: - v2.4.4 재생 중에만 보이는 라이브 바탕화면 (스르륵 페이드 + 살짝 줌인)
+    private struct RevealTransition {
+        enum Kind { case revealing, hiding }
+        var kind: Kind
+        var start: CFTimeInterval
+        var duration: TimeInterval
+        var fromOpacity: Double
+        var fromScale: Double
+    }
+    private var revealTimer: Timer?
+    private var revealTransition: RevealTransition?
+    /// 재생 시작 등장: 0.65초 easeOut · opacity 0→1 + scale 1.045→1.0.
+    private static let revealDuration: TimeInterval = 0.65
+    /// 일시정지·정지 퇴장: 0.45초 페이드아웃 후 `orderOut`.
+    private static let hideDuration: TimeInterval = 0.45
+    private static let revealStartScale: Double = 1.045
 
     func configure(settings: SettingsStore, engine: PlayerEngine, spectrum: SpectrumEngine) {
         guard self.engine == nil else { return }
@@ -299,7 +319,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if self.enabled && !self.suspended { self.showWindows() }
+                if self.enabled && !self.suspended { self.revealWindowsIfNeeded() }
             }
         }
     }
@@ -319,7 +339,11 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if !playing { model.ripples.clear() }
         syncLyricsState()
         scheduleAmbientIfNeeded()
-        // v2.4.4: 일시정지하면 배경 TimelineView가 paused로 바뀌어 그 자리에서 멈춘다(0 fps).
+        // v2.4.4 — 재생 중일 때만 라이브 바탕화면을 보여 준다:
+        // 재생 시작(false→true) → 페이드 + 살짝 줌인으로 등장 / 일시정지·정지 → 0.45초 페이드아웃 후 orderOut.
+        if playingChanged {
+            if playing { revealWindowsIfNeeded() } else { fadeOutWindows() }
+        }
     }
 
     /// v2.3.2: 곡이 바뀌면 이전 곡의 가사를 **즉시** 지우고 활성 줄을 초기화한다.
@@ -469,9 +493,11 @@ final class LiveLyricsWallpaperController: ObservableObject {
         }
     }
 
-    // MARK: - 표시 상태
+    // MARK: - 표시 상태 (v2.4.4 — 재생 중일 때만 보인다: 스르륵 페이드 + 살짝 줌인)
 
     /// 설정 토글 · 잠금 상태 · 화면 잠자기 상태에 따라 창을 보이거나 숨긴다.
+    /// v2.4.4 — 재생 중이 아니면 아무것도 띄우지 않는다: 이미 떠 있으면 0.45초 페이드아웃 후 `orderOut`(0% CPU/GPU).
+    /// 재생이 시작되면 0.65초 easeOut으로 opacity 0→1 · scale 1.045→1.0 으로 부드럽게 나타난다.
     func setEnabled(_ enabled: Bool, suspended: Bool) {
         self.enabled = enabled
         self.suspended = suspended
@@ -481,33 +507,141 @@ final class LiveLyricsWallpaperController: ObservableObject {
             statusText = "꺼짐"
         } else if suspended {
             model.ripples.clear()
-            hideWindows()
+            cancelRevealTransition()
+            hideWindowsImmediately()
             statusText = "잠금 중에는 숨겨요"
+        } else if model.isPlaying {
+            revealWindowsIfNeeded()
         } else {
-            showWindows()
+            fadeOutWindows()
+            if !isActive {
+                statusText = "재생 중일 때만 바탕화면에 표시해요"
+            }
         }
     }
 
-    private func showWindows() {
-        guard engine != nil else { return }
+    /// 재생 시작(false→true) 때 부드럽게 등장: opacity 0→1 + scale 1.045→1.0, 0.65초 easeOut.
+    private func revealWindowsIfNeeded() {
+        guard engine != nil, enabled, !suspended, model.isPlaying else { return }
+        // 이미 보이고 있거나 등장 중이면 그대로 둔다. 퇴장 중이었다면 중단하고 다시 등장으로 전환한다.
+        if isActive && revealTransition?.kind != .hiding { return }
+
+        let wasHiding = revealTransition?.kind == .hiding
+        let fromOpacity: Double = wasHiding ? Double(windows.first?.alphaValue ?? 0) : 0
+        let fromScale: Double = wasHiding ? model.revealScale : Self.revealStartScale
+
         syncWindows()
+        model.revealScale = fromScale
+        for w in windows { w.alphaValue = CGFloat(fromOpacity) }
+        isActive = true
+        if model.occluded { model.occluded = false }
         for w in windows { w.orderFrontRegardless() }
-        if !isActive { isActive = true }
         updateRippleTint()
         updateMeshColors()
+        scheduleAmbientIfNeeded()
         // 창이 막 올라오면 occlusionState가 아직 안 갱신될 수 있어 잠시 뒤 한 번 더 확인한다.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             Task { @MainActor [weak self] in self?.refreshOcclusion() }
         }
         statusText = "라이브 가사 바탕화면 표시 중 — 왼쪽 앨범 표지 · 오른쪽 실시간 가사"
-        scheduleAmbientIfNeeded()
+        startRevealTransition(kind: .revealing, fromOpacity: fromOpacity, fromScale: fromScale)
     }
 
-    private func hideWindows() {
+    /// 일시정지·정지 → 0.45초 페이드아웃 뒤 `orderOut` (그 뒤 0% CPU/GPU).
+    private func fadeOutWindows() {
+        guard isActive else { return }
         model.ripples.clear()
-        for w in windows { w.orderOut(nil) }
+        if revealTransition?.kind == .hiding { return }
+        let fromOpacity = Double(windows.first?.alphaValue ?? 0)
+        if fromOpacity <= 0.001 {
+            finishHide()
+            return
+        }
+        startRevealTransition(kind: .hiding, fromOpacity: fromOpacity, fromScale: model.revealScale)
+    }
+
+    private func startRevealTransition(kind: RevealTransition.Kind, fromOpacity: Double, fromScale: Double) {
+        stopRevealTimer()
+        let duration = kind == .revealing ? Self.revealDuration : Self.hideDuration
+        revealTransition = RevealTransition(kind: kind, start: CACurrentMediaTime(), duration: duration,
+                                            fromOpacity: fromOpacity, fromScale: fromScale)
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.stepRevealTransition() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        revealTimer = timer
+        stepRevealTransition()
+    }
+
+    private func stepRevealTransition() {
+        guard let t = revealTransition else {
+            stopRevealTimer()
+            return
+        }
+        let raw = min(1.0, max(0.0, (CACurrentMediaTime() - t.start) / t.duration))
+        switch t.kind {
+        case .revealing:
+            // easeOutCubic — 스르륵 빠르게 나타나 끝에서 부드럽게 정착한다.
+            let eased = 1.0 - pow(1.0 - raw, 3.0)
+            let opacity = t.fromOpacity + (1.0 - t.fromOpacity) * eased
+            let scale = t.fromScale + (1.0 - t.fromScale) * eased
+            for w in windows { w.alphaValue = CGFloat(opacity) }
+            if abs(model.revealScale - scale) > 0.0004 { model.revealScale = scale }
+            if raw >= 1.0 {
+                for w in windows { w.alphaValue = 1.0 }
+                model.revealScale = 1.0
+                revealTransition = nil
+                stopRevealTimer()
+            }
+        case .hiding:
+            // 0.45초 동안 smoothstep 페이드아웃 — 줌은 그대로 둔다.
+            let eased = raw * raw * (3.0 - 2.0 * raw)
+            let opacity = t.fromOpacity * (1.0 - eased)
+            for w in windows { w.alphaValue = CGFloat(opacity) }
+            if raw >= 1.0 {
+                finishHide()
+            }
+        }
+    }
+
+    private func finishHide() {
+        stopRevealTimer()
+        revealTransition = nil
+        for w in windows {
+            w.orderOut(nil)
+            w.alphaValue = 1.0
+        }
         isActive = false
+        model.revealScale = 1.0
+        model.ripples.clear()
         refreshOcclusion()
+        if enabled && !suspended {
+            statusText = "재생 중일 때만 바탕화면에 표시해요"
+        }
+    }
+
+    /// 잠금·화면 잠자기처럼 즉시 숨겨야 할 때 (애니메이션 없음).
+    private func hideWindowsImmediately() {
+        stopRevealTimer()
+        revealTransition = nil
+        model.ripples.clear()
+        for w in windows {
+            w.orderOut(nil)
+            w.alphaValue = 1.0
+        }
+        isActive = false
+        model.revealScale = 1.0
+        refreshOcclusion()
+    }
+
+    private func cancelRevealTransition() {
+        stopRevealTimer()
+        revealTransition = nil
+    }
+
+    private func stopRevealTimer() {
+        revealTimer?.invalidate()
+        revealTimer = nil
     }
 
     private func syncWindows() {
@@ -523,9 +657,13 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
 
     private func closeWindows() {
+        stopRevealTimer()
+        revealTransition = nil
         model.ripples.clear()
+        model.revealScale = 1.0
         for w in windows {
             w.orderOut(nil)
+            w.alphaValue = 1.0
             w.contentView = nil
         }
         windows.removeAll()
@@ -662,6 +800,8 @@ struct LiveLyricsWallpaperView: View {
             }
         }
         .ignoresSafeArea()
+        // v2.4.4 — 재생 시작 시 1.045 → 1.0으로 부드럽게 줌인하며 등장 (창 alphaValue 페이드와 함께).
+        .scaleEffect(CGFloat(model.revealScale), anchor: .center)
     }
 
     // MARK: 왼쪽
