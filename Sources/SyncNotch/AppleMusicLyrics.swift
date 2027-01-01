@@ -267,8 +267,12 @@ final class AppleMusicLyricsService: ObservableObject {
         for line in timed {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
+            // Apple TTML이 간주 자리에 따로 넣어 주는 음표-only 문단("♪" 등)은 버린다 —
+            // 간주 표시는 LyricDisplayList가 실제 무음 간격(>=10초)을 보고 하나만 만든다.
+            if LrcParser.isNoteOnly(text) { continue }
+            let lineEnd: Double? = line.end > line.begin ? line.end : nil
             if line.words.isEmpty {
-                out.append(LyricLine(time: line.begin, text: text, words: nil))
+                out.append(LyricLine(time: line.begin, text: text, words: nil, end: lineEnd))
             } else {
                 var words: [LyricWord] = []
                 for (index, word) in line.words.enumerated() {
@@ -277,7 +281,7 @@ final class AppleMusicLyricsService: ObservableObject {
                     let suffix = (word.followedBySpace && index < line.words.count - 1) ? " " : ""
                     words.append(LyricWord(time: word.begin, text: piece + suffix))
                 }
-                out.append(LyricLine(time: line.begin, text: text, words: words.isEmpty ? nil : words))
+                out.append(LyricLine(time: line.begin, text: text, words: words.isEmpty ? nil : words, end: lineEnd))
             }
         }
         return out

@@ -84,7 +84,7 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var activeIndex: Int? = nil
     /// 현재 곡에 가사가 정말 없다고 확정된 상태 (v2.3 — 아트·제목을 화면 가운데로 옮기고 안내 문구를 보여 준다).
     @Published var hasNoLyrics: Bool = false
-    /// 지금 새 가사를 불러오는 중인지 (이 동안에는 이전 가사를 지우지 않아 깜박임이 없다).
+    /// 지금 새 가사를 불러오는 중인지 (곡이 바뀔 때는 이전 가사를 이미 비웠고, 같은 곡 재조회 중에만 기존 가사를 유지한다).
     @Published var isLoadingLyrics: Bool = false
     @Published var artworkImage: NSImage? = nil
     @Published var ambientImage: NSImage? = nil
@@ -148,6 +148,8 @@ final class LiveLyricsWallpaperController: ObservableObject {
                 guard let self = self else { return }
                 // 새 가사를 불러오는 동안 잠시 nil이 와도 활성 줄을 0으로 튀게 두지 않는다.
                 if idx == nil && self.model.isLoadingLyrics { return }
+                // 가사가 아직 없는 곡 전환 직후에는 다음 곡의 인덱스를 기다린다.
+                if idx != nil && self.model.lines.isEmpty { return }
                 if self.model.activeIndex != idx { self.model.activeIndex = idx }
             }
         }.store(in: &cancellables)
@@ -197,7 +199,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
     private func apply(_ snap: MusicSnapshot) {
         let key = snap.isActive ? snap.trackKey : ""
-        if model.trackKey != key { model.trackKey = key }
+        if model.trackKey != key { switchTrack(to: key) }
         let title = snap.isActive ? snap.name : ""
         let artist = snap.isActive ? snap.artist : ""
         if model.title != title { model.title = title }
@@ -209,6 +211,16 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if !playing { model.ripples.clear() }
         syncLyricsState()
         scheduleAmbientIfNeeded()
+    }
+
+    /// v2.3.2: 곡이 바뀌면 이전 곡의 가사를 **즉시** 지우고 활성 줄을 초기화한다.
+    /// (이전에는 불러오는 중이라는 이유로 이전 곡 가사가 남아 다음 곡 제목 아래에 그대로 보였다)
+    /// `hasNoLyrics`(앨범 왼쪽↔가운데 슬라이드)는 불러오는 동안 그대로 둔다 —
+    /// 로딩이 끝나고 가사가 없음이 **확정됐을 때만** 가운데로 슬라이드한다.
+    private func switchTrack(to key: String) {
+        if model.trackKey != key { model.trackKey = key }
+        if !model.lines.isEmpty { model.lines = [] }
+        if model.activeIndex != nil { model.activeIndex = nil }
     }
 
     /// 스펙트럼 6밴드에서 저음(서브베이스·베이스) 에너지를 읽어, 확 올라오는 **온셋 피크**에만
@@ -238,19 +250,22 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.rippleTint != tint { model.rippleTint = tint }
     }
 
-    /// 가사 표시 상태 동기화 (v2.3):
-    /// - 빈/공백 가사 줄은 표시 목록에서 제외한다.
-    /// - **불러오는 중에는 기존 가사를 지우지 않는다** — 곡 전환·가사 소스 변경·재동기화 중에
-    ///   가사가 잠깐 사라졌다가 나타나는 깜박임(벽지에서 가사가 사라지는 현상)을 막는다.
-    /// - 불러오기가 끝났는데도 가사가 비어 있으면 그때 자동으로 `hasNoLyrics = true`가 되어
-    ///   아트·제목이 화면 가운데로 스프링 이동하며 "♪ 가사가 없는 곡이에요"를 보여 준다.
+    /// 가사 표시 상태 동기화 (v2.3.2):
+    /// - **곡이 실제로 바뀌면 이전 곡 가사를 즉시 지운다** — 불러오는 중에도 이전 곡 가사가 남지 않는다.
+    /// - 같은 곡을 **다시 불러오는 중**에만 기존 가사를 유지해 깜박임을 막는다.
+    /// - 앨범 왼쪽↔가운데 슬라이드(`hasNoLyrics`)는 `lyricsLoading == false && 가사 없음`이 **확정됐을 때만** 바뀐다.
+    ///   그래서 불러오는 동안 앨범이 가운데로 갔다가 돌아오는 튐이 없다.
     private func syncLyricsState() {
         guard let engine = engine else { return }
+        // 스냅샷·가사 발행 순서가 엇갈려도 곡 전환을 놓치지 않게 여기서도 확인한다.
+        let key = engine.snapshot.isActive ? engine.snapshot.trackKey : ""
+        if model.trackKey != key { switchTrack(to: key) }
         let cleaned = engine.lyrics.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if model.isLoadingLyrics != engine.lyricsLoading { model.isLoadingLyrics = engine.lyricsLoading }
 
         if !engine.hasTrack {
             if !model.lines.isEmpty { model.lines = [] }
+            if model.activeIndex != nil { model.activeIndex = nil }
             if model.hasNoLyrics { model.hasNoLyrics = false }
             return
         }
@@ -261,11 +276,12 @@ final class LiveLyricsWallpaperController: ObservableObject {
         }
         // 지금은 가사 배열이 비어 있다.
         if engine.lyricsLoading {
-            // 불러오는 중 — 기존 가사를 그대로 둔다 (깜박임 방지).
+            // 불러오는 중 — 가사 없음 확정도, 가운데 슬라이드도 하지 않는다.
             return
         }
         // 불러오기 종료 후에도 비어 있음 → 진짜로 가사가 없는 곡으로 확정.
         if !model.lines.isEmpty { model.lines = [] }
+        if model.activeIndex != nil { model.activeIndex = nil }
         if !model.hasNoLyrics { model.hasNoLyrics = true }
     }
 
@@ -643,6 +659,9 @@ struct LiveLyricsWallpaperView: View {
                                      width: width,
                                      nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
                                      spectrum: spectrum)
+                                // v2.3.2: 카라오케 와이프·활성 줄 애니메이션을 곡+줄 단위로 새로 만든다 —
+                                // 곡이 바뀌면 단어 채움 진행률이 항상 0에서 깨끗하게 다시 시작한다.
+                                .id("\(model.trackKey)-\(i)")
                                 .offset(y: rowYOffset)
                                 .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
                         }

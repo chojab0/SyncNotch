@@ -150,10 +150,19 @@ enum LrcParser {
         return creditKeywords.contains { prefix.contains($0) }
     }
 
+    /// 음표 기호(♪ ♫ ♬ 🎵 🎶)와 공백만으로 된 줄인지 — 간주 표시는 LyricDisplayList가 실제 무음 간격으로만 만든다.
+    static func isNoteOnly(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let notes = CharacterSet(charactersIn: "♪♫♬🎵🎶")
+        return trimmed.unicodeScalars.allSatisfy { notes.contains($0) || CharacterSet.whitespaces.contains($0) }
+    }
+
     /// "暂无歌词", "纯音乐，请欣赏", "instrumental" 같은 안내 줄인지.
     static func isPlaceholderLyric(_ text: String) -> Bool {
         if text.isEmpty { return false }
         if text.lowercased() == "instrumental" { return true }
+        if isNoteOnly(text) { return true }
         return placeholderPhrases.contains { text.contains($0) }
     }
 }

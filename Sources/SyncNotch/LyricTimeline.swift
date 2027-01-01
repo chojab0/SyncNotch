@@ -43,27 +43,34 @@ enum LyricTimeline {
 }
 
 /// 화면(노치 가사·펼친 카드·라이브 가사 바탕화면)에 내보내는 가사 목록.
-/// - 빈/공백 LRC 줄(타임스탬프만 있는 줄 포함)은 가사 행으로 절대 내보내지 않는다.
-/// - 실제 가사 줄 사이 간격이 `interludeGap`(7.5초) 이상인 **진짜 간주**에만 `♪` 줄을 하나 끼워 넣는다.
-///   (간주가 아닌 짧은 숨 고르기에는 `♪`가 생기지 않는다)
+/// - 빈/공백 LRC 줄·음표-only 줄(타임스탬프만 있는 줄 포함)은 가사 행으로 절대 내보내지 않는다.
+/// - **진짜 긴 간주**에만 `♪` 줄을 하나 끼워 넣는다: 이전 줄의 실제 끝(있으면 `<p end>`, 없으면 줄 시작)부터
+///   다음 줄 시작까지의 **무음이 `interludeGap`(10초) 이상**일 때만.
+///   (v2.3.2: 예전에는 줄 시작→다음 줄 시작 7.5초면 ♪를 넣어서, 절반만 부르는 벌스 중간에도 ♪가 튀었다)
 enum LyricDisplayList {
-    static let interludeGap: Double = 7.5
+    static let interludeGap: Double = 10.0
     static let interludeText = "♪"
 
     static func build(from raw: [LyricLine]) -> [LyricLine] {
-        let real = raw.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let real = raw.filter {
+            let trimmed = $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed != interludeText && !LrcParser.isNoteOnly(trimmed)
+        }
         guard !real.isEmpty else { return [] }
         var out: [LyricLine] = []
-        // 7.5초 이상의 긴 인트로(첫 가사 전)도 하나의 간주로 표시
+        // 10초 이상의 긴 인트로(첫 가사 전)도 하나의 간주로 표시
         if real[0].time >= interludeGap {
             out.append(LyricLine(time: 0, text: interludeText, words: nil))
         }
         for (i, line) in real.enumerated() {
             out.append(line)
             guard i + 1 < real.count else { continue }
-            let gap = real[i + 1].time - line.time
-            if gap >= interludeGap {
-                out.append(LyricLine(time: line.time + gap * 0.5, text: interludeText, words: nil))
+            let nextBegin = real[i + 1].time
+            // 이전 줄이 실제로 끝난 시각부터 다음 줄이 시작될 때까지의 '무음'만 간주로 센다.
+            let silenceStart = min(line.end ?? line.time, nextBegin)
+            let silence = nextBegin - silenceStart
+            if silence >= interludeGap {
+                out.append(LyricLine(time: silenceStart + silence * 0.5, text: interludeText, words: nil))
             }
         }
         return out

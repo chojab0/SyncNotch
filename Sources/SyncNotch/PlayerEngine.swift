@@ -207,6 +207,7 @@ final class PlayerEngine: ObservableObject {
         artwork = nil
         albumPalette = .defaultPalette
         currentLineIndex = nil
+        lyricPosition = 0
         publishBar()
     }
 
@@ -218,11 +219,14 @@ final class PlayerEngine: ObservableObject {
         loadTask?.cancel()
         artworkTask?.cancel()
 
+        // v2.3.2: 곡이 실제로 바뀌었으니 이전 곡의 가사를 **즉시** 비운다.
+        // (같은 곡을 다시 불러오는 reloadLyrics()만 기존 가사를 유지해 깜박임을 막는다)
         lyrics = []
         lyricsSource = nil
         lyricsFailed = false
         lyricsLoading = true
         currentLineIndex = nil
+        lyricPosition = max(0, snap.position) + lyricsOffsetSeconds
         artwork = nil
         albumPalette = .defaultPalette
         publishBar()
@@ -384,11 +388,10 @@ final class PlayerEngine: ObservableObject {
         loadGeneration += 1
         let gen = loadGeneration
         loadTask?.cancel()
-        lyrics = []
-        lyricsSource = nil
+        // v2.3.2: 같은 곡을 다시 불러오는 중에는 기존 가사를 그대로 둔다 (깜박임 방지).
+        // 곡이 바뀔 때의 즉시 삭제는 beginTrackLoad()가 담당한다.
         lyricsLoading = true
         lyricsFailed = false
-        currentLineIndex = nil
         publishBar()
         loadTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -401,9 +404,15 @@ final class PlayerEngine: ObservableObject {
                     self.lyricsSource = outcome.source
                     self.lyricsFailed = false
                 } else {
+                    self.lyrics = []
+                    self.lyricsSource = nil
+                    self.currentLineIndex = nil
                     self.lyricsFailed = true
                 }
             } else {
+                self.lyrics = []
+                self.lyricsSource = nil
+                self.currentLineIndex = nil
                 self.lyricsFailed = true
             }
             self.lyricsLoading = false

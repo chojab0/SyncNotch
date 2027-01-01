@@ -50,6 +50,9 @@ struct LyricLine: Codable, Equatable, Sendable {
     var time: Double
     var text: String
     var words: [LyricWord]? = nil
+    /// 줄이 실제로 끝나는 시각(초) — Apple Music TTML의 `<p end>`처럼 종료 시각이 있는 소스만 채운다.
+    /// nil이면 간주(무음) 계산은 줄 시작 시각을 끝으로 간주한다.
+    var end: Double? = nil
 }
 
 /// 가사 조회 결과 (디스크 캐시 파일 형식과 동일).
