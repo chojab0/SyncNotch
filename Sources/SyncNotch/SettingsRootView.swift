@@ -8,6 +8,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case audio
     case lock
     case wallpaper
+    case timer
     case general
 
     var id: String { rawValue }
@@ -20,6 +21,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "음량 & 밝기"
         case .lock: return "잠금화면"
         case .wallpaper: return "배경화면"
+        case .timer: return "타이머"
         case .general: return "일반"
         }
     }
@@ -32,6 +34,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "speaker.wave.2.fill"
         case .lock: return "lock.fill"
         case .wallpaper: return "photo.on.rectangle.angled"
+        case .timer: return "timer"
         case .general: return "gearshape.fill"
         }
     }
@@ -44,6 +47,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "시스템 음량·디스플레이 밝기·노치 HUD"
         case .lock: return "잠금화면 노치 UI와 Glance 양보"
         case .wallpaper: return "앨범 아트 앰비언트 바탕화면"
+        case .timer: return "내장 타이머 · 스톱워치 · 시계 앱 연동 · 알람 미리보기"
         case .general: return "로그인 시 자동 실행, 메뉴 막대, 키보드 청소"
         }
     }
@@ -76,6 +80,8 @@ struct SettingsRootView: View {
     @ObservedObject var edgeGlow: EdgeGlowController
     @ObservedObject var updates: UpdateManager
     @ObservedObject var appleMusic: AppleMusicLyricsService
+    @ObservedObject var timer: BuiltInTimerStore
+    @ObservedObject var clockApp: ClockAppMonitor
     let actions: SettingsActions
 
     @State private var section: SettingsSection = .home
@@ -217,6 +223,8 @@ struct SettingsRootView: View {
             LockSectionView(settings: settings, locks: locks, actions: actions)
         case .wallpaper:
             WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper, edgeGlow: edgeGlow)
+        case .timer:
+            TimerSectionView(settings: settings, timer: timer, clockApp: clockApp)
         case .general:
             GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, updates: updates, actions: actions)
         }

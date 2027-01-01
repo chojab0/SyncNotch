@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.4.4"
+    static let appVersion = "2.5.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -143,4 +143,10 @@ enum SettingsKey {
     static let wallpaperRippleEnabled = "wallpaperRippleEnabled"
     /// 물결 왜곡 강도 0.2…2.0 (v2.4.0, 기본 1.2).
     static let wallpaperRippleStrength = "wallpaperRippleStrength"
+    /// 시계(Clock.app) 타이머·스톱워치 연동 (v2.5.0, 기본 켜짐).
+    static let clockAppSyncEnabled = "clockAppSyncEnabled"
+    /// 내장 타이머 종료 로컬 알림 (v2.5.0, 기본 켜짐).
+    static let timerNotificationEnabled = "timerNotificationEnabled"
+    /// 내장 타이머 종료 차임 (v2.5.0, 기본 켜짐).
+    static let timerChimeEnabled = "timerChimeEnabled"
 }

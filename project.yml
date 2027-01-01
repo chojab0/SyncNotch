@@ -20,8 +20,8 @@ attributes:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.4.4"
-    CURRENT_PROJECT_VERSION: "13"
+    MARKETING_VERSION: "2.5.0"
+    CURRENT_PROJECT_VERSION: "14"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGNING_REQUIRED: "NO"
@@ -70,6 +70,7 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: CoreMedia.framework
       - sdk: IOKit.framework
+      - sdk: UserNotifications.framework
 
 schemes:
   SyncNotch:

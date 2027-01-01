@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updates = UpdateManager.shared
     let deviceMonitor = DeviceConnectionMonitor.shared
     let powerMonitor = PowerSourceMonitor.shared
+    /// v2.5.0 — 권한 없는 내장 타이머/스톱워치 + 시계(Clock.app) 타이머·스톱워치 감시.
+    let timer = BuiltInTimerStore()
+    let clockApp = ClockAppMonitor()
 
     private var statusBar: StatusBarController?
     private var settingsWindow: SettingsWindowController?
@@ -31,9 +34,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
 
         // 1) 노치 패널 (음량·밝기 HUD · 기기 연결 · 충전 알림은 모두 노치 알약 안에 그린다)
+        timer.configure(settings: settings)
+        clockApp.configure(settings: settings)
         notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
-                        login: login, keyboardClean: keyboardClean, spectrum: spectrum)
+                        login: login, keyboardClean: keyboardClean, spectrum: spectrum,
+                        timer: timer, clockApp: clockApp)
         // v2.4.3 — Force Click 압력 단계 공유 감시자 (노치 세게 클릭 동작 · 진행 막대 정밀 스크럽)
         ForceTouchMonitor.shared.start()
         liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
@@ -99,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             login: login, keyboardClean: keyboardClean, spectrum: spectrum,
             wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, edgeGlow: edgeGlow,
             updates: updates, appleMusic: AppleMusicLyricsService.shared,
+            timer: timer, clockApp: clockApp,
             actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
@@ -190,6 +197,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.$lockScreenAutoSwitchToPasswordOnType.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.locks.authSettingsChanged() }
         }.store(in: &cancellables)
+
+        // v2.5.0 — 시계 앱 연동 토글 → 감시 시작/중지
+        settings.$clockAppSyncEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in self?.clockApp.setEnabled(on) }
+        }.store(in: &cancellables)
     }
 
     // MARK: - 앱 수명
@@ -213,6 +225,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.stop()
         system.stop()
         locks.stop()
+        clockApp.stop()
+        timer.shutdown()
         ForceTouchMonitor.shared.stop()
         lockCard.shutdown()
         notch.shutdown()

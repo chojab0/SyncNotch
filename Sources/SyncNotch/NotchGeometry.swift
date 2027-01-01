@@ -193,4 +193,41 @@ enum NotchGeometry {
                    pillWidth: auxPillWidth(m, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent),
                    pillHeight: auxPillHeight(m, aux: aux, hudStyle: hudStyle))
     }
+
+    // MARK: - v2.5.0 타이머 · 스톱워치 · 알람
+
+    /// 컴팩트 타이머의 좌우 날개 폭 (양쪽 대칭 — 하드웨어 노치가 화면 중앙에 그대로 맞는다).
+    static let timerCompactWingWidth: CGFloat = 44
+    /// 컴팩트 스톱워치의 좌우 날개 폭 — `01:23.4` 같은 0.1초 표기를 담는다.
+    static let stopwatchCompactWingWidth: CGFloat = 50
+    /// 알람(울림) 카드가 하드웨어 노치 아래로 더 내려오는 높이.
+    static let timerRingingExtraHeight: CGFloat = 90
+
+    static func timerCompactWidth(_ m: NotchMetrics, kind: TimerCompactKind) -> CGFloat {
+        switch kind {
+        case .none: return m.compactWidth
+        case .timer: return max(m.compactWidth, m.notchWidth + timerCompactWingWidth * 2)
+        case .stopwatch: return max(m.compactWidth, m.notchWidth + stopwatchCompactWingWidth * 2)
+        }
+    }
+
+    static func timerRingingHeight(_ m: NotchMetrics) -> CGFloat {
+        m.notchHeight + timerRingingExtraHeight
+    }
+
+    /// 알람(울림) 카드의 NSWindow 프레임 — 펼친 카드와 같은 폭에 좀 더 낮은 높이.
+    static func timerRingingWindowFrame(_ m: NotchMetrics) -> CGRect {
+        panelFrame(m,
+                   pillWidth: m.expandedWidth,
+                   pillHeight: timerRingingHeight(m),
+                   bottomMargin: m.shadowMargin)
+    }
+
+    /// 알람(울림) 카드의 보이는 영역 (히트 테스트용).
+    static func timerRingingShapeRect(_ m: NotchMetrics) -> CGRect {
+        let h = timerRingingHeight(m)
+        return CGRect(x: m.screenFrame.midX - m.expandedWidth / 2,
+                      y: m.screenFrame.maxY - m.topOffset - h,
+                      width: m.expandedWidth, height: h)
+    }
 }

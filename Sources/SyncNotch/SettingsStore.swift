@@ -65,6 +65,12 @@ final class SettingsStore: ObservableObject {
     @Published var wallpaperRippleEnabled: Bool { didSet { defaults.set(wallpaperRippleEnabled, forKey: SettingsKey.wallpaperRippleEnabled) } }
     /// 물결 왜곡 강도 (0.2…2.0, 기본 1.2 — v2.4.0).
     @Published var wallpaperRippleStrength: Double { didSet { defaults.set(wallpaperRippleStrength, forKey: SettingsKey.wallpaperRippleStrength) } }
+    /// 시계(Clock.app) 타이머·스톱워치 연동 (v2.5.0 — 기본 켜짐).
+    @Published var clockAppSyncEnabled: Bool { didSet { defaults.set(clockAppSyncEnabled, forKey: SettingsKey.clockAppSyncEnabled) } }
+    /// 내장 타이머 종료 로컬 알림 (v2.5.0 — 기본 켜짐).
+    @Published var timerNotificationEnabled: Bool { didSet { defaults.set(timerNotificationEnabled, forKey: SettingsKey.timerNotificationEnabled) } }
+    /// 내장 타이머 종료 차임 (v2.5.0 — 기본 켜짐).
+    @Published var timerChimeEnabled: Bool { didSet { defaults.set(timerChimeEnabled, forKey: SettingsKey.timerChimeEnabled) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -104,6 +110,9 @@ final class SettingsStore: ObservableObject {
         wallpaperMotionEnabled = defaults.object(forKey: SettingsKey.wallpaperMotionEnabled) as? Bool ?? true
         wallpaperRippleEnabled = defaults.object(forKey: SettingsKey.wallpaperRippleEnabled) as? Bool ?? true
         wallpaperRippleStrength = min(2.0, max(0.2, defaults.object(forKey: SettingsKey.wallpaperRippleStrength) as? Double ?? 1.2))
+        clockAppSyncEnabled = defaults.object(forKey: SettingsKey.clockAppSyncEnabled) as? Bool ?? true
+        timerNotificationEnabled = defaults.object(forKey: SettingsKey.timerNotificationEnabled) as? Bool ?? true
+        timerChimeEnabled = defaults.object(forKey: SettingsKey.timerChimeEnabled) as? Bool ?? true
     }
 
     var customColor: Color {

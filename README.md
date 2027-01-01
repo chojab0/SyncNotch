@@ -26,6 +26,26 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## ⏱️ v2.5.0 하이라이트 — 시계 타이머 + 아이폰 다이나믹 아일랜드 알람
+
+1. **시계(Clock.app) 타이머 · 스톱워치 실시간 감지** (`ClockAppMonitor.swift` — "그리고 타이머나 알람이 울리거나 스톱워치 하면 뜨게 가능?")
+   - 시계 앱 타이머는 공개 API가 없어 `mobiletimerd`의 Core Data 저장소(`~/Library/Group Containers/group.com.apple.mobiletimerd/local.sqlite`의 `ZMTCDTIMER`; 상태 2 = 일시정지, 3 = 실행, 4 = 울림)를 **읽기 전용**으로 읽고, 스톱워치는 `com.apple.mobiletimerd` 환경설정의 `MTStopwatches`를 읽어요(Apple 내부 형식이라 예상과 다르면 조용히 무시).
+   - **1초마다 폴링하지만 `local.sqlite` + `-wal` · 환경설정 plist의 mtime·크기 서명이 그대로면 SQLite를 아예 열지 않아요** → 시계 앱을 안 쓰는 동안 CPU 0%.
+   - 전체 디스크 접근 권한이 없거나 macOS가 스키마를 바꿔도 **크래시·오류 spam 없이** 상태만 바꿔요 — 설정 → 타이머에 **`연동됨` / `전체 디스크 접근 권한 필요`** + **`설정 열기`** 버튼. 컬럼은 이름으로 찾으므로 컬럼이 추가·변경돼도 안전하고, 아카이브도 실패하면 nil을 돌려줄 뿐이에요.
+2. **권한 필요 없는 내장 타이머 · 스톱워치** (`BuiltInTimerStore.swift` — "그냥 일반 타이머 안됌?")
+   - 설정 → 타이머와 **펼친 노치의 타이머 탭**에서 **1분 / 3분 / 5분 / 10분 / 25분 / 직접 입력**(`7`분, `1:30`, `90초`…)으로 바로 시작. Start / Pause / Resume / Reset / Stop + 스톱워치(시작·일시정지·리셋).
+   - 벽시계(`endDate`) 기준이라 잠자기·앱 재시작 뒤에도 정확하고, 타이머가 도는 동안에만 0.1초 틱이 돌아요. 멈춰 있으면 0% CPU.
+   - `00:00`이 되면 `UNUserNotificationCenter` 로컬 알림을 예약하고 조용한 **`Glass` 차임**을 한 번 울린 뒤 알람 UI로 전환해요(권한이 거부돼도 조용히 동작).
+3. **아이폰 다이나믹 아일랜드 타이머 · 알람 UI** (`TimerNotchView.swift` — "그리고 울릴때 다이나믹 아일랜드 알람 애니메이셔 검색해서 적용")
+   - **컴팩트 실행 중**: 왼쪽 날개에 **주황 원형 진행 링**(남은 시간 호 + 앰버 글로우, 스톱워치는 `stopwatch` 아이콘) · 오른쪽 날개에 **모노스페이스 카운트다운 `04:59`**(스톱워치 `01:23.4`)를 Apple 오렌지 `#FF9F0A`로.
+   - **펼친 카드(타이머 탭)**: 왼쪽 날개의 `♪ / ⏱` 탭으로 음악 ↔ 타이머 전환. 큰 표 형식 카운트다운 + 진행 막대 + **Pause/Resume 주황 버튼 · 취소 ✕ 회색 버튼**. 아무것도 없을 땐 빠른 시작 프리셋이 보여요.
+   - **알람 울림**: 노치가 주황 키라인 + 앰버 헤일로로 부드럽게 넓어지고, 벨(`bell.fill`)이 **애플 다이나믹 아일랜드 감쇠 회전 키프레임 `[0, 20, -15, 12.5, -10, 10, -7.5, 7.5, -5, 5, 0]`도**를 약 1.8초마다 반복하며 흔들려요. "타이머 종료" 글자는 **scale + blur + opacity** 팝인, 버튼은 주황 **스누즈 (+5분) / 다시** + 회색 **✕ 끄기**.
+   - 설정 → 타이머의 **`타이머 알람 미리보기`** 버튼으로 이 벨 흔들림을 언제든 12초간 재생해 볼 수 있어요.
+4. **유휴 실루엣 규칙 유지 (v2.4.4 연장)**
+   - 음악도 없고 타이머·스톱워치·알람도 없으면 노치는 여전히 맨 하드웨어 실루엣만 남아요. 음악과 타이머가 둘 다 있으면 더 새로운 쪽을 컴팩트에 보여 주고, **울리는 알람은 항상 음악보다 우선**해요.
+
+---
+
 ## 🌊 v2.4.4 하이라이트 — VSync 60fps 유영 배경 + 맑은 유리 물결
 
 1. **맑고 또렷한 유리 물결 파문** (`WaterRipple.metal` — "물결 왜곡 안 돼는데" 수정)
@@ -311,6 +331,8 @@ sync-notch-mac/
    ├─ UpdateManager.swift                           v2.3 인앱 원클릭 업데이터 (GitHub Releases · ditto · sh 스크립트)
    ├─ EdgeGlowController.swift · SystemAudio…       v2.3.3 엣지 라이트(배경화면 레벨 · 4변 지수 빛 비네트 + 모서리 라디얼 · 노치 랩 글로우 토글)
    ├─ WaterRipple.metal · WaterRippleShader.swift   v2.3.3 라이브 가사 바탕화면 Metal 물결 왜곡(layerEffect · 라운드 사각형 SDF)
+   ├─ BuiltInTimerStore.swift · ClockAppMonitor.swift  v2.5.0 내장 타이머/스톱워치 엔진(로컬 알림 · Glass 차임 · 상태 복원) · 시계(Clock.app) ZMTCDTIMER/MTStopwatches 읽기 전용 감시
+   ├─ TimerNotchView.swift · TimerSettingsSection.swift  v2.5.0 다이나믹 아일랜드 타이머·알람 UI(진행 링 · 벨 키프레임 · 스누즈/다시/끄기 · 탭 전환) · 설정 → 타이머
    ├─ SettingsStore.swift · SettingsWindowController.swift · SettingsRootView.swift · SettingsSections.swift
    ├─ StatusBarController.swift                    선택형 메뉴 막대 아이콘
    ├─ Constants.swift · Models.swift · Logger.swift
@@ -323,6 +345,8 @@ sync-notch-mac/
 | **자동화 → Music** | 첫 실행 직후 Apple Music 정보를 읽을 때 | 곡 정보·가사가 안 떠요 → 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 SyncNotch → Music 켜기 |
 | **손쉬운 사용(Accessibility)** | 설정 → 일반 → 키보드 청소 "권한 요청"을 누를 때만 | 키보드 청소는 여전히 일반 키 입력 차단으로 동작. `Cmd+Tab` 같은 단축키 차단(완전 잠금)만 빠짐 |
 | **화면 · 시스템 오디오 녹음** | 설정 → 스펙트럼 → "실시간 시스템 오디오 반응"을 켤 때만 | 재생 반응 애니메이션 스펙트럼으로 자동 대체 |
+| **전체 디스크 접근 권한** | (선택) 시계 앱 타이머·스톱워치를 읽으려면 시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에서 SyncNotch 켜기 | 시계 앱 연동만 '전체 디스크 접근 권한 필요'로 표시되고, 내장 타이머·스톱워치는 그대로 동작 |
+| **알림** | 내장 타이머를 처음 시작할 때 | 앱 안 알람 카드와 차임으로만 알림 |
 
 그 밖의 기능(음량·밝기·잠금화면 연출·HUD·배경화면·로그인 시 자동 실행)은 추가 권한 없이 동작한다.
 

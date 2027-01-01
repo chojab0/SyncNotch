@@ -2,12 +2,14 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// 펼친 노치 내용: 아이폰 다이나믹 아일랜드 Now Playing 카드 레이아웃.
+/// 펼친 노치 내용: 아이폰 다이나믹 아일랜드 Now Playing 카드 레이아웃 + v2.5.0 타이머 탭.
 struct NotchExpandedView: View {
     @ObservedObject var controller: NotchController
     @ObservedObject var settings: SettingsStore
     @ObservedObject var engine: PlayerEngine
     @ObservedObject var spectrum: SpectrumEngine
+    @ObservedObject var timer: BuiltInTimerStore
+    @ObservedObject var clockApp: ClockAppMonitor
     let palette: NotchPalette
     let metrics: NotchMetrics
 
@@ -15,16 +17,35 @@ struct NotchExpandedView: View {
         metrics.panelHeight + (controller.lyricExtraInPanel ? Constants.panelLyricExtra : 0)
     }
 
+    /// v2.5.0 — 상단 탭 줄 높이. 노치 기기는 노치 좌우 날개 안에, 노치 없는 기기는 따로 한 줄을 쓴다.
+    private var headerHeight: CGFloat {
+        metrics.hasNotch ? metrics.notchHeight : 26
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // 하드웨어 노치 영역만 정확히 비워 두고, 그 아래 콘텐츠는 바로 붙인다.
-            Color.clear.frame(height: metrics.hasNotch ? metrics.notchHeight : 8)
-            NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
-                                 showLyric: settings.showLyricBar && !engine.barText.isEmpty)
-                .frame(height: max(60, panelContentHeight - Constants.expandedTopPadding - Constants.expandedBottomPadding))
-                .padding(.horizontal, 20)
-                .padding(.top, Constants.expandedTopPadding)
-                .padding(.bottom, Constants.expandedBottomPadding)
+            // v2.5.0 — 왼쪽 날개의 음악 ↔ 타이머 탭 전환 (아이콘 2개)
+            HStack(spacing: 0) {
+                ExpandedTabSwitcher(selected: controller.expandedTab) { tab in
+                    controller.selectExpandedTab(tab)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, metrics.hasNotch ? 16 : 18)
+            .frame(height: headerHeight, alignment: .center)
+
+            Group {
+                if controller.expandedTab == .timer {
+                    TimerExpandedIslandView(timer: timer, clockApp: clockApp)
+                } else {
+                    NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
+                                         showLyric: settings.showLyricBar && !engine.barText.isEmpty)
+                }
+            }
+            .frame(height: max(60, panelContentHeight - (metrics.hasNotch ? 0 : 26) - Constants.expandedTopPadding - Constants.expandedBottomPadding))
+            .padding(.horizontal, 20)
+            .padding(.top, Constants.expandedTopPadding)
+            .padding(.bottom, Constants.expandedBottomPadding)
         }
         .frame(width: metrics.expandedWidth, alignment: .top)
     }

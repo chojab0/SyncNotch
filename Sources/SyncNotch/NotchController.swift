@@ -35,6 +35,8 @@ final class NotchController: ObservableObject {
     /// v2.4.4 — 마우스가 지금 노치 위에 있는지. 호버 진입 햅틱과
     /// 일시정지 중 호버 시에만 내용 보이기(NotchRootView)에 쓴다.
     @Published private(set) var isHovered = false
+    /// v2.5.0 — 펼친 카드에서 지금 보고 있는 탭 (음악 ↔ 타이머).
+    @Published private(set) var expandedTab: TimerExpandedTab = .music
     /// v2.4.4 — 호버 진입 햅틱 0.18초 디바운스.
     private var lastHoverEnterHapticAt: Date = .distantPast
     private static let hoverHapticCooldown: TimeInterval = 0.18
@@ -84,6 +86,13 @@ final class NotchController: ObservableObject {
     private var login: LaunchAtLoginManager?
     private var keyboardClean: KeyboardCleanController?
     private var spectrum: SpectrumEngine?
+    /// v2.5.0 — 내장 타이머/스톱워치와 시계 앱 감시.
+    private var timer: BuiltInTimerStore?
+    private var clockApp: ClockAppMonitor?
+    /// v2.5.0 — 지금 곡이 새로 재생되기 시작한 시각 (타이머와 "더 새로운 쪽" 비교용).
+    private var musicActivityAt: Date = .distantPast
+    private var lastMusicWasPlaying = false
+    private var lastMusicTrackKey = ""
     /// 엣지 라이트가 켜져 있으면 노치 알약 바로 뒤에 랩 글로우를 그린다 (v2.3 — 노치 패널 레벨 유지).
     weak var edgeGlow: EdgeGlowController?
 
@@ -113,7 +122,9 @@ final class NotchController: ObservableObject {
                    locks: LockScreenManager,
                    login: LaunchAtLoginManager,
                    keyboardClean: KeyboardCleanController,
-                   spectrum: SpectrumEngine) {
+                   spectrum: SpectrumEngine,
+                   timer: BuiltInTimerStore,
+                   clockApp: ClockAppMonitor) {
         self.settings = settings
         self.engine = engine
         self.system = system
@@ -121,6 +132,8 @@ final class NotchController: ObservableObject {
         self.login = login
         self.keyboardClean = keyboardClean
         self.spectrum = spectrum
+        self.timer = timer
+        self.clockApp = clockApp
 
         recomputeMetrics()
         setupPanel()
@@ -192,7 +205,8 @@ final class NotchController: ObservableObject {
 
     private func setupPanel() {
         guard let settings = settings, let engine = engine, let system = system,
-              let locks = locks, let login = login, let keyboardClean = keyboardClean, let spectrum = spectrum else { return }
+              let locks = locks, let login = login, let keyboardClean = keyboardClean, let spectrum = spectrum,
+              let timer = timer, let clockApp = clockApp else { return }
         let p = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isFloatingPanel = true
         p.becomesKeyOnlyIfNeeded = true
@@ -207,7 +221,8 @@ final class NotchController: ObservableObject {
         p.level = Self.normalLevel
         p.collectionBehavior = Self.behavior
         let root = NotchRootView(controller: self, settings: settings, engine: engine, locks: locks,
-                                 system: system, login: login, keyboardClean: keyboardClean, spectrum: spectrum)
+                                 system: system, login: login, keyboardClean: keyboardClean, spectrum: spectrum,
+                                 timer: timer, clockApp: clockApp)
         let host = NSHostingView(rootView: root)
         p.contentView = host
         panel = p
@@ -275,6 +290,97 @@ final class NotchController: ObservableObject {
         locks.$isLocked.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$presentation.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$displayAsleep.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        // v2.5.0 — 내장 타이머/스톱워치 · 시계 앱 타이머/스톱워치 상태 → 알약 프레임·울림 카드 갱신
+        if let timer = timer {
+            timer.$phase.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            timer.$isPreviewRinging.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            timer.$stopwatchRunning.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            timer.$stopwatchAccumulated.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            timer.$lastActivityAt.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            timer.$stopwatchLastActivityAt.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        }
+        if let clockApp = clockApp {
+            clockApp.$timer.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+            clockApp.$stopwatch.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        }
+        // v2.5.0 — 재생이 새로 시작(또는 곡이 바뀜)한 시각을 기억해 타이머와 "더 새로운 쪽"을 가린다.
+        engine.$snapshot.receive(on: RunLoop.main).sink { [weak self] snap in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let playing = snap.state == .playing && snap.isActive
+                if playing && (!self.lastMusicWasPlaying || snap.trackKey != self.lastMusicTrackKey) {
+                    self.musicActivityAt = Date()
+                }
+                self.lastMusicWasPlaying = playing
+                if playing { self.lastMusicTrackKey = snap.trackKey }
+                self.refreshPresentation()
+            }
+        }.store(in: &cancellables)
+    }
+
+    // MARK: - v2.5.0 타이머 · 스톱워치 · 알람 상태
+
+    /// 지금 알람(울림) 카드를 보여야 하는지 — 내장 타이머 종료 · 미리보기 · 시계 앱 타이머 울림.
+    func isTimerRinging() -> Bool {
+        if let timer = timer, timer.phase == .ringing || timer.isPreviewRinging { return true }
+        if let clockApp = clockApp, let info = clockApp.timer, info.isFiring { return true }
+        return false
+    }
+
+    func hasTimerActivity() -> Bool {
+        timerActivityCandidate() != nil
+    }
+
+    private func timerActivityCandidate() -> (state: TimerCompactState, at: Date)? {
+        var best: (state: TimerCompactState, at: Date)?
+        func consider(_ kind: TimerCompactKind, _ source: TimerCompactSource, _ at: Date) {
+            if let cur = best {
+                if at > cur.at { best = (TimerCompactState(kind: kind, source: source), at) }
+            } else {
+                best = (TimerCompactState(kind: kind, source: source), at)
+            }
+        }
+        if let timer = timer {
+            if timer.phase == .running || timer.phase == .paused {
+                consider(.timer, .builtIn, timer.lastActivityAt)
+            }
+            if timer.stopwatchActive {
+                consider(.stopwatch, .builtIn, timer.stopwatchLastActivityAt)
+            }
+        }
+        if let clockApp = clockApp {
+            if let info = clockApp.timer, info.isActive, !info.isFiring {
+                consider(.timer, .clockApp, info.lastModified ?? clockApp.detectedAt)
+            }
+            if let sw = clockApp.stopwatch, sw.isActive {
+                consider(.stopwatch, .clockApp, clockApp.stopwatchActivityAt)
+            }
+        }
+        return best
+    }
+
+    /// 컴팩트 노치에 지금 보여 줄 타이머/스톱워치 — 음악과 견줘 더 새로운 쪽을 고른다.
+    /// 알람(울림) 중에는 nil (울림 카드가 항상 우선).
+    func timerCompactState() -> TimerCompactState? {
+        guard !isTimerRinging(), let candidate = timerActivityCandidate() else { return nil }
+        if (engine?.isPlaying ?? false) && musicActivityAt > candidate.at { return nil }
+        return candidate.state
+    }
+
+    /// 컴팩트 알약의 호버/클릭 히트 영역 — 타이머 알약은 폭이 더 넓다.
+    private func compactHitRect() -> CGRect {
+        if let state = timerCompactState() {
+            let w = NotchGeometry.timerCompactWidth(metrics, kind: state.kind)
+            return CGRect(x: metrics.screenFrame.midX - w / 2,
+                          y: metrics.screenFrame.maxY - metrics.topOffset - metrics.notchHeight,
+                          width: w, height: metrics.notchHeight)
+        }
+        return NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
+    }
+
+    func selectExpandedTab(_ tab: TimerExpandedTab) {
+        guard expanded else { return }
+        if expandedTab != tab { expandedTab = tab }
     }
 
     func recomputeMetrics() {
@@ -359,7 +465,9 @@ final class NotchController: ObservableObject {
             // 0.08초 · 0.25초 뒤에도 다시 앞으로 올려 WindowServer가 창을 놓지 않게 한다.
             auxSettleWork?.cancel()
             auxSettleWork = nil
-            if expanded {
+            if isTimerRinging() {
+                applyFrame(NotchGeometry.timerRingingWindowFrame(metrics), force: true)
+            } else if expanded {
                 applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
             } else if let currentAux = aux {
                 applyFrame(auxWindowFrame(currentAux), force: true)
@@ -374,7 +482,11 @@ final class NotchController: ObservableObject {
             return
         }
 
-        if expanded {
+        if isTimerRinging() {
+            // v2.5.0 — 알람(울림) 카드는 펼침보다 우선하며 항상 떠 있다.
+            applyFrame(NotchGeometry.timerRingingWindowFrame(metrics), force: !wasNormal)
+            panel.orderFrontRegardless()
+        } else if expanded {
             applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
             panel.orderFrontRegardless()
         } else if let currentAux = aux {
@@ -581,6 +693,8 @@ final class NotchController: ObservableObject {
             if pin { self.pinned = true }
             return
         }
+        // v2.5.0 — 타이머/스톱워치가 지금 컴팩트에 떠 있으면 타이머 탭으로, 아니면 음악 탭으로 연다.
+        expandedTab = timerCompactState() != nil ? .timer : .music
         if aux != nil {
             auxHideWork?.cancel()
             auxHideWork = nil
@@ -701,7 +815,7 @@ final class NotchController: ObservableObject {
         let barVisible = lyricBarVisible
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.expanded, self.windowMode == .normal else { return }
+                guard let self = self, !self.expanded, self.windowMode == .normal, !self.isTimerRinging() else { return }
                 if let currentAux = self.aux {
                     self.applyFrame(self.auxWindowFrame(currentAux), force: true)
                 } else {
@@ -729,7 +843,7 @@ final class NotchController: ObservableObject {
 
     /// 보조 알약이 지금 떠도 되는지 (노치가 정상 표시 중이고 펼쳐지지 않았을 때).
     var auxAllowed: Bool {
-        windowMode == .normal && !expanded && !(keyboardClean?.isActive ?? false)
+        windowMode == .normal && !expanded && !(keyboardClean?.isActive ?? false) && !isTimerRinging()
     }
 
     var hudAllowed: Bool { auxAllowed }
@@ -876,8 +990,9 @@ final class NotchController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.auxSettleWork = nil
-                guard self.windowMode == .normal, !self.expanded else {
+                guard self.windowMode == .normal, !self.expanded, !self.isTimerRinging() else {
                     if !self.auxRevealed { self.auxRevealed = true }
+                    if self.isTimerRinging() && self.aux != nil { self.aux = nil }
                     return
                 }
                 withAnimation(NotchMotion.collapse) {
@@ -910,7 +1025,7 @@ final class NotchController: ObservableObject {
         auxSettleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded else { return }
+                guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded, !self.isTimerRinging() else { return }
                 self.auxSettleWork = nil
                 self.applyFrame(NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
                 self.panel?.orderFrontRegardless()
@@ -947,7 +1062,7 @@ final class NotchController: ObservableObject {
     private func pollHover() {
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
         let now = Date()
-        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil else {
+        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil, !isTimerRinging() else {
             setHovered(false, at: now)
             return
         }
@@ -964,7 +1079,7 @@ final class NotchController: ObservableObject {
             }
             setHovered(inside, at: now)
         } else {
-            let rect = NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
+            let rect = compactHitRect()
             let inside = rect.contains(mouse)
             if inside {
                 if settings.expandOnHover {
@@ -1027,6 +1142,7 @@ final class NotchController: ObservableObject {
         // 펼친 노치·잠금 카드의 진행 막대에서 세게 누른 것은 미세 탐색(0.25×) 전용 — 전역 동작을 실행하지 않는다.
         guard !ForceTouchMonitor.shared.scrubBarActive else { return }
         guard windowMode == .normal, let settings = settings, settings.showNotch else { return }
+        guard !isTimerRinging() else { return }
         let mouse = NSEvent.mouseLocation
         guard isInsideNotchPill(mouse) else { return }
         let action = settings.notchForceClickAction
@@ -1075,15 +1191,15 @@ final class NotchController: ObservableObject {
     }
 
     private func handleOutsideClick() {
-        guard expanded else { return }
+        guard expanded, !isTimerRinging() else { return }
         collapse()
     }
 
     private func handleLocalClick() {
-        guard windowMode == .normal, aux == nil else { return }
+        guard windowMode == .normal, aux == nil, !isTimerRinging() else { return }
         let mouse = NSEvent.mouseLocation
         if !expanded {
-            let rect = NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
+            let rect = compactHitRect()
             if rect.contains(mouse) {
                 expand(pinned: false)
             }
