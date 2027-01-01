@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// 펼친 노치 내용: 아이폰 다이나믹 아일랜드 Now Playing 카드 레이아웃.
 struct NotchExpandedView: View {
@@ -40,6 +41,12 @@ struct NowPlayingIslandView: View {
     @State private var starPulse = false
     @State private var prevNudge = false
     @State private var nextNudge = false
+    // 3D 앨범 아트 플립 (곡이 바뀌면 Y축으로 0°→90° 회전 → 이미지 교체 → -90°→0°)
+    @State private var displayedArt: NSImage? = nil
+    @State private var displayedKey: String = ""
+    @State private var flipAngle: Double = 0
+    @State private var flipInProgress = false
+    @State private var artworkTask: Task<Void, Never>? = nil
 
     private var duration: Double { max(engine.snapshot.duration, 0.01) }
     private var displayPos: Double { min(max(dragValue ?? engine.position, 0), duration) }
@@ -54,6 +61,71 @@ struct NowPlayingIslandView: View {
             controlsRow
             if showLyric && !engine.barText.isEmpty {
                 lyricRow.padding(.top, 8)
+            }
+        }
+        .onAppear {
+            displayedArt = engine.artwork
+            displayedKey = engine.snapshot.trackKey
+        }
+        .onReceive(engine.$artwork.receive(on: RunLoop.main)) { _ in syncArtwork() }
+        .onReceive(engine.$snapshot.receive(on: RunLoop.main)) { _ in syncArtwork() }
+    }
+
+    /// 곡(트랙 키)이 바뀌면 앨범 아트를 3D로 뒤집으며 교체한다.
+    private func syncArtwork() {
+        guard !flipInProgress else { return }
+        let key = engine.snapshot.trackKey
+        if key.isEmpty {
+            artworkTask?.cancel()
+            artworkTask = nil
+            displayedKey = ""
+            displayedArt = nil
+            flipAngle = 0
+            return
+        }
+        if key == displayedKey {
+            // 같은 곡 안에서 앨범 아트가 늦게 도착/교체된 경우는 뒤집기 없이 바로 반영
+            if let art = engine.artwork, displayedArt !== art { displayedArt = art }
+            return
+        }
+        if let art = engine.artwork {
+            artworkTask?.cancel()
+            artworkTask = nil
+            performFlip(to: art, key: key)
+        } else if artworkTask == nil {
+            // 새 곡의 앨범 아트를 불러오는 동안 잠시 기다렷다가, 그래도 없으면 빈 커버로 뒤집는다.
+            artworkTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
+                artworkTask = nil
+                if engine.snapshot.trackKey == key, engine.artwork == nil, displayedKey != key {
+                    performFlip(to: nil, key: key)
+                }
+            }
+        }
+    }
+
+    private func performFlip(to art: NSImage?, key: String) {
+        guard !flipInProgress else { return }
+        flipInProgress = true
+        artworkTask?.cancel()
+        artworkTask = nil
+        withAnimation(.easeIn(duration: 0.15)) {
+            flipAngle = 90
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            // 90°로 완전히 선 시점에 이미지를 바꿔서, 뒷면(거울상)이 보이지 않게 한다.
+            displayedArt = art
+            displayedKey = key
+            flipAngle = -90
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    flipAngle = 0
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    flipInProgress = false
+                    syncArtwork()
+                }
             }
         }
     }
@@ -93,7 +165,7 @@ struct NowPlayingIslandView: View {
 
     private var artwork: some View {
         ZStack {
-            if let img = engine.artwork {
+            if let img = displayedArt {
                 Image(nsImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -112,6 +184,7 @@ struct NowPlayingIslandView: View {
             }
         }
         .frame(width: 56, height: 56)
+        .rotation3DEffect(.degrees(flipAngle), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
     }
 
     // MARK: - Middle row: 경과 · 두꺼운 캡슐 진행 막대 · 남은 시간
@@ -157,55 +230,55 @@ struct NowPlayingIslandView: View {
         HStack(spacing: 0) {
             Button(action: loveTapped) {
                 Image(systemName: engine.isLoved ? "star.fill" : "star")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(engine.isLoved ? Color(hexValue: 0xFFD60A) : Color(white: 0.56))
                     .scaleEffect(starPulse ? 1.28 : 1.0)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 38, height: 36)
             }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 36))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 40))
+            .frame(maxWidth: .infinity, alignment: .center)
 
             Button(action: prevTapped) {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.white)
                     .offset(x: prevNudge ? -3 : 0)
-                    .frame(width: 34, height: 30)
+                    .frame(width: 38, height: 36)
             }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 40))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 44))
+            .frame(maxWidth: .infinity, alignment: .center)
 
             Button(action: { engine.togglePlayPause() }) {
                 Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(.white)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 34, height: 30)
+                    .frame(width: 40, height: 36)
             }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 44))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 48))
+            .frame(maxWidth: .infinity, alignment: .center)
 
             Button(action: nextTapped) {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.white)
                     .offset(x: nextNudge ? 3 : 0)
-                    .frame(width: 34, height: 30)
+                    .frame(width: 38, height: 36)
             }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 40))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 44))
+            .frame(maxWidth: .infinity, alignment: .center)
 
             Button(action: openSoundSettings) {
                 Image(systemName: "airplayaudio")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color(white: 0.56))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 38, height: 36)
             }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 36))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 40))
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(height: 34)
+        .frame(height: 38)
     }
 
     // MARK: - Lyric line (실제 Enhanced LRC 단어 타임스탬프가 있으면 단어별 강조)
