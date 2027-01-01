@@ -711,7 +711,8 @@ final class NotchController: ObservableObject {
                 self.lyricExtraInPanel = extra
                 // v2.5.3 — 창은 이미 고정 프레임(펼친 카드를 담을 만큼 넉넉)이라 리사이즈하지 않는다.
                 self.lastInsideExpanded = Date()
-                // 펼침 첫 순간에만 3pt 모션 블러를 넣고, 0.14초 ease-out으로 0pt까지 걷어 초점이 맞는다.
+                // v2.5.4 — 펼침 시작과 같은 순간에 7.5pt 모션 블러를 즉시 넣고, 아래 blur 작업이 0.28초 ease-out으로 0pt까지 걷는다.
+                // (여기서 0으로 되돌리지 않는다 — expandBlur를 0으로 만지는 곳은 blur 작업 · collapse · hidePanel 뿐)
                 self.expandBlur = NotchMotion.expandBlurRadius
                 // 앨범 아트·스펙트럼·제목·아티스트·재생바·컨트롤·카드 껍데기 모두 이 하나의 스프링을 같이 쓴다.
                 withAnimation(NotchMotion.expand) {
@@ -1067,7 +1068,8 @@ final class NotchController: ObservableObject {
     }
 
     /// v2.4.4 — 마우스가 노치 위로 "새로" 들어온 순간(false→true) `.normal` 모드에서만
-    /// 0.18초 디바운스로 `NSHapticFeedbackManager` `.levelChange` 틱을 한 번 올린다 (v2.5.2 — .alignment보다 또렷하고 묵직한 포스터치).
+    /// 0.18초 디바운스로 강한 트랙패드 햅틱(호버 = 0.85 × strength · 12ms)을 한 번 올린다 (v2.5.4).
+    /// 강한 햅틱이 꺼져 있거나 Force Touch 액추에이터를 못 열면 순정 `.levelChange`로 자동 대체한다.
     /// 가장자리에서 살짝 들락날락해도 0.18초 안에는 다시 울리지 않는다.
     private func setHovered(_ inside: Bool, at now: Date) {
         guard isHovered != inside else { return }
@@ -1075,7 +1077,7 @@ final class NotchController: ObservableObject {
         guard inside, windowMode == .normal else { return }
         guard now.timeIntervalSince(lastHoverEnterHapticAt) >= Self.hoverHapticCooldown else { return }
         lastHoverEnterHapticAt = now
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        StrongHapticEngine.shared.thump(kind: .hover)
     }
 
     private func startClickMonitors() {
@@ -1134,7 +1136,8 @@ final class NotchController: ObservableObject {
         guard isInsideNotchPill(mouse) else { return }
         let action = settings.notchForceClickAction
         guard action != .none else { return }
-        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        // v2.5.4 — 강한 트랙패드 햅틱(포스 클릭 = 1.0 × strength · 18ms), 실패 시 순정 .levelChange로 자동 대체.
+        StrongHapticEngine.shared.thump(kind: .forceClick)
         performForceClickAction(action)
         AppLogger.shared.log("노치 세게 클릭(stage 1→2) → \(action.label)")
     }

@@ -73,6 +73,16 @@ final class SettingsStore: ObservableObject {
     @Published var timerChimeEnabled: Bool { didSet { defaults.set(timerChimeEnabled, forKey: SettingsKey.timerChimeEnabled) } }
     /// 노치 상단 이음새 스타일 (v2.5.2 — 기본 부드러운 역라운드).
     @Published var notchTopCornerStyle: NotchTopCornerStyle { didSet { defaults.set(notchTopCornerStyle.rawValue, forKey: SettingsKey.notchTopCornerStyle) } }
+    /// 강한 트랙패드 햅틱 — MultitouchSupport Force Touch 액추에이터 (v2.5.4 — 기본 켜짐).
+    @Published var strongHapticsEnabled: Bool { didSet { defaults.set(strongHapticsEnabled, forKey: SettingsKey.strongHapticsEnabled) } }
+    /// 강한 햅틱 세기 (0.2…1.0, 기본 1.0 — 하드웨어 안전 상한 1.0으로 항상 클램프).
+    @Published var hapticStrength: Double {
+        didSet {
+            let clamped = min(1.0, max(0.2, hapticStrength))
+            if clamped != hapticStrength { hapticStrength = clamped }
+            defaults.set(clamped, forKey: SettingsKey.hapticStrength)
+        }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -116,6 +126,8 @@ final class SettingsStore: ObservableObject {
         timerNotificationEnabled = defaults.object(forKey: SettingsKey.timerNotificationEnabled) as? Bool ?? true
         timerChimeEnabled = defaults.object(forKey: SettingsKey.timerChimeEnabled) as? Bool ?? true
         notchTopCornerStyle = NotchTopCornerStyle(rawValue: defaults.string(forKey: SettingsKey.notchTopCornerStyle) ?? "") ?? .smooth
+        strongHapticsEnabled = defaults.object(forKey: SettingsKey.strongHapticsEnabled) as? Bool ?? true
+        hapticStrength = min(1.0, max(0.2, defaults.object(forKey: SettingsKey.hapticStrength) as? Double ?? 1.0))
     }
 
     var customColor: Color {

@@ -185,7 +185,7 @@ struct NotchRootView: View {
             ZStack(alignment: .topLeading) {
                 // 펼친 카드 내용은 항상 마운트한 채 알약 마스크로만 드러낸다.
                 // (if expanded로 뷰를 갈아 끼우지 않아 접힐 때 내용이 뚝 끊기지 않는다)
-                // v2.3: 펼칠 때만 순간적으로 3pt → 0pt 모션 블러(0.14초 ease-out)가 초점이 맞춰지듯 걷힌다.
+                // v2.5.4: 펼칠 때만 7.5pt → 0pt 모션 블러(0.28초 ease-out)가 초점이 맞춰지듯 걷힌다.
                 // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
                 NotchExpandedView(controller: controller, settings: settings, engine: engine,
                                   spectrum: spectrum, timer: timer, clockApp: clockApp,

@@ -42,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         timer: timer, clockApp: clockApp)
         // v2.4.3 — Force Click 압력 단계 공유 감시자 (노치 세게 클릭 동작 · 진행 막대 정밀 스크럽)
         ForceTouchMonitor.shared.start()
+        // v2.5.4 — 강한 트랙패드 햅틱(MultitouchSupport Force Touch 액추에이터) 설정 반영
+        StrongHapticEngine.shared.configure(enabled: settings.strongHapticsEnabled, strength: settings.hapticStrength)
         liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
@@ -202,6 +204,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.$clockAppSyncEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] on in
             Task { @MainActor [weak self] in self?.clockApp.setEnabled(on) }
         }.store(in: &cancellables)
+
+        // v2.5.4 — 강한 햅틱 토글·세기 → StrongHapticEngine(안전 상한 1.0)
+        settings.$strongHapticsEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                StrongHapticEngine.shared.configure(enabled: on, strength: self.settings.hapticStrength)
+            }
+        }.store(in: &cancellables)
+        settings.$hapticStrength.receive(on: RunLoop.main).sink { [weak self] strength in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                StrongHapticEngine.shared.configure(enabled: self.settings.strongHapticsEnabled, strength: strength)
+            }
+        }.store(in: &cancellables)
     }
 
     // MARK: - 앱 수명
@@ -230,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ForceTouchMonitor.shared.stop()
         lockCard.shutdown()
         notch.shutdown()
+        StrongHapticEngine.shared.shutdown()
         statusBar?.setVisible(false)
     }
 

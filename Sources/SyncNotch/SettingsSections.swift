@@ -821,6 +821,28 @@ struct GeneralSectionView: View {
                 }
             }
 
+            // v2.5.4 — 강한 트랙패드 햅틱 (MultitouchSupport Force Touch 액추에이터)
+            SettingsCard {
+                SettingsCardTitle(title: "트랙패드 햅틱", systemImage: "hand.tap.fill")
+                SettingsToggleRow(
+                    title: "강한 햅틱 (물리 강도 1.0)",
+                    subtitle: "노치에 마우스를 올릴 때·세게 클릭할 때·진행 막대 감도가 바뀔 때 macOS 기본 촉각보다 훨씬 또렷하고 묵직한 트랙패드 클릭을 울려요. 끄면 기존 순정 촉각(.levelChange)으로 돌아가요.",
+                    isOn: $settings.strongHapticsEnabled
+                )
+                HapticStrengthSlider(settings: settings)
+                HStack(spacing: 8) {
+                    SettingsButton(title: "햅틱 테스트", systemImage: "hand.tap.fill", prominent: true) {
+                        // 호버(0.85×) → 잠시 뒤 포스 클릭(1.0×)을 바로 느껴 본다.
+                        StrongHapticEngine.shared.thump(kind: .hover)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            StrongHapticEngine.shared.thump(kind: .forceClick)
+                        }
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("호버 0.85×·12ms · 미세 틱 0.65×·8ms · 포스 클릭 1.0×·18ms — 모터 출력은 항상 1.0 이하로 클램프돼요. Force Touch 트랙패드가 없거나 액추에이터를 열지 못하면 자동으로 순정 촉각으로 대체해요.")
+            }
+
             // v2.4.3 — 노치 세게 클릭(Force Click) 동작 선택
             SettingsCard {
                 SettingsCardTitle(title: "노치 세게 클릭 (Force Click)", systemImage: "hand.tap.fill")
@@ -1016,6 +1038,31 @@ struct EdgeGlowCustomColorRow: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
         }
+    }
+}
+
+/// 강한 트랙패드 햅틱 세기 슬라이더 (v2.5.4 — 0.2…1.0, 기본 1.0, 상한 1.0 고정).
+struct HapticStrengthSlider: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("햅틱 강도")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(width: 78, alignment: .leading)
+            Slider(value: $settings.hapticStrength, in: 0.2...1.0, step: 0.05)
+                .controlSize(.small)
+                .tint(Color.syncMint)
+            Text(String(format: "%.2fx", settings.hapticStrength))
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 46, alignment: .trailing)
+            SettingsButton(title: "최대 1.0", systemImage: "arrow.uturn.backward", enabled: abs(settings.hapticStrength - 1.0) > 0.001) {
+                settings.hapticStrength = 1.0
+            }
+        }
+        .opacity(settings.strongHapticsEnabled ? 1 : 0.45)
     }
 }
 

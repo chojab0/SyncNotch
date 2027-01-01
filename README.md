@@ -26,6 +26,18 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 💥 v2.5.4 — 강한 트랙패드 햅틱(물리 강도 1.0) + 펼침 모션 블러 7.5pt
+
+1. **강한 트랙패드 햅틱** (`StrongHapticEngine.swift` · `SettingsStore.swift` · `Constants.swift` · `NotchController.swift` · `NotchStyle.swift` · `LockScreenNowPlayingView.swift` — "햅틱 더 세게")
+   - `MultitouchSupport.framework`의 Force Touch 액추에이터를 `dlopen`/`dlsym`으로 동적 로드(`MTActuatorCreateFromDeviceID` · `MTActuatorOpen` · `MTActuationCreateFromDictionary` · `MTActuatorActuate` · `MTActuatorClose`)해 macOS 기본 `NSHapticFeedbackManager`보다 또렷하고 묵직한 물리 클릭을 울려요.
+   - **호버** 0.85×·12ms · **미세 틱** 0.65×·8ms · **포스 클릭** 1.0×·18ms — 모터 출력은 항상 **1.0 이하**로 클램프(사용자 세기 0.2…1.0), 연속 구동은 30ms 간격 제한.
+   - 트랙패드가 없거나 액추에이터를 열지 못하거나 반환값이 0이 아니면 순정 `.levelChange`로 **자동 대체**(크래시 없음), 앱 종료 시 `shutdown()`이 `MTActuatorClose`로 핸들을 닫아요.
+   - 설정 → 일반 → **트랙패드 햅틱**: 강한 햅틱 켜기/끄기(기본 켜짐) · 햅틱 강도 슬라이더(0.2…1.0, 기본 1.0) · **햅틱 테스트** 버튼(호버 → 포스 클릭).
+2. **펼침 모션 블러가 눈에 보이게** (`NotchStyle.swift` · `NotchController.swift` — "그리고 블러는 안돼네 / 그 확장할때")
+   - `NotchMotion.expandBlurRadius` **3 → 7.5pt**, `expandFocusBlur` **0.14 → 0.28초 easeOut**. 펼침이 시작되는 그 순간 `expandBlur = 7.5`를 동기로 바로 넣고 0.28초 동안 0pt로 걷어요. 접힘 블러는 항상 0pt.
+
+---
+
 ## 🩹 v2.5.3 수정 — 잠금 오탐 제거 + 해제 아이콘 클리핑 + 지문/비밀번호 순서 + 고정 패널(들뜸 제거)
 
 1. **잠그자마자 가짜 "지문 틀림" 제거** (`LockScreenManager.swift` — "이거 잠구고 나니깐 처음에 아무것도 안했는데 지문 틀렸다고 뜸")

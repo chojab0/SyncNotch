@@ -502,11 +502,11 @@ private struct LockCapsuleBar: View {
         }
     }
 
-    /// 감도 단계가 바뀌는 순간 한 번만 .levelChange 촉각 틱 (v2.5.2 — 더 또렷하고 묵직하게).
+    /// 감도 단계가 바뀌는 순간 한 번만 강한 트랙패드 햅틱 틱 (v2.5.4 — MultitouchSupport Force Touch 액추에이터, 실패 시 순정 .levelChange로 자동 대체).
     private func applyScrubTier(_ tier: FineScrubTier) {
         guard tier != scrubTier else { return }
         scrubTier = tier
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        StrongHapticEngine.shared.thump(kind: .scrubTick)
     }
 
     private func tooltipCenterX(width w: CGFloat, clamped: CGFloat) -> CGFloat {
