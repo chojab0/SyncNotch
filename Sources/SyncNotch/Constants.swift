@@ -1,0 +1,84 @@
+import Foundation
+
+/// 앱 전체에서 쓰는 고정값과 경로.
+enum Constants {
+    static let appName = "SyncNotch"
+    static let appVersion = "1.0.0"
+    static let bundleIdentifier = "com.chojab.syncnotch"
+
+    /// 가사 캐시 버전 (LyricLine.words 확장 포함).
+    static let cacheVersion = 5
+
+    /// Apple Music 재생 정보 폴링 주기(초).
+    static let refreshPeriod: Double = 1.0
+
+    /// 로컬 타임라인 보간 틱(초) — 20fps.
+    static let tickInterval: Double = 0.05
+
+    /// 노치 레이아웃 기본값 (실제 값은 NotchGeometry가 화면에서 계산).
+    static let wingWidth: CGFloat = 40
+    static let expandedWidth: CGFloat = 424
+    static let panelHeightBase: CGFloat = 158
+    static let panelLyricExtra: CGFloat = 28
+    static let lyricBarHeight: CGFloat = 34   // 간격 6 + 알약 28
+    static let shadowMargin: CGFloat = 28
+
+    // MARK: - 데이터 폴더 (~/.syncnotch)
+    static let dataDirectory: URL = {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".syncnotch", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    static let cacheDirectory: URL = {
+        let url = dataDirectory.appendingPathComponent("cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    static let catalogCacheDirectory: URL = {
+        let url = cacheDirectory.appendingPathComponent("catalog", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    static let artworkCacheDirectory: URL = {
+        let url = cacheDirectory.appendingPathComponent("artwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    static let logDirectory: URL = {
+        let url = dataDirectory.appendingPathComponent("logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    /// 앨범 아트 배경화면 임시 파일 (macOS 권장 캐시 위치).
+    static let wallpaperDirectory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
+        let url = base.appendingPathComponent("SyncNotch", isDirectory: true)
+            .appendingPathComponent("wallpapers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    static let wallpaperOriginalsKey = "SyncNotch.wallpaperOriginals.v1"
+}
+
+/// UserDefaults 키.
+enum SettingsKey {
+    static let showNotch = "showNotch"
+    static let showLyricBar = "showLyricBar"
+    static let hudEnabled = "hudEnabled"
+    static let lockScreenMode = "lockScreenMode"
+    static let expandOnHover = "expandOnHover"
+    static let spectrumEnabled = "spectrumEnabled"
+    static let realAudioEnabled = "realAudioEnabled"
+    static let colorMode = "spectrumColorMode"
+    static let customColorHex = "spectrumCustomColorHex"
+    static let wallpaperSync = "wallpaperSyncEnabled"
+    static let menuBarIcon = "menuBarIconEnabled"
+}

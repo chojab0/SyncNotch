@@ -1,0 +1,176 @@
+# 🖤 SyncNotch — 맥북 노치 다이나믹 아일랜드 앱 (Apple Music · 실시간 가사 · 스펙트럼)
+
+준우의 **맥북프로 14(Apple Silicon, macOS 27.3)** 를 위한 Apple 네이티브 노치 앱.
+Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**처럼 펼쳐지고, 앨범 아트·실시간 싱크 가사·6캡슐 스펙트럼이 노치에 자연스럽게 붙는다.
+
+- SwiftUI + AppKit, 외부 패키지 0개, **macOS 14.0+**
+- XcodeGen `project.yml` → GitHub Actions(`macos-latest`, Xcode 26.6)에서 **ad-hoc 서명된 `.app`** 빌드
+- **일반 앱(Dock + 설정 창)** 으로 동작 (`LSUIElement = false`). 창을 닫아도 노치는 백그라운드에서 계속 돌고, Dock 아이콘을 누르면 설정 창이 다시 열린다. 메뉴 막대 아이콘은 기본 OFF(설정에서 켤 수 있음).
+
+---
+
+## ⚡ 설치 & 첫 실행 (30초)
+
+1. `SyncNotch.zip`을 다운로드 · 더블클릭해서 압축을 푼다 → **`SyncNotch.app`** 이 나온다.
+2. `SyncNotch.app`을 **`/Applications` 폴더로 드래그**한다. (로그인 시 자동 실행이 가장 안정적으로 동작한다)
+3. 처음 한 번만 Gatekeeper 통과:
+   - 앱을 더블클릭했을 때 "확인되지 않은 개발자" 경고가 뜨면 → **시스템 설정 → 개인정보 보호 및 보안 → 보안 → "확인 없이 열기"** → 비밀번호 입력 → 다시 열기.
+   - 또는 터미널에서 한 줄:
+     ```bash
+     xattr -cr /Applications/SyncNotch.app && open /Applications/SyncNotch.app
+     ```
+4. Apple Music에서 노래를 재생한다. 처음에는 macOS가 **"SyncNotch이(가) Music을 제어하려고 합니다"** 팝업을 띄운다 → **확인**.
+5. 노치 왼쪽에 앨범 아트, 오른쪽에 스펙트럼이 뜨고, 노치에 마우스를 올리거나 클릭하면 카드가 펼쳐진다. 바깥을 클릭하면 접힌다.
+
+> 이 앱은 Apple 개발자 인증서가 없는 **ad-hoc 서명** 빌드라, 업데이트할 때마다 Music 제어 권한을 한 번 더 물을 수 있어. **확인**만 눌러 주면 돼.
+
+---
+
+## 🖥 동작 & 기능
+
+### 1. 다이나믹 아일랜드 노치
+- MacBook Pro 14의 실제 노치(`safeAreaInsets.top` + `auxiliaryTopLeftArea/RightArea`)에 맞춰 위는 화면에 flush, 아래 모서리만 둥근 순수 `#000000` 모양. 노치가 없는 외부 모니터에서는 상단 중앙 알약으로 대체된다.
+- **접힌 상태**: 왼쪽 22pt 앨범 아트 썸네일 + 오른쪽 작은 6캡슐 스펙트럼. 설정에서 켜면 노치 바로 아래에 **실시간 싱크 가사 한 줄** 알약이 크로스페이드로 표시된다.
+- **펼친 상태** (호버 또는 클릭) — 아이폰 다이나믹 아일랜드 Now Playing 레이아웃 그대로:
+  - 왼쪽 **56pt 둥근 앨범 아트** (`cornerRadius 12 continuous`)
+  - 가운데 **굵은 흰색 곡 제목** + **회색(`#8E8E93`) 아티스트**
+  - 오른쪽 **6캡슐 스펙트럼** (가장자리 낮고 가운데 높은 대칭, 3pt 캡슐, 앨범 표지 색 그라데이션)
+  - 가운데 줄: `0:19` · **두꺼운 캡슐 진행 막대**(호버/드래그하면 6.5pt → 9pt로 살짝 두꺼워짐, 드래그 탐색 가능) · `-3:44`
+  - 아래 줄: `star` · `backward.fill` · `pause.fill/play.fill` · `forward.fill` · `airplayaudio` — 5개가 균등 배치
+  - `star` → Apple Music 좋아요(loved) 토글, `airplayaudio` → 사운드 출력 설정 열기
+  - 설정에서 가사 한 줄이 켜져 있으면 카드 맨 아래에 조용히 한 줄 더 붙는다.
+- **Apple 풍 모션**:
+  - 펼침 `.spring(response: 0.44, dampingFraction: 0.78)` / 접힘 `.spring(response: 0.34, dampingFraction: 0.86)` — 살짝 탄성 있는 다이나믹 아일랜드 느낌
+  - 내용은 `0.94` 스케일 + 블러 + 페이드로 스태거드 등장
+  - 모든 버튼에 `AppleBounceButtonStyle`(누르면 0.84 스케일 + 흰색 14% 원형 하이라이트, 떼면 스프링 바운스)
+  - Play↔Pause · Star 토글은 `.contentTransition(.symbolEffect(.replace))`, 이전/다음 곡은 ±3pt 넛지, 별은 누를 때 팝
+
+### 2. Apple Music 실시간 연동 + 진짜 싱크 가사
+- `AMDiscordRP`에서 검증된 로직을 그대로 가져왔다:
+  - `NSAppleScript`로 1초마다 재생 상태·곡·아티스트·앨범·길이·재생 위치·좋아요를 읽고, `com.apple.Music.playerInfo` 분산 알림이 오면 즉시 갱신
+  - MediaRemote 보조 폴백 (AppleScript가 곡을 못 읽을 때만)
+  - 20fps 로컬 타임라인 보간 — 가사가 끊기거나 늦게 튀지 않는다
+- **가사 검색**: `LRCLIB` (제목·아티스트·길이 ±5초·버전 태그 검증) → `NetEase Cloud Music` → `iTunes 영문 제목 폴백` → 다시 LRCLIB/NetEase. 결과는 `~/.syncnotch/cache/`에 캐시.
+- **가짜 단어 타이밍 없음**: 줄 타임스탬프만 있는 LRC는 부드러운 줄 크로스페이드로만 전환한다. **Enhanced LRC(`<mm:ss.xx>`) 단어 타임스탬프가 실제로 있을 때만** 단어별 강조.
+- **앨범 아트**: Music.app 현재 곡의 앨범 아트 원본 → 없으면 iTunes Search API의 **600×600** 커버. 메모리 + `~/.syncnotch/artwork/` 디스크 캐시.
+
+### 3. 6캡슐 스펙트럼 + 색상 모드
+- **색상 모드** (설정 → 스펙트럼 & 색상):
+  - **앨범 표지 색 자동**: 600×600 표지를 28×28로 다운샘플링해 12개 색상(hue) 구간을 채도·밝기 가중으로 집계 — 어둡고 칙칙한 검정·회색은 제외하고 선명한 두 색을 뽑아 위→아래 그라데이션으로 쓴다. 표지가 바뀌면 색도 바로 바뀐다.
+  - **직접 지정**: 화이트 · 민트(`#34F5A5`) · 블루 · 인디고 · 핑크 · 오렌지 프리셋 스와치 + 네이티브 `ColorPicker`
+- **실시간 시스템 오디오 반응** (기본 OFF):
+  - 켜면 **ScreenCaptureKit 오디오 전용 `SCStream`** 으로 시스템 소리를 받아 **Accelerate vDSP FFT(2048)** → 6개 로그 밴드(45Hz~9kHz)로 분석한다. 이때 macOS가 "시스템 오디오 녹음" 권한을 물어본다.
+  - 권한이 없거나 실패하면 **Apple Music 재생 상태에 맞춘 부드러운 재생 반응 애니메이션**으로 자동 대체된다: 재생 중일 때만 유기적으로 움직이고, 일시정지하면 조용히 가라앉는다.
+  - 정직하게: 이 기능은 *시스템 오디오 캡처* 권한이 필요하고, 켜지 않아도 스펙트럼은 항상 재생 반응으로 살아 있다.
+
+### 4. 잠금 화면 — Glance 양보 or 잠금화면 노치 UI
+- 설정 → 잠금화면에서 선택:
+  - **숨김 (Glance 양보)**: `com.apple.screenIsLocked`가 오면 노치 창을 완전히 숨겨 Glance와 겹치지 않는다. (화면 잠자기 중에도 숨김)
+  - **잠금화면 노치 UI** (기본): 잠금 중 노치에 연출을 띄운다.
+    - 왼쪽: `lock.fill` → 해제 시 `lock.open.fill` (SF Symbols replace + bounce)
+    - 오른쪽: **Touch ID 사용 가능 기기**(`LAContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics)`)면 Apple Duo에서 영감을 받은 **지문 스캔 동심원 펄스**(`touchid` 심볼), Touch ID가 없으면 **`@ # $ % ^ & ! *` 비밀번호 마스크 글리프**가 슬롯을 하나씩 번갈아 페이드 인/아웃
+    - 해제(`screenIsUnlocked`) 순간: 글로우 링이 퍼지고, 다이나믹 아일랜드식 스케일 바운스(1.05 → 1.03 → 1.0), 민트 `checkmark.circle.fill` 체크 플래시 → 부드럽게 접혀 평소 노치로 복귀
+  - **설정 창 / (선택) 메뉴 막대에 미리보기 버튼 2개**: `잠금화면 Touch ID 미리보기`, `잠금화면 비밀번호 미리보기` — 약 2.5초 잠금 상태 → 해제 애니메이션 → 접힘.
+  - **솔직한 한계**: 실제 잠금 화면에서 SyncNotch는 창 레벨을 `screenSaver + 1`로 올리고 `[.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`로 띄우려 시도하지만, macOS가 잠금 화면 보안 창을 더 위에 가리면 보이지 않을 수 있다. 실제 표시는 맥북에서 직접 확인이 필요하다 — 미리보기로 연출은 언제든 확인 가능.
+
+### 5. 음량 · 밝기 + 노치 HUD
+- **음량**: CoreAudio HAL (`kAudioHardwareServiceDeviceProperty_VirtualMainVolume`, 실패 시 `kAudioDevicePropertyVolumeScalar`/Mute 폴백) — 별도 권한 없음. 음소거 토글 포함.
+- **밝기**: `DisplayServices.framework`를 `dlopen`/`dlsym`으로 동적 로드(`DisplayServicesGetBrightness`/`SetBrightness`) — 프레임워크 링크 없음, 내장 Apple Silicon 디스플레이에서 동작, 외부 모니터면 슬라이더가 안내 문구로 바뀐다.
+- 설정 창의 **음량 & 밝기** 섹션에 라이브 슬라이더.
+- **노치 음량·밝기 HUD** (기본 ON): 시스템 음량·음소거·밝기가 바뀌면(키보드 밝기/음량 키 포함) 노치 아래에 슬림한 캡슐 HUD가 1.6초간 나타났다 스르륵 사라진다. 노치가 펼쳐져 있거나 잠금/숨김 상태면 방해하지 않도록 뜨지 않는다.
+- 정직하게: macOS 기본 시스템 HUD를 끄거나 가리지 않는다. 미디어 키를 가로채는 데 손쉬운 사용 권한이 필요하고 macOS 정책상 막히는 경우가 있어, 대신 바뀐 값을 감지해 노치 HUD로 보여 준다.
+
+### 6. 키보드 청소 잠금 (`KeyboardCleanTool` 대체)
+- 전체 화면 어두운 오버레이 + 큰 `keyboard` 아이콘.
+- **권한 없이도 동작**: 오버레이 창이 키 윈도우가 되어 일반 키 입력을 삼킨다(`KeyCaptureNSView`, `performKeyEquivalent` 포함).
+- **완전 잠금** (손쉬운 사용 권한이 있을 때 자동 활성): `CGEvent` 탭으로 `Cmd+Tab` 같은 단축키까지 차단.
+- **절대 잠기지 않는 안전장치**:
+  - 중앙 버튼을 **1.6초 길게 누르기** → 해제 (진행 링)
+  - **Esc를 1.5초 길게 누르기** → 해제
+  - **`Cmd + Option + Esc`는 항상 통과** (시스템 Force Quit 창이 뜸)
+- 설정 창 / (선택) 메뉴 막대에서 시작.
+
+### 7. 로그인 시 자동 실행 (Launch at Login)
+- 설정 → 일반의 **"로그인 시 자동 실행"** 토글 하나로 동작:
+  1. `SMAppService.mainApp.register()` (macOS 13+)를 먼저 시도하고 실제 `status`를 표시한다 (`.enabled` → "시스템 로그인 항목으로 등록됨").
+  2. ad-hoc 서명 빌드에서 macOS가 거부하거나 `.requiresApproval`로 끝나면 → 자동으로 **`~/Library/LaunchAgents/com.chojab.syncnotch.plist`** 방식으로 폴백 등록한다 (`launchctl enable/bootstrap`, 앱 위치가 바뀌면 plist 경로 자동 갱신). 실행 중 중복 인스턴스는 PID 가드로 즉시 종료.
+- "로그인 항목 설정 열기" 버튼으로 `시스템 설정 → 일반 → 로그인 항목`을 바로 열 수 있다.
+- 앱을 `/Applications`에 두는 게 가장 안정적이다.
+
+### 8. 앨범 아트 배경화면 (기본 OFF)
+- 설정 → 배경화면의 **"앨범 아트 앰비언트 배경화면"** 을 켜면, 곡이 바뀔 때마다 앨범 표지로 **화면 해상도의 흐릿한 배경화면 PNG**를 만든다: CoreImage로 화면을 채우게 확대 → 대형 가우시안 블러 → 채도/밝기 보정 → 비네트. 앨범 아트가 없으면 팔레트 그라데이션으로 대체.
+- 파일은 `~/Library/Caches/SyncNotch/wallpapers/`에만 쓰고, 새 곡이 오면 이전 파일을 지운다.
+- **원래 배경화면은 화면별로 저장**해 두고, 토글을 끄거나 앱을 종료하면 그대로 복원한다.
+- **잠금화면 배경화면**: macOS는 보통 바탕화면 이미지를 잠금화면에도 그대로 따라 보여 준다(시스템 설정에서 공간 사진·동영상 등으로 따로 덮지 않은 경우). 잠금화면 위 실시간 가사·잠금화면 전용 배경 교체는 macOS 보안 정책상 일반 앱이 할 수 없어서, 비공개 해킹 없이 공개 API만 사용한다.
+
+### 9. 선택형 메뉴 막대 아이콘 (기본 OFF)
+- 설정 → 일반 → **"메뉴 막대 아이콘 표시"** 를 켜면 메뉴 막대에서 노치 표시/가사 한 줄/HUD/잠금 화면 모드/미리보기/키보드 청소/로그인 시 자동 실행을 빠르게 켜고 끌 수 있다.
+- 기본은 꺼짐 — SyncNotch는 Dock과 설정 창이 있는 **일반 앱**으로 동작한다. 설정 창을 닫아도 노치는 계속 돈다. `Cmd + ,` 또는 Dock 아이콘 클릭으로 다시 연다.
+
+---
+
+## 🗂 구조
+
+```
+sync-notch-mac/
+├─ project.yml                      XcodeGen (macOS 14.0+, com.chojab.syncnotch, LSUIElement=false)
+├─ Support/Info.plist               Music 자동화 · 시스템 오디오 캡처 안내 문구
+├─ Resources/Assets.xcassets/       AppIcon (10종) · AccentColor(#34F5A5)
+├─ scripts/make_icon.py             앱 아이콘 생성기 (1024 스쿼클 + 노치 + 스펙트럼)
+├─ .github/workflows/build-syncnotch.yml   macOS 빌드 → ad-hoc 서명 → SyncNotch-mac.zip
+└─ Sources/SyncNotch/
+   ├─ SyncNotchApp.swift · AppDelegate.swift      진입점(단일 인스턴스) · 메뉴 · Combine 배선
+   ├─ NotchGeometry.swift · NotchController.swift  노치 치수/프레임 · 패널 창 · 호버/클릭 · 잠금 레벨
+   ├─ NotchRootView.swift                          루트 + 접힌 노치(아트/스펙트럼) + 가사 알약
+   ├─ NotchExpandedView.swift · NotchStyle.swift   다이나믹 아일랜드 카드 · 모양/버튼/슬라이더/스펙트럼
+   ├─ LockScreenManager.swift · LockScreenNotchView.swift  잠금 이벤트 · 지문/비밀번호 연출 · 미리보기
+   ├─ HUDWindowController.swift                    노치 음량·밝기 HUD 토스트
+   ├─ PlayerEngine.swift · MusicMonitor.swift · MusicController.swift · MediaRemoteFallback.swift
+   ├─ LyricsService.swift · LrcParser.swift(Enhanced LRC) · LyricMatcher.swift · LyricTimeline.swift
+   ├─ LyricsCache.swift · ITunesCatalog.swift · ArtworkLoader.swift · AlbumPalette.swift · HTTP.swift
+   ├─ SpectrumEngine.swift · SystemAudioSpectrumAnalyzer.swift  재생 반응 + SCStream FFT 6밴드
+   ├─ SystemControls.swift                         CoreAudio 볼륨/음소거 + DisplayServices 밝기 + HUD 감지
+   ├─ LaunchAtLoginManager.swift                   SMAppService + LaunchAgent 폴백
+   ├─ KeyboardCleanController.swift                오버레이 + KeyCapture + CGEvent 탭 + Esc/버튼 길게
+   ├─ WallpaperSyncController.swift                앨범 아트 앰비언트 배경화면 + 원본 복원
+   ├─ SettingsStore.swift · SettingsWindowController.swift · SettingsRootView.swift · SettingsSections.swift
+   ├─ StatusBarController.swift                    선택형 메뉴 막대 아이콘
+   ├─ Constants.swift · Models.swift · Logger.swift
+```
+
+## 🔐 권한 정리 (정직하게)
+
+| 권한 | 언제 묻나 | 없으면 |
+|---|---|---|
+| **자동화 → Music** | 첫 실행 직후 Apple Music 정보를 읽을 때 | 곡 정보·가사가 안 떠요 → 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 SyncNotch → Music 켜기 |
+| **손쉬운 사용(Accessibility)** | 설정 → 일반 → 키보드 청소 "권한 요청"을 누를 때만 | 키보드 청소는 여전히 일반 키 입력 차단으로 동작. `Cmd+Tab` 같은 단축키 차단(완전 잠금)만 빠짐 |
+| **화면 · 시스템 오디오 녹음** | 설정 → 스펙트럼 → "실시간 시스템 오디오 반응"을 켤 때만 | 재생 반응 애니메이션 스펙트럼으로 자동 대체 |
+
+그 밖의 기능(음량·밝기·잠금화면 연출·HUD·배경화면·로그인 시 자동 실행)은 추가 권한 없이 동작한다.
+
+## 🔧 문제 해결
+
+- **노치가 안 보여요**: 설정 → 일반 → "노치 표시" 확인. 노치 없는 외부 모니터에선 상단 중앙 알약으로 뜬다.
+- **곡 정보가 안 떠요**: 시스템 설정 → 개인정보 보호 및 보안 → 자동화 → SyncNotch → Music 켜짐 확인. macOS 26 일부 환경에서 보관함에 없는 스트리밍 곡은 AppleScript가 정보를 거부할 수 있다(MediaRemote 폴백 시도). 곡을 보관함에 추가하면 안정적.
+- **가사를 못 찾아요**: 설정 → 음악 & 가사 → "가사 새로고침". 그래도 없으면 그 곡이 LRCLIB·NetEase에 없는 것.
+- **스펙트럼이 잘 안 움직여요**: 실시간 오디오 반응은 꺼져 있으면 재생 중일 때만 움직인다. 일시정지하면 조용히 가라앉는 게 정상.
+- **잠금화면에서 안 보여요**: macOS 보안 정책에 따라 실제 잠금 화면에서는 가려질 수 있다. 미리보기 버튼으로 연출을 확인하고, 겹침이 싫으면 "숨김 (Glance 양보)" 선택.
+- **자동 실행이 안 돼요**: 앱을 `/Applications`로 옮긴 뒤 토글을 껐다 켜기. 설정 창의 상태 문구 확인.
+- **로그**: `~/.syncnotch/logs/app.log`
+
+## 🧪 빌드
+
+- GitHub Actions: `main`에 푸시하면 `Build SyncNotch (macOS ad-hoc app)` 워크플로가 `SyncNotch.app`을 빌드 → `codesign --force --deep --sign -` → `SyncNotch-mac.zip` 아티팩트 업로드.
+- 로컬(Mac + Xcode 26.6 + XcodeGen):
+  ```bash
+  brew install xcodegen
+  xcodegen generate --spec project.yml
+  xcodebuild -project SyncNotch.xcodeproj -scheme SyncNotch -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build build
+  ```
+- macOS 27 Command Line Tools의 `libSwiftUIMacros.dylib` 오류를 피하려고 **Xcode(26.6) 빌드**를 사용한다. `@State`는 화면 로컬 상태에만 최소한으로 쓰고, 공유 상태는 전부 `@StateObject`/`@ObservedObject` + `ObservableObject`/@Published 로 관리한다.
+
+## ⚠️ 맥에서 직접 확인해야 하는 것 (Linux 제작 환경에서 검증 못 함)
+- 실제 Xcode 26.6 컴파일(CI에서 확인)과 실기기 실행
+- MacBook Pro 14 노치 정렬(노치 폭/높이·메뉴 막대 간섭), 펼침/접힘 애니메이션 느낌
+- 실제 잠금 화면에서의 표시 여부, Glance와의 겹침
+- Apple Music 자동화 권한/곡 정보, 실시간 시스템 오디오 권한 흐름, DisplayServices 밝기, 배경화면 적용·복원

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ko</string>
+    <key>CFBundleDisplayName</key>
+    <string>SyncNotch</string>
+    <key>CFBundleExecutable</key>
+    <string>SyncNotch</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.chojab.syncnotch</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>SyncNotch</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Apple Music에서 지금 재생 중인 곡·재생 위치를 읽고, 재생/탐색/좋아요를 제어하려고 합니다.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>실시간 시스템 오디오 반응(스펙트럼)을 켰을 때 재생 중인 소리를 FFT로 분석하려고 합니다.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Personal build for 준우 (SyncNotch)</string>
+</dict>
+</plist>

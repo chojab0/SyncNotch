@@ -1,0 +1,166 @@
+import Foundation
+import AppKit
+
+/// Apple Music에서 읽어 온 현재 재생 정보.
+struct TrackInfo: Equatable, Sendable {
+    var name: String = ""
+    var artist: String = ""
+    var album: String = ""
+    var duration: Double = 0
+    var position: Double = 0
+}
+
+/// MusicMonitor가 돌려주는 폴링 결과.
+struct MusicSnapshot: Equatable, Sendable {
+    enum PlayState: String, Sendable {
+        case playing
+        case paused
+        case stopped
+    }
+
+    var state: PlayState = .stopped
+    var name: String = ""
+    var artist: String = ""
+    var album: String = ""
+    var duration: Double = 0
+    var position: Double = 0
+    var loved: Bool = false
+
+    var track: TrackInfo {
+        TrackInfo(name: name, artist: artist, album: album, duration: duration, position: position)
+    }
+
+    var isActive: Bool {
+        state != .stopped && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var trackKey: String {
+        "\(name)\u{1F}\(artist)\u{1F}\(album)"
+    }
+}
+
+/// Enhanced LRC의 단어별 타임스탬프 한 조각.
+struct LyricWord: Codable, Equatable, Sendable {
+    var time: Double
+    var text: String
+}
+
+/// LRC 가사 한 줄. words가 있으면 실제 단어별 타임스탬프(Enhanced LRC)가 있는 것.
+struct LyricLine: Codable, Equatable, Sendable {
+    var time: Double
+    var text: String
+    var words: [LyricWord]? = nil
+}
+
+/// 가사 조회 결과 (디스크 캐시 파일 형식과 동일).
+struct LyricResult: Codable, Equatable, Sendable {
+    var lyrics: [LyricLine]?
+    var duration: Int?
+    var source: String?
+    var cacheVersion: Int
+}
+
+/// 가사 조회 한 번의 결과 묶음.
+struct LyricsOutcome: Sendable {
+    var lyrics: [LyricLine]?
+    var source: String?
+    var artworkURL: String?
+    var alternateTitle: String?
+    var alternateArtist: String?
+}
+
+/// 잠금 화면에서 SyncNotch가 어떻게 동작할지.
+enum LockScreenMode: String, CaseIterable, Identifiable {
+    case notchUI = "notchUI"
+    case hideForGlance = "hideForGlance"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .notchUI: return "잠금화면 노치 UI"
+        case .hideForGlance: return "숨김 (Glance 양보)"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .notchUI:
+            return "잠금 중 노치에 잠금 아이콘과 Touch ID(또는 비밀번호 마스크) 연출을 띄워요."
+        case .hideForGlance:
+            return "잠금 화면에서는 노치를 완전히 숨겨 Glance 같은 잠금화면 앱과 겹치지 않아요."
+        }
+    }
+}
+
+/// 스펙트럼 색상 모드.
+enum SpectrumColorMode: String, CaseIterable, Identifiable {
+    case album = "album"
+    case custom = "custom"
+
+    var id: String { rawValue }
+    var label: String { self == .album ? "앨범 표지 색 자동" : "직접 지정" }
+}
+
+/// 스펙트럼·강조색에 쓰는 두 색 팔레트(위 → 아래 그라데이션 + 강조색).
+struct NotchPalette: Equatable {
+    var top: NSColor
+    var bottom: NSColor
+    var accent: NSColor
+
+    static let defaultPalette = NotchPalette(
+        top: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.98, alpha: 1),
+        bottom: NSColor(srgbRed: 0.66, green: 0.68, blue: 0.72, alpha: 1),
+        accent: NSColor(srgbRed: 0.95, green: 0.96, blue: 0.98, alpha: 1)
+    )
+
+    /// 직접 지정 프리셋 스와치.
+    static let presetSwatches: [(name: String, hex: UInt32)] = [
+        ("화이트", 0xFFFFFF),
+        ("민트", 0x34F5A5),
+        ("블루", 0x0A84FF),
+        ("인디고", 0x5E5CE6),
+        ("핑크", 0xFF375F),
+        ("오렌지", 0xFF9F0A)
+    ]
+
+    static func from(hex: UInt32) -> NotchPalette {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(hex & 0xFF) / 255.0
+        let base = NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        let top = NSColor(srgbRed: min(1, r + (1 - r) * 0.28), green: min(1, g + (1 - g) * 0.28), blue: min(1, b + (1 - b) * 0.28), alpha: 1)
+        let bottom = NSColor(srgbRed: r * 0.72, green: g * 0.72, blue: b * 0.72, alpha: 1)
+        return NotchPalette(top: top, bottom: bottom, accent: base)
+    }
+
+    static func from(hexString: String) -> NotchPalette {
+        let cleaned = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&value)
+        return from(hex: UInt32(value & 0xFFFFFF))
+    }
+
+    func withAccentBlend() -> NotchPalette {
+        NotchPalette(top: top, bottom: bottom, accent: accent)
+    }
+}
+
+/// 노치 HUD 토스트 종류.
+enum HUDKind: Equatable {
+    case volume
+    case muted
+    case brightness
+}
+
+struct HUDToast: Equatable {
+    var kind: HUDKind
+    var value: Double   // 0...100
+    var id = UUID()
+}
+
+/// 노치 패널 안에서 보여 주는 페이지.
+enum PanelPage: Equatable {
+    case nowPlaying
+    case settings
+}

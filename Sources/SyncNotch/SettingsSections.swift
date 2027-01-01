@@ -1,0 +1,564 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 홈 / 미리보기
+
+struct HomeSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var locks: LockScreenManager
+    @ObservedObject var spectrum: SpectrumEngine
+    @ObservedObject var notch: NotchController
+    let actions: SettingsActions
+
+    private var palette: NotchPalette {
+        resolvedPalette(settings: settings, engine: engine)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            nowPlayingCard
+            statusCard
+            previewCard
+            SettingsNoteText("미리보기는 약 2.5초간 잠금 상태를 보여 준 뒤 lock.open 아이콘·글로우 링·민트 체크 플래시와 함께 다이나믹 아일랜드처럼 해제되는 모습을 재생해요. 실제 잠금 화면에서의 표시는 macOS 보안 정책에 따라 달라질 수 있어요.")
+        }
+    }
+
+    private var nowPlayingCard: some View {
+        SettingsCard {
+            SettingsCardTitle(title: "지금 재생 중", systemImage: "music.note")
+            HStack(alignment: .center, spacing: 14) {
+                ZStack {
+                    if let art = engine.artwork {
+                        Image(nsImage: art)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 68, height: 68)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(colors: [Color.white.opacity(0.2), Color.white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 68, height: 68)
+                            .overlay(Image(systemName: "music.note").font(.system(size: 24, weight: .semibold)).foregroundStyle(.white.opacity(0.4)))
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(engine.displayTitle)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(engine.hasTrack ? 1 : 0.7))
+                        .lineLimit(1)
+                    Text(engine.displayArtist)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                    ZStack {
+                        Text(engine.hasTrack && !engine.barText.isEmpty ? engine.barText : "가사를 불러오면 여기에 표시돼요")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(engine.hasTrack && !engine.barText.isEmpty ? Color.syncMint.opacity(0.9) : Color.white.opacity(0.35))
+                            .lineLimit(1)
+                            .id(engine.barText)
+                            .transition(.opacity)
+                    }
+                    .animation(.easeInOut(duration: 0.3), value: engine.barText)
+                    .padding(.top, 3)
+                }
+                Spacer(minLength: 8)
+                SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 3.5, spacing: 3.5, maxHeight: 38, minHeight: 5)
+                    .frame(width: 42, height: 38)
+                    .opacity(settings.spectrumEnabled ? 1 : 0.2)
+            }
+            HStack(spacing: 8) {
+                SettingsButton(title: engine.isPlaying ? "일시정지" : "재생", systemImage: engine.isPlaying ? "pause.fill" : "play.fill") {
+                    engine.togglePlayPause()
+                }
+                SettingsButton(title: "이전 곡", systemImage: "backward.fill") { engine.previousTrack() }
+                SettingsButton(title: "다음 곡", systemImage: "forward.fill") { engine.nextTrack() }
+                Spacer()
+            }
+        }
+    }
+
+    private var statusCard: some View {
+        SettingsCard {
+            SettingsCardTitle(title: "노치 상태", systemImage: "rectangle.topthird.inset.filled")
+            SettingsInfoRow(label: "디스플레이", value: notch.metrics.hasNotch ? "노치 디스플레이 감지됨 (노치 \(Int(notch.metrics.notchWidth))×\(Int(notch.metrics.notchHeight))pt)" : "노치 없음 — 상단 중앙 알약 모드로 표시")
+            SettingsInfoRow(label: "Apple Music", value: musicStatusText)
+            SettingsInfoRow(label: "가사", value: engine.lyricsSourceLabel)
+            SettingsInfoRow(label: "스펙트럼", value: settings.spectrumEnabled ? spectrum.statusMessage : "꺼짐")
+            SettingsInfoRow(label: "잠금화면", value: settings.lockScreenMode.label)
+        }
+    }
+
+    private var musicStatusText: String {
+        if !engine.hasTrack { return "재생 중인 곡 없음" }
+        return engine.isPlaying ? "재생 중 · \(Int(engine.position))초 / \(Int(engine.snapshot.duration))초" : "일시정지됨"
+    }
+
+    private var previewCard: some View {
+        SettingsCard {
+            SettingsCardTitle(title: "미리보기 · 빠른 실행", systemImage: "sparkles")
+            HStack(spacing: 8) {
+                SettingsButton(title: "잠금화면 Touch ID 미리보기", systemImage: "touchid") {
+                    actions.previewLock(true)
+                }
+                SettingsButton(title: "잠금화면 비밀번호 미리보기", systemImage: "asterisk") {
+                    actions.previewLock(false)
+                }
+            }
+            HStack(spacing: 8) {
+                SettingsButton(title: "노치 펼쳐 보기", systemImage: "rectangle.expand.vertical") {
+                    actions.expandNotch()
+                }
+                SettingsButton(title: "키보드 청소 잠금 시작", systemImage: "keyboard", prominent: true) {
+                    actions.startKeyboardClean()
+                }
+            }
+            SettingsNoteText("노치에 마우스를 올리거나 클릭하면 펼쳐지고, 바깥을 클릭하면 접혀요. 잠금화면 연출은 실제 잠금 이벤트 때도 자동으로 재생돼요.")
+        }
+    }
+}
+
+// MARK: - 음악 & 가사
+
+struct MusicSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var engine: PlayerEngine
+    let actions: SettingsActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "노치 표시", systemImage: "rectangle.topthird.inset.filled")
+                SettingsToggleRow(title: "노치 표시", subtitle: "맥북 노치에 다이나믹 아일랜드 음악 카드를 띄워요.", isOn: $settings.showNotch)
+                SettingsToggleRow(title: "노치 아래 가사 한 줄", subtitle: "접힌 노치 바로 아래에 실시간 싱크 가사를 한 줄로 보여 줘요. 노치를 펼치면 카드 아래에도 표시돼요.", isOn: $settings.showLyricBar)
+                SettingsToggleRow(title: "호버하면 노치 펼치기", subtitle: "노치에 마우스를 올리면 아이폰 다이나믹 아일랜드처럼 펼쳐져요. 끄면 클릭할 때만 펼쳐져요.", isOn: $settings.expandOnHover)
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "Apple Music 연동", systemImage: "music.note")
+                SettingsInfoRow(label: "곡", value: engine.hasTrack ? engine.snapshot.name : "—")
+                SettingsInfoRow(label: "아티스트", value: engine.hasTrack && !engine.snapshot.artist.isEmpty ? engine.snapshot.artist : "—")
+                SettingsInfoRow(label: "앨범", value: engine.hasTrack && !engine.snapshot.album.isEmpty ? engine.snapshot.album : "—")
+                SettingsInfoRow(label: "가사", value: engine.lyricsSourceLabel)
+                SettingsInfoRow(label: "앨범 아트", value: engine.artwork != nil ? "불러옴 (로컬 원본 또는 iTunes 600×600)" : "없음")
+                HStack {
+                    SettingsButton(title: "가사 새로고침", systemImage: "arrow.clockwise", enabled: engine.hasTrack) {
+                        actions.refreshLyrics()
+                    }
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "가사 싱크 방식", systemImage: "text.quote")
+                SettingsNoteText("LRCLIB → NetEase → iTunes 영문 제목 폴백 순서로 진짜 시간 동기화 가사(LRC)를 찾아요. 줄 타임스탬프만 있는 가사는 가짜 단어 타이밍을 만들지 않고 부드러운 줄 크로스페이드로 전환하고, Enhanced LRC의 실제 단어 타임스탬프(<mm:ss.xx>)가 있을 때만 단어별로 강조해요.")
+                SettingsNoteText("Apple Music 재생 위치는 1초마다 읽고 그 사이는 20fps 로컬 타임라인으로 보간해서 가사가 끊기거나 늦게 튀지 않아요. 처음 실행하면 macOS가 'Music 제어' 권한을 물어요 — 허용을 눌러 주세요.")
+            }
+        }
+    }
+}
+
+// MARK: - 스펙트럼 & 색상
+
+struct SpectrumSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var spectrum: SpectrumEngine
+
+    private var palette: NotchPalette {
+        resolvedPalette(settings: settings, engine: engine)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "스펙트럼", systemImage: "waveform")
+                SettingsToggleRow(title: "스펙트럼 표시", subtitle: "접힌 노치 오른쪽의 작은 6캡슐과, 펼친 카드 오른쪽의 6캡슐 스펙트럼을 보여 줘요.", isOn: $settings.spectrumEnabled)
+                SettingsToggleRow(
+                    title: "실시간 시스템 오디오 반응",
+                    subtitle: "ScreenCaptureKit 오디오 전용 스트림으로 실제 소리를 받아 FFT 6밴드로 분석해요. 켤 때 macOS가 '시스템 오디오 녹음' 권한을 물어요. 권한이 없으면 Apple Music 재생 상태에 맞춘 부드러운 애니메이션으로 자동 대체돼요.",
+                    isOn: Binding(
+                        get: { settings.realAudioEnabled },
+                        set: { newValue in
+                            settings.realAudioEnabled = newValue
+                            spectrum.setRealAudio(enabled: newValue)
+                        }
+                    )
+                )
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(spectrum.isRealCapturing ? Color.syncMint : Color.orange.opacity(0.85))
+                        .frame(width: 7, height: 7)
+                    Text(spectrum.statusMessage)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Spacer()
+                }
+                if let error = spectrum.lastError {
+                    SettingsNoteText("최근 오류: \(error)")
+                }
+                HStack(spacing: 8) {
+                    SettingsButton(title: "권한 다시 확인", systemImage: "arrow.clockwise") {
+                        Task { @MainActor in
+                            await spectrum.startRealCapture()
+                        }
+                    }
+                    SettingsButton(title: "화면 · 오디오 녹음 설정 열기", systemImage: "gearshape") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "스펙트럼 색상", systemImage: "paintpalette.fill")
+                Picker("", selection: $settings.colorMode) {
+                    ForEach(SpectrumColorMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if settings.colorMode == .album {
+                    SettingsNoteText("앨범 표지에서 어둡고 칙칙한 검정·회색을 뺀 선명한 두 색을 찾아 위→아래 그라데이션으로 써요. 표지가 바뀌면 색도 바로 따라 바뀌어요.")
+                    HStack(spacing: 10) {
+                        Text("지금 표지 팔레트")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.5))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(LinearGradient(colors: [engine.albumPalette.topColor, engine.albumPalette.bottomColor], startPoint: .top, endPoint: .bottom))
+                            .frame(width: 56, height: 20)
+                        Text("표지가 없으면 기본 화이트 그라데이션을 써요.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.4))
+                        Spacer()
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ForEach(Array(NotchPalette.presetSwatches.enumerated()), id: \.offset) { pair in
+                            let swatch = pair.element
+                            let hexString = String(format: "%02X%02X%02X", (swatch.hex >> 16) & 0xFF, (swatch.hex >> 8) & 0xFF, swatch.hex & 0xFF)
+                            Button {
+                                settings.selectSwatch(swatch.hex)
+                            } label: {
+                                Circle()
+                                    .fill(Color(hexValue: swatch.hex))
+                                    .frame(width: 24, height: 24)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color.white.opacity(settings.customColorHex.uppercased() == hexString ? 0.95 : 0.15), lineWidth: settings.customColorHex.uppercased() == hexString ? 2.5 : 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(swatch.name)
+                        }
+                        Spacer()
+                        ColorPicker("직접 고르기", selection: Binding(get: { settings.customColor }, set: { settings.setCustomColor($0) }), supportsOpacity: false)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "미리보기", systemImage: "eye.fill")
+                HStack(spacing: 16) {
+                    SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 4, spacing: 4, maxHeight: 46, minHeight: 6)
+                        .frame(width: 50, height: 46)
+                    Text("지금 스펙트럼과 선택한 색이 노치와 카드에 이대로 적용돼요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Spacer()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 음량 & 밝기
+
+struct AudioSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var system: SystemControls
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "시스템 음량", systemImage: "speaker.wave.2.fill")
+                HStack(spacing: 12) {
+                    Button {
+                        system.toggleMute()
+                    } label: {
+                        Image(systemName: system.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(system.isMuted ? Color.orange : Color.white.opacity(0.9))
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    NotchSlider(
+                        value: system.volume,
+                        range: 0...100,
+                        trackHeight: 6.5,
+                        fillColor: Color.white.opacity(0.88),
+                        trackColor: Color.white.opacity(0.18),
+                        onChanged: { system.setVolume($0) },
+                        onEditingChanged: { system.setUserInteracting($0) }
+                    )
+                    Text("\(Int(system.volume.rounded()))%")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 40, alignment: .trailing)
+                }
+                SettingsNoteText("CoreAudio로 기본 출력 장치의 볼륨을 직접 바꿔요. 별도 권한이 필요 없고, 키보드 음량 키로 바꾼 값도 그대로 따라와요.")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "디스플레이 밝기", systemImage: "sun.max.fill")
+                if system.brightnessAvailable {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sun.max.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(hexValue: 0xFFD60A))
+                            .frame(width: 26, height: 26)
+                        NotchSlider(
+                            value: system.brightness,
+                            range: 0...100,
+                            trackHeight: 6.5,
+                            fillColor: Color.white.opacity(0.88),
+                            trackColor: Color.white.opacity(0.18),
+                            onChanged: { system.setBrightness($0) },
+                            onEditingChanged: { system.setUserInteracting($0) }
+                        )
+                        Text("\(Int(system.brightness.rounded()))%")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                    SettingsNoteText("DisplayServices(동적 로드)로 내장 디스플레이 밝기를 조절해요. 외부 모니터에서는 지원되지 않을 수 있어요.")
+                } else {
+                    SettingsNoteText("이 디스플레이에서는 밝기 조절을 지원하지 않아요. 내장 디스플레이(Apple Silicon 맥북)에서 사용할 수 있어요.")
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "노치 HUD 토스트", systemImage: "capsule.fill")
+                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 노치 아래에 슬림한 HUD가 1.6초간 나타났다 스르륵 사라져요.", isOn: $settings.hudEnabled)
+                HStack(spacing: 8) {
+                    SettingsButton(title: "음량 HUD 미리보기", systemImage: "speaker.wave.2.fill") {
+                        system.previewHUD(.volume, value: 55)
+                    }
+                    SettingsButton(title: "밝기 HUD 미리보기", systemImage: "sun.max.fill") {
+                        system.previewHUD(.brightness, value: 70)
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("HUD는 클릭을 가로채지 않고 노치가 접혀 있을 때만 떠요. macOS 기본 시스템 HUD를 끄거나 가리는 기능은 아니에요 — 미디어 키를 가로채는 데 손쉬운 사용 권한이 필요하고 macOS 보안 정책상 안 되는 경우가 있어서, 대신 바뀐 값에 맞춰 노치에서 조용히 보여 줘요.")
+            }
+        }
+    }
+}
+
+// MARK: - 잠금화면
+
+struct LockSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var locks: LockScreenManager
+    let actions: SettingsActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "잠금 화면 동작", systemImage: "lock.fill")
+                Picker("", selection: $settings.lockScreenMode) {
+                    ForEach(LockScreenMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                SettingsNoteText(settings.lockScreenMode.detail)
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "이 기기의 지문 인식", systemImage: "touchid")
+                SettingsInfoRow(
+                    label: "Touch ID",
+                    value: locks.biometricAvailable
+                        ? "사용 가능 — 오른쪽에 Apple Duo풍 지문 스캔 펄스를 띄워요"
+                        : "사용 안 함 — 오른쪽에 @ # $ % ^ & ! * 비밀번호 마스크 글리프가 흐르는 연출을 띄워요"
+                )
+                HStack(spacing: 8) {
+                    SettingsButton(title: "다시 확인", systemImage: "arrow.clockwise") {
+                        locks.refreshBiometric()
+                    }
+                    SettingsButton(title: "Touch ID 미리보기", systemImage: "touchid", prominent: true) {
+                        actions.previewLock(true)
+                    }
+                    SettingsButton(title: "비밀번호 미리보기", systemImage: "asterisk") {
+                        actions.previewLock(false)
+                    }
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "연출 순서", systemImage: "sparkles")
+                SettingsInfoRow(label: "잠금 중", value: "왼쪽 lock.fill · 오른쪽 지문 스캔 펄스(또는 비밀번호 마스크 글리프)")
+                SettingsInfoRow(label: "잠금 해제", value: "lock.open.fill로 전환 + 다이나믹 아일랜드식 스케일 바운스 + 퍼지는 글로우 링")
+                SettingsInfoRow(label: "마무리", value: "민트빛 checkmark.circle.fill 플래시 → 부드럽게 접혀서 평소 노치로 복귀")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "솔직한 안내", systemImage: "info.circle.fill")
+                SettingsNoteText("실제 잠금 화면에서는 창 레벨을 screenSaver+1로 올리고 모든 스페이스에 붙도록 설정해 띄우려고 시도해요. 다만 macOS가 잠금 화면 보안 창을 더 위에 가리는 경우에는 보이지 않을 수 있어요 — 그때는 위의 미리보기 버튼으로 연출을 확인하고, 겹침이 싫으면 '숨김 (Glance 양보)'를 골라 주세요. 화면 잠금 이벤트는 com.apple.screenIsLocked/screenIsUnlocked 분산 알림으로 받아요.")
+            }
+        }
+    }
+}
+
+// MARK: - 배경화면
+
+struct WallpaperSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var wallpaper: WallpaperSyncController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "앨범 아트 배경화면", systemImage: "photo.on.rectangle.angled")
+                SettingsToggleRow(
+                    title: "앨범 아트 앰비언트 배경화면 (기본 꺼짐)",
+                    subtitle: "노래가 바뀌면 앨범 표지로 화면 해상도의 흐릿한 앰비언트 배경화면을 만들어 바탕화면에 적용해요. 처음 켤 때 원래 배경화면을 기억해 두었다가, 끄거나 앱을 종료하면 그대로 되돌려 놓아요.",
+                    isOn: $settings.wallpaperSync
+                )
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(wallpaper.isActive ? Color.syncMint : Color.white.opacity(0.3))
+                        .frame(width: 7, height: 7)
+                    Text(wallpaper.statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    SettingsButton(title: "지금 원래 배경화면으로 복원", systemImage: "arrow.uturn.backward", enabled: wallpaper.isActive) {
+                        wallpaper.restoreOriginal()
+                    }
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "바탕화면 & 잠금화면", systemImage: "lock.display")
+                SettingsInfoRow(label: "바탕화면", value: "NSWorkspace.setDesktopImageURL로 바로 바뀌어요. 화면마다 원래 배경화면 URL을 따로 기억해 둬요.")
+                SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 다만 시스템 설정에서 공간 사진·동영상 등으로 따로 지정해 두었다면 그대로 유지돼요.")
+                SettingsNoteText("잠금화면 위에 실시간 가사를 그리고 잠금화면 전용 배경화면을 직접 바꾸는 것은 macOS 보안 정책상 일반 앱이 할 수 없어요. SyncNotch는 공개 API(바탕화면 설정)만 사용하고, 비공개 잠금화면 해킹은 하지 않아요. 생성된 이미지는 ~/Library/Caches/SyncNotch/wallpapers/에만 쓰이고 오래된 파일은 자동으로 지워요.")
+            }
+        }
+    }
+}
+
+// MARK: - 일반
+
+struct GeneralSectionView: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var login: LaunchAtLoginManager
+    @ObservedObject var keyboardClean: KeyboardCleanController
+    let actions: SettingsActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsCard {
+                SettingsCardTitle(title: "로그인 시 자동 실행", systemImage: "power.circle.fill")
+                SettingsToggleRow(
+                    title: "로그인 시 자동 실행",
+                    subtitle: nil,
+                    isOn: Binding(
+                        get: { login.isEnabled },
+                        set: { login.setEnabled($0) }
+                    )
+                )
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(login.isEnabled ? Color.syncMint : Color.white.opacity(0.3))
+                        .frame(width: 7, height: 7)
+                    Text(login.statusDescription)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                if let note = login.statusNote {
+                    SettingsNoteText("✓ \(note)")
+                }
+                HStack(spacing: 8) {
+                    if login.needsApproval {
+                        SettingsButton(title: "로그인 항목 설정 열기", systemImage: "gearshape", prominent: true) {
+                            login.openLoginItemsSettings()
+                        }
+                    }
+                    SettingsButton(title: "상태 새로고침", systemImage: "arrow.clockwise") {
+                        login.refresh()
+                    }
+                    SettingsButton(title: "로그인 항목 설정 열기", systemImage: "gearshape") {
+                        login.openLoginItemsSettings()
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("SMAppService.mainApp(macOS 13+)으로 시스템 로그인 항목 등록을 먼저 시도하고, 서명 없는 ad-hoc 빌드에서 macOS가 거부하거나 승인 대기로 끝나면 ~/Library/LaunchAgents/com.chojab.syncnotch.plist 방식으로 자동 등록해요. 앱을 /Applications 폴더에 두면 가장 안정적이에요.")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "노치 & 메뉴 막대", systemImage: "menubar.rectangle")
+                SettingsToggleRow(title: "메뉴 막대 아이콘 표시", subtitle: "기본은 꺼짐 — SyncNotch는 Dock과 이 설정 창이 있는 일반 앱으로 동작해요. 켜면 메뉴 막대에서도 빠르게 켜고 끌 수 있어요.", isOn: $settings.menuBarIcon)
+                SettingsToggleRow(title: "노치 표시", subtitle: "맥북 노치 앱 자체를 보여 주거나 완전히 숨겨요.", isOn: $settings.showNotch)
+                SettingsToggleRow(title: "호버하면 펼치기", subtitle: "노치에 마우스를 올리면 다이나믹 아일랜드처럼 펼쳐져요.", isOn: $settings.expandOnHover)
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "키보드 청소 잠금", systemImage: "keyboard")
+                SettingsNoteText("전체 화면 어두운 오버레이로 키보드 입력을 막아요. 해제는 버튼 1.6초 길게 누르기, Esc 1.5초 길게 누르기, 또는 Cmd+⌥+Esc(항상 허용).")
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(keyboardClean.accessibilityTrusted ? Color.syncMint : Color.orange.opacity(0.85))
+                        .frame(width: 7, height: 7)
+                    Text(keyboardClean.accessibilityTrusted ? "손쉬운 사용 권한 있음 — 완전 잠금(Cmd+Tab 등 단축키까지 차단) 사용 가능" : "손쉬운 사용 권한 없음 — 맨 키 입력만 차단 (오버레이 키 윈도우 방식)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    SettingsButton(title: "키보드 청소 잠금 시작", systemImage: "keyboard", prominent: true) {
+                        actions.startKeyboardClean()
+                    }
+                    if !keyboardClean.accessibilityTrusted {
+                        SettingsButton(title: "권한 요청", systemImage: "hand.raised.fill") {
+                            keyboardClean.requestAccessibility()
+                        }
+                        SettingsButton(title: "설정 열기", systemImage: "gearshape") {
+                            keyboardClean.openAccessibilitySettings()
+                        }
+                    }
+                    Spacer()
+                }
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "앱", systemImage: "info.circle.fill")
+                SettingsInfoRow(label: "버전", value: "\(Constants.appVersion) · \(Constants.bundleIdentifier)")
+                SettingsInfoRow(label: "데이터", value: "~/.syncnotch/ (가사·표지 캐시, 로그)")
+                SettingsInfoRow(label: "만든 사람", value: "준우 · SyncNotch")
+                HStack(spacing: 8) {
+                    SettingsButton(title: "SyncNotch 종료", systemImage: "power") {
+                        actions.quit()
+                    }
+                    Spacer()
+                }
+            }
+        }
+    }
+}

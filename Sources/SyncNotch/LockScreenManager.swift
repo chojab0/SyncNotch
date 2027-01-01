@@ -1,0 +1,165 @@
+import Foundation
+import AppKit
+import LocalAuthentication
+
+/// 잠금 화면 이벤트(분산 알림 + 세션 상태)를 감시하고
+/// 잠금화면 노치 연출(잠금 → 다이나믹 아일랜드식 해제 → 접힘)과 미리보기를 관리한다.
+@MainActor
+final class LockScreenManager: ObservableObject {
+
+    struct LockPresentation: Equatable {
+        enum Stage: Equatable {
+            case locked
+            case unlocking
+            case flash
+        }
+
+        var stage: Stage
+        var biometric: Bool
+        var isPreview: Bool
+    }
+
+    @Published private(set) var isLocked = false
+    @Published private(set) var displayAsleep = false
+    @Published private(set) var presentation: LockPresentation?
+    @Published private(set) var biometricAvailable = LockScreenManager.detectBiometric()
+
+    /// 현재 설정(잠금 화면 모드·노치 표시)을 읽어 오는 클로저.
+    var modeProvider: () -> LockScreenMode = { .notchUI }
+    var visibleProvider: () -> Bool = { true }
+
+    private var distributedTokens: [NSObjectProtocol] = []
+    private var workspaceTokens: [NSObjectProtocol] = []
+    private var generation = 0
+    private var started = false
+
+    func refreshBiometric() {
+        biometricAvailable = Self.detectBiometric()
+    }
+
+    static func detectBiometric() -> Bool {
+        let context = LAContext()
+        var error: NSError?
+        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        biometricAvailable = Self.detectBiometric()
+
+        let dnc = DistributedNotificationCenter.default()
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleScreenLocked() }
+        })
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleScreenUnlocked() }
+        })
+
+        let wc = NSWorkspace.shared.notificationCenter
+        workspaceTokens.append(wc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.displayAsleep = true }
+        })
+        workspaceTokens.append(wc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.displayAsleep = false }
+        })
+
+        // 앱이 잠금 상태에서 시작된 경우
+        if let raw = CGSessionCopyCurrentDictionary(), let dict = raw as? [String: Any] {
+            let locked = (dict["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+            if locked {
+                handleScreenLocked()
+            }
+        }
+    }
+
+    func stop() {
+        generation += 1
+        let dnc = DistributedNotificationCenter.default()
+        for token in distributedTokens { dnc.removeObserver(token) }
+        distributedTokens.removeAll()
+        let wc = NSWorkspace.shared.notificationCenter
+        for token in workspaceTokens { wc.removeObserver(token) }
+        workspaceTokens.removeAll()
+        started = false
+    }
+
+    // MARK: - 실제 잠금/해제
+
+    private func handleScreenLocked() {
+        isLocked = true
+        generation += 1
+        biometricAvailable = Self.detectBiometric()
+        if modeProvider() == .notchUI && visibleProvider() {
+            presentation = LockPresentation(stage: .locked, biometric: biometricAvailable, isPreview: false)
+        } else {
+            presentation = nil
+        }
+        AppLogger.shared.log("화면 잠김 감지 → \(presentation == nil ? "숨김" : "노치 UI")")
+    }
+
+    private func handleScreenUnlocked() {
+        isLocked = false
+        guard let current = presentation else { return }
+        if current.isPreview {
+            // 미리보기 도중 실제 해제 이벤트 → 미리보기 정리
+            generation += 1
+            presentation = nil
+            return
+        }
+        guard current.stage == .locked else { return }
+        beginUnlockSequence(biometric: current.biometric, isPreview: false)
+        AppLogger.shared.log("화면 잠금 해제 감지 → 해제 애니메이션")
+    }
+
+    /// 설정 변경 시(잠금 중 모드 변경 등) 호출.
+    func syncWithMode() {
+        guard isLocked else { return }
+        if modeProvider() == .notchUI && visibleProvider() {
+            if presentation == nil {
+                generation += 1
+                presentation = LockPresentation(stage: .locked, biometric: biometricAvailable, isPreview: false)
+            }
+        } else if presentation?.isPreview != true {
+            generation += 1
+            presentation = nil
+        }
+    }
+
+    // MARK: - 미리보기
+
+    func startPreview(biometric: Bool) {
+        biometricAvailable = Self.detectBiometric()
+        generation += 1
+        let gen = generation
+        presentation = LockPresentation(stage: .locked, biometric: biometric, isPreview: true)
+        schedule(after: 2.5, generation: gen) { [weak self] in
+            guard let self = self, let p = self.presentation, p.isPreview, p.stage == .locked else { return }
+            self.beginUnlockSequence(biometric: p.biometric, isPreview: true)
+        }
+    }
+
+    private func beginUnlockSequence(biometric: Bool, isPreview: Bool) {
+        generation += 1
+        let gen = generation
+        presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview)
+        schedule(after: 0.55, generation: gen) { [weak self] in
+            guard let self = self, var p = self.presentation else { return }
+            p.stage = .flash
+            self.presentation = p
+        }
+        schedule(after: 0.55 + 0.40, generation: gen) { [weak self] in
+            guard let self = self else { return }
+            self.presentation = nil
+        }
+    }
+
+    private func schedule(after delay: TimeInterval, generation gen: Int, _ block: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            Task { @MainActor in
+                guard let self = self, self.generation == gen else { return }
+                block()
+            }
+        }
+    }
+}

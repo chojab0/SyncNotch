@@ -1,0 +1,420 @@
+import Foundation
+
+/// 가사 조회 전체 흐름 (윈도우 포크 LRCLibClient + NetEaseLyricsClient + iTunes 영문명 폴백 이식).
+///
+///  1차  LRCLIB  https://lrclib.net/api/search?q=제목 아티스트
+///          → 결과마다 제목 유사도·아티스트 유사도·길이(±5초)·버전 태그를 검사해 오매칭 차단
+///          → 실패 시 주 아티스트만으로 한 번 더
+///  2차  NetEase Cloud Music (music.163.com) 검색 + LRC 가사 (한글↔영문 아티스트 허용: 잔나비 ↔ JANNABI)
+///  3차  iTunes로 찾은 US 영문 제목/아티스트로 LRCLIB·NetEase 재시도 (예: 첫사랑은 안녕히- → Just Kids)
+///
+/// 결과는 ~/.syncnotch/cache/ 에 저장된다.
+final class LyricsService {
+    static let shared = LyricsService()
+
+    struct Resolved: Sendable {
+        var lyrics: [LyricLine]
+        var source: String
+    }
+
+    private let cache = LyricsCache.shared
+    private let logger = AppLogger.shared
+
+    private static let lrcLibSearchBase = "https://lrclib.net/api/search"
+    private static let netEaseSearchBase = "https://music.163.com/api/search/get"
+    private static let netEaseLyricBase = "https://music.163.com/api/song/lyric"
+    private static let netEaseHeaders: [String: String] = [
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://music.163.com/"
+    ]
+
+    private static let durationToleranceSeconds = 5.0
+    private static let titleMatchThreshold = 0.85
+
+    private init() {}
+
+    // MARK: - 진입점
+
+    func resolve(track: TrackInfo) async -> LyricsOutcome {
+        let title = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let durationSeconds: Int? = track.duration > 0 ? Int(track.duration.rounded()) : nil
+        if title.isEmpty { return LyricsOutcome() }
+
+        // iTunes 카탈로그(버튼 링크 + 영문 제목)를 가사 검색과 동시에 진행한다.
+        async let catalogTask = ITunesCatalog.resolve(title: title, artist: artist, durationSeconds: durationSeconds)
+
+        var outcome = LyricsOutcome()
+        let localized = await searchLocalized(title: title, artist: artist, durationSeconds: durationSeconds)
+        let catalog = await catalogTask
+
+        outcome.artworkURL = catalog?.artworkURL
+        outcome.alternateTitle = catalog?.usTitle
+        outcome.alternateArtist = catalog?.usArtist
+
+        if let localized = localized {
+            outcome.lyrics = localized.lyrics
+            outcome.source = localized.source
+            return outcome
+        }
+
+        // 3차: US 영문 제목/아티스트 폴백
+        guard let catalogInfo = catalog, catalogInfo.found,
+              catalogInfo.usTitle != nil || catalogInfo.usArtist != nil else {
+            return outcome
+        }
+
+        logger.log("[LRCLIB] 한글/원어 이름으로 가사를 못 찾음. iTunes 영문 이름으로 재시도: \(title) - \(artist) → \(catalogInfo.usTitle ?? "-") / \(catalogInfo.usArtist ?? "-")")
+        if let alternate = await searchAlternate(title: title, artist: artist,
+                                                 alternateTitle: catalogInfo.usTitle,
+                                                 alternateArtist: catalogInfo.usArtist,
+                                                 durationSeconds: durationSeconds) {
+            outcome.lyrics = alternate.lyrics
+            outcome.source = alternate.source
+        }
+        return outcome
+    }
+
+    /// 캐시를 지우고 가사를 다시 찾는다 ("가사 새로고침" 버튼용).
+    func reload(track: TrackInfo) async -> LyricsOutcome {
+        let title = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            cache.removeLyricsCache(title: title, artist: artist)
+        }
+        return await resolve(track: track)
+    }
+
+    // MARK: - 1·2차: 원어(한글) 이름으로 검색
+
+    private func searchLocalized(title: String, artist: String, durationSeconds: Int?) async -> Resolved? {
+        if let result = await searchAndCacheLRCLIB(cacheTitle: title, cacheArtist: artist,
+                                                   queryTitle: title, queryArtist: artist,
+                                                   matchTitles: [title], matchArtists: [artist],
+                                                   durationSeconds: durationSeconds) {
+            return result
+        }
+
+        // 아티스트가 여러 명이면 주 아티스트만으로 한 번 더 시도
+        let primaryArtist = LyricMatcher.primaryArtist(artist)
+        if !primaryArtist.isEmpty && primaryArtist != artist {
+            logger.log("[LRCLIB] 전체 아티스트 검색 실패. 주 아티스트로 재시도: \(primaryArtist)")
+            if let result = await searchAndCacheLRCLIB(cacheTitle: title, cacheArtist: artist,
+                                                       queryTitle: title, queryArtist: primaryArtist,
+                                                       matchTitles: [title], matchArtists: [primaryArtist],
+                                                       durationSeconds: durationSeconds) {
+                return result
+            }
+        }
+
+        // 2차: NetEase Cloud Music
+        logger.log("[LRCLIB] 동기화 가사 없음 → NetEase 폴백: \(title) - \(artist)")
+        if let netEase = await netEaseGet(title: title, artist: artist, durationSeconds: durationSeconds,
+                                          matchTitles: [title], matchArtists: [artist]) {
+            cache.saveLyrics(title: title, artist: artist, result: netEase)
+            if let lines = netEase.lyrics, !lines.isEmpty {
+                logger.log("[NetEase] \(title) - \(artist) 가사 사용 (\(lines.count)줄)")
+                return Resolved(lyrics: lines, source: netEase.source ?? "NetEase")
+            }
+        }
+        return nil
+    }
+
+    // MARK: - 3차: 영문 이름으로 재시도
+
+    private func searchAlternate(title: String, artist: String, alternateTitle: String?, alternateArtist: String?,
+                                 durationSeconds: Int?) async -> Resolved? {
+        let matchTitles = buildMatchNames([title, alternateTitle])
+        let matchArtists = buildMatchNames([artist, alternateArtist])
+        let queries = buildAlternateQueries(title: title, artist: artist, alternateTitle: alternateTitle, alternateArtist: alternateArtist)
+
+        for query in queries {
+            if let result = await searchAndCacheLRCLIB(cacheTitle: title, cacheArtist: artist,
+                                                       queryTitle: query.title, queryArtist: query.artist,
+                                                       matchTitles: matchTitles, matchArtists: matchArtists,
+                                                       durationSeconds: durationSeconds) {
+                return result
+            }
+
+            let queryPrimaryArtist = LyricMatcher.primaryArtist(query.artist)
+            if !queryPrimaryArtist.isEmpty && queryPrimaryArtist != query.artist {
+                if let result = await searchAndCacheLRCLIB(cacheTitle: title, cacheArtist: artist,
+                                                           queryTitle: query.title, queryArtist: queryPrimaryArtist,
+                                                           matchTitles: matchTitles, matchArtists: matchArtists,
+                                                           durationSeconds: durationSeconds) {
+                    return result
+                }
+            }
+
+            logger.log("[LRCLIB] 대체 이름으로도 없음 → NetEase 폴백: \(query.title) - \(query.artist)")
+            if let netEase = await netEaseGet(title: query.title, artist: query.artist, durationSeconds: durationSeconds,
+                                              matchTitles: matchTitles, matchArtists: matchArtists) {
+                cache.saveLyrics(title: title, artist: artist, result: netEase)
+                if let lines = netEase.lyrics, !lines.isEmpty {
+                    logger.log("[NetEase] \(query.title) - \(query.artist) 가사 사용 (\(lines.count)줄)")
+                    return Resolved(lyrics: lines, source: netEase.source ?? "NetEase")
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - LRCLIB
+
+    private func searchAndCacheLRCLIB(cacheTitle: String, cacheArtist: String,
+                                      queryTitle: String, queryArtist: String,
+                                      matchTitles: [String?], matchArtists: [String?],
+                                      durationSeconds: Int?) async -> Resolved? {
+        // 캐시 먼저 (원어 이름 기준 파일에 저장)
+        if let cached = cache.loadLyrics(title: cacheTitle, artist: cacheArtist),
+           let lyrics = cached.lyrics, !lyrics.isEmpty {
+            logger.log("[LRCLIB] 로컬 캐시에서 가사 불러옴 (\(cached.source ?? "unknown")): \(cacheTitle) - \(cacheArtist)")
+            return Resolved(lyrics: lyrics, source: cached.source ?? "LRCLIB")
+        }
+
+        let query = HTTP.encodeQueryValue("\(queryTitle) \(queryArtist)")
+        guard let url = URL(string: "\(Self.lrcLibSearchBase)?q=\(query)") else { return nil }
+        guard let results = await HTTP.getJSON(url) as? [[String: Any]], !results.isEmpty else { return nil }
+
+        guard let match = pickBestMatchLRCLIB(results, matchTitles: matchTitles, matchArtists: matchArtists,
+                                              durationSeconds: durationSeconds) else {
+            logger.log("[LRCLIB] 재생 중인 곡과 맞는 결과 없음: \(queryTitle) - \(queryArtist)")
+            return nil
+        }
+
+        let parsed = LrcParser.parse(match.syncedLyrics)
+        if parsed.isEmpty {
+            logger.log("[LRCLIB] 매칭된 결과에 쓸 수 있는 동기화 가사 줄이 없음: \(queryTitle) - \(queryArtist)")
+            return nil
+        }
+
+        logger.log("[LRCLIB] 매칭 \"\(match.trackName)\" by \(match.artistName) (score \(String(format: "%.2f", match.score))) ← \(queryTitle) - \(queryArtist)")
+        let result = LyricResult(lyrics: parsed, duration: match.duration, source: "LRCLIB", cacheVersion: Constants.cacheVersion)
+        cache.saveLyrics(title: cacheTitle, artist: cacheArtist, result: result)
+        return Resolved(lyrics: parsed, source: "LRCLIB")
+    }
+
+    struct LrcLibMatch {
+        var syncedLyrics: String
+        var duration: Int?
+        var trackName: String
+        var artistName: String
+        var score: Double
+    }
+
+    func pickBestMatchLRCLIB(_ results: [[String: Any]], matchTitles: [String?], matchArtists: [String?], durationSeconds: Int?) -> LrcLibMatch? {
+        var best: LrcLibMatch? = nil
+        var rank = 0
+        let queryAsksForVersion = matchTitles.compactMap { $0 }.contains { LyricMatcher.hasVersionTag($0) }
+
+        for item in results {
+            let currentRank = rank
+            rank += 1
+
+            guard let synced = item["syncedLyrics"] as? String,
+                  !synced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+
+            let trackName = item["trackName"] as? String ?? ""
+            let artistName = item["artistName"] as? String ?? ""
+            var apiDuration: Int? = nil
+            if let durationNumber = item["duration"] as? NSNumber {
+                apiDuration = Int(durationNumber.doubleValue.rounded())
+            }
+
+            var durationDiff: Double? = nil
+            if let durationSeconds = durationSeconds, let apiDuration = apiDuration {
+                let diff = abs(Double(apiDuration) - Double(durationSeconds))
+                if diff > Self.durationToleranceSeconds { continue }
+                durationDiff = diff
+            }
+
+            // 라이브/반주/커버 버전은 제목이 요청하지 않은 한 제외
+            if LyricMatcher.hasVersionTag(trackName) && !queryAsksForVersion { continue }
+
+            let titleScore = LyricMatcher.bestTitleSimilarity(titles: matchTitles, candidateTitle: trackName)
+            let artistScore = LyricMatcher.bestArtistSimilarity(artists: matchArtists, candidateArtists: [artistName])
+            let titleExact = matchTitles.contains { LyricMatcher.isExactTitle($0, trackName) }
+            let closeDuration = durationDiff != nil && durationDiff! <= LyricMatcher.scriptMismatchDurationToleranceSeconds
+            let scriptMismatch = matchArtists.contains { LyricMatcher.isScriptMismatch($0, artistName) }
+
+            // 제목이 실제로 맞아야 한다. (같은 앨범의 다른 곡 LADYBIRD 등 차단)
+            let acceptable = (titleScore >= Self.titleMatchThreshold && artistScore >= 0.4)
+                || (titleExact && currentRank <= 2)
+                || (titleExact && scriptMismatch)
+                || (artistScore >= 0.9 && titleScore >= 0.5)
+                || (titleScore >= Self.titleMatchThreshold && closeDuration && scriptMismatch)
+            if !acceptable { continue }
+
+            let durationScore = durationDiff == nil ? 0.75 : max(0.0, 1.0 - durationDiff! / Self.durationToleranceSeconds)
+            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 - Double(currentRank) * 0.001
+
+            if best == nil || score > best!.score {
+                best = LrcLibMatch(syncedLyrics: synced, duration: apiDuration,
+                                   trackName: trackName, artistName: artistName, score: score)
+            }
+        }
+        return best
+    }
+
+    // MARK: - NetEase
+
+    struct NetEaseSong {
+        var id: Int64
+        var name: String
+        var artists: [String]
+        var aliases: [String]
+        var durationMs: Double
+    }
+
+    private func netEaseGet(title: String, artist: String, durationSeconds: Int?,
+                            matchTitles: [String?]?, matchArtists: [String?]?) async -> LyricResult? {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedTitle.isEmpty { return nil }
+        let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = trimmedArtist.isEmpty ? trimmedTitle : "\(trimmedTitle) \(trimmedArtist)"
+
+        let searchURLString = "\(Self.netEaseSearchBase)?s=\(HTTP.encodeQueryValue(query))&type=1&limit=10&offset=0"
+        guard let searchURL = URL(string: searchURLString) else { return nil }
+        guard let root = await HTTP.getJSON(searchURL, headers: Self.netEaseHeaders) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]] else { return nil }
+
+        let acceptedTitles: [String?] = (matchTitles?.isEmpty == false) ? matchTitles! : [trimmedTitle as String?]
+        let acceptedArtists: [String?] = (matchArtists?.isEmpty == false) ? matchArtists! : [trimmedArtist as String?]
+
+        guard let match = pickBestMatchNetEase(songs, matchTitles: acceptedTitles, matchArtists: acceptedArtists,
+                                               durationSeconds: durationSeconds) else {
+            logger.log("[NetEase] 맞는 곡 없음: \(title) - \(artist)")
+            return nil
+        }
+        logger.log("[NetEase] 매칭 \"\(match.name)\" by \(match.artists.joined(separator: ", ")) (\(String(format: "%.1f", match.durationMs / 1000.0))s) ← \(title) - \(artist)")
+
+        // 가사 가져오기
+        let lyricURLString = "\(Self.netEaseLyricBase)?os=pc&id=\(match.id)&lv=-1&kv=-1&tv=-1"
+        guard let lyricURL = URL(string: lyricURLString) else { return nil }
+        guard let lyricRoot = await HTTP.getJSON(lyricURL, headers: Self.netEaseHeaders) as? [String: Any] else { return nil }
+
+        if let code = (lyricRoot["code"] as? NSNumber)?.intValue, code != 200 { return nil }
+        if (lyricRoot["nolyric"] as? Bool) == true || (lyricRoot["uncollected"] as? Bool) == true || (lyricRoot["pureMusic"] as? Bool) == true {
+            return nil
+        }
+        guard let lrc = lyricRoot["lrc"] as? [String: Any],
+              let lyricText = lrc["lyric"] as? String,
+              !lyricText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        let lines = LrcParser.parse(lyricText)
+        if lines.isEmpty { return nil }
+
+        let duration: Int? = match.durationMs > 0 ? Int((match.durationMs / 1000.0).rounded()) : nil
+        return LyricResult(lyrics: lines, duration: duration, source: "NetEase", cacheVersion: Constants.cacheVersion)
+    }
+
+    func pickBestMatchNetEase(_ songs: [[String: Any]], matchTitles: [String?], matchArtists: [String?], durationSeconds: Int?) -> NetEaseSong? {
+        var best: NetEaseSong? = nil
+        var bestScore = 0.0
+        var rank = 0
+        let queryAsksForVersion = matchTitles.compactMap { $0 }.contains { LyricMatcher.hasVersionTag($0) }
+
+        for song in songs {
+            let currentRank = rank
+            rank += 1
+            guard let candidate = parseNetEaseSong(song) else { continue }
+
+            var durationDiff: Double? = nil
+            if let durationSeconds = durationSeconds, candidate.durationMs > 0 {
+                let diff = abs(candidate.durationMs / 1000.0 - Double(durationSeconds))
+                if diff > 10.0 { continue }
+                durationDiff = diff
+            }
+
+            if LyricMatcher.hasVersionTag(candidate.name) && !queryAsksForVersion { continue }
+
+            let titleScore = LyricMatcher.bestTitleSimilarity(titles: matchTitles, candidateTitle: candidate.name, candidateAliases: candidate.aliases)
+            let artistScore = LyricMatcher.bestArtistSimilarity(artists: matchArtists, candidateArtists: candidate.artists)
+            let titleExact = matchTitles.contains { LyricMatcher.isExactTitle($0, candidate.name) }
+            let closeDuration = durationDiff != nil && durationDiff! <= LyricMatcher.scriptMismatchDurationToleranceSeconds
+            let scriptMismatch = matchArtists.contains { artist in
+                candidate.artists.contains { LyricMatcher.isScriptMismatch(artist, $0) }
+            }
+
+            let acceptable = (titleScore >= Self.titleMatchThreshold && artistScore >= 0.4)
+                || (titleExact && currentRank <= 2)
+                || (titleExact && scriptMismatch)
+                || (artistScore >= 0.9 && titleScore >= 0.5)
+                || (artistScore >= 0.9 && titleScore < 0.5 && currentRank <= 2)
+                || (titleScore >= Self.titleMatchThreshold && closeDuration && scriptMismatch)
+            if !acceptable { continue }
+
+            let durationScore = durationDiff == nil ? 0.75 : max(0.0, 1.0 - durationDiff! / 10.0)
+            let score = titleScore * 0.40 + artistScore * 0.45 + durationScore * 0.15 - Double(currentRank) * 0.001
+
+            if best == nil || score > bestScore {
+                best = candidate
+                bestScore = score
+            }
+        }
+        return best
+    }
+
+    private func parseNetEaseSong(_ song: [String: Any]) -> NetEaseSong? {
+        guard let idNumber = song["id"] as? NSNumber else { return nil }
+        let name = song["name"] as? String ?? ""
+        var artists: [String] = []
+        if let artistArray = song["artists"] as? [[String: Any]] {
+            for artist in artistArray {
+                if let artistName = artist["name"] as? String,
+                   !artistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    artists.append(artistName)
+                }
+            }
+        }
+        var aliases: [String] = []
+        for field in ["alias", "transNames"] {
+            if let aliasArray = song[field] as? [Any] {
+                for alias in aliasArray {
+                    if let text = alias as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        aliases.append(text)
+                    }
+                }
+            }
+        }
+        let durationMs = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+        return NetEaseSong(id: idNumber.int64Value, name: name, artists: artists, aliases: aliases, durationMs: durationMs)
+    }
+
+    // MARK: - 이름 후보/쿼리 조합
+
+    func sameName(_ first: String?, _ second: String?) -> Bool {
+        return LyricMatcher.normalize(first) == LyricMatcher.normalize(second)
+    }
+
+    func buildMatchNames(_ names: [String?]) -> [String?] {
+        var result: [String?] = []
+        for name in names {
+            guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { continue }
+            if result.contains(where: { sameName($0, name) }) { continue }
+            result.append(name)
+        }
+        return result
+    }
+
+    /// 대체 쿼리: (영문 제목, 영문 아티스트), (영문 제목, 원래 아티스트), (원래 제목, 영문 아티스트).
+    /// 원래 이름으로 이미 검색한 조합은 건너뛴다.
+    func buildAlternateQueries(title: String, artist: String, alternateTitle: String?, alternateArtist: String?) -> [(title: String, artist: String)] {
+        var queries: [(title: String, artist: String)] = []
+        let primaryArtist = LyricMatcher.primaryArtist(artist)
+
+        func add(_ queryTitle: String?, _ queryArtist: String?) {
+            guard let queryTitle = queryTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !queryTitle.isEmpty,
+                  let queryArtist = queryArtist?.trimmingCharacters(in: .whitespacesAndNewlines), !queryArtist.isEmpty else { return }
+            if sameName(queryTitle, title) && (sameName(queryArtist, artist) || sameName(queryArtist, primaryArtist)) { return }
+            for existing in queries where sameName(existing.title, queryTitle) && sameName(existing.artist, queryArtist) { return }
+            queries.append((title: queryTitle, artist: queryArtist))
+        }
+
+        if let alternateTitle = alternateTitle, let alternateArtist = alternateArtist { add(alternateTitle, alternateArtist) }
+        if let alternateTitle = alternateTitle { add(alternateTitle, artist) }
+        if let alternateArtist = alternateArtist { add(title, alternateArtist) }
+        return queries
+    }
+}

@@ -1,0 +1,216 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 색
+
+extension Color {
+    static let syncMint = Color(red: 0.204, green: 0.961, blue: 0.647)   // #34F5A5
+
+    init(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&value)
+        self.init(hexValue: UInt32(value & 0xFFFFFF))
+    }
+
+    init(hexValue: UInt32) {
+        let r = Double((hexValue >> 16) & 0xFF) / 255.0
+        let g = Double((hexValue >> 8) & 0xFF) / 255.0
+        let b = Double(hexValue & 0xFF) / 255.0
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: 1)
+    }
+}
+
+extension NotchPalette {
+    var topColor: Color { Color(nsColor: top) }
+    var bottomColor: Color { Color(nsColor: bottom) }
+    var accentColor: Color { Color(nsColor: accent) }
+}
+
+/// 설정(색상 모드)에 따라 최종 팔레트를 고른다.
+func resolvedPalette(settings: SettingsStore, engine: PlayerEngine) -> NotchPalette {
+    if settings.colorMode == .custom {
+        return NotchPalette.from(hexString: settings.customColorHex)
+    }
+    return engine.albumPalette
+}
+
+func formatClock(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds.rounded(.down)))
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+// MARK: - 모양
+
+/// 접힌 노치: 위는 화면에 flush, 아래 두 모서리만 둥글다.
+/// roundTop = true면 노치 없는 디스플레이용 알약(네 모서리 모두 둥글게).
+struct CompactNotchShape: Shape {
+    var bottomRadius: CGFloat = 12
+    var roundTop: Bool = false
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(bottomRadius, min(rect.width, rect.height) / 2)
+        if roundTop {
+            return Path(roundedRect: rect, cornerRadius: r)
+        }
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+                       control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
+                       control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// 펼친 노치: 위는 화면에 flush, 아래 모서리가 크게 둥근 다이나믹 아일랜드 모양.
+struct ExpandedNotchShape: Shape {
+    var bottomRadius: CGFloat = 30
+    var roundTop: Bool = false
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(bottomRadius, min(rect.width, rect.height) / 2)
+        if roundTop {
+            return Path(roundedRect: rect, cornerRadius: r)
+        }
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+                       control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
+                       control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct BlurTransitionModifier: ViewModifier {
+    let radius: CGFloat
+    func body(content: Content) -> some View {
+        content.blur(radius: radius)
+    }
+}
+
+// MARK: - 버튼 스타일 (Apple 풍 눌림 + 스프링 바운스)
+
+struct AppleBounceButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.84
+    var haloSize: CGFloat = 36
+    var haloOpacity: Double = 0.14
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .background(
+                Circle()
+                    .fill(Color.white.opacity(configuration.isPressed ? haloOpacity : 0))
+                    .frame(width: haloSize, height: haloSize)
+            )
+            .animation(.spring(response: 0.28, dampingFraction: 0.58), value: configuration.isPressed)
+            .contentShape(Rectangle())
+    }
+}
+
+// MARK: - 두께가 변하는 캡슐 슬라이더 (iOS/macOS 진행 막대 느낌)
+
+struct NotchSlider: View {
+    var value: Double
+    var range: ClosedRange<Double>
+    var trackHeight: CGFloat = 6.5
+    var fillColor: Color = Color.white.opacity(0.58)
+    var trackColor: Color = Color.white.opacity(0.22)
+    var growsOnHover: Bool = true
+    var onChanged: (Double) -> Void
+    var onEditingChanged: (Bool) -> Void = { _ in }
+
+    @State private var dragging = false
+    @State private var hovering = false
+
+    private var fraction: CGFloat {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        return CGFloat((clamped - range.lowerBound) / span)
+    }
+
+    private var currentHeight: CGFloat {
+        guard growsOnHover else { return trackHeight }
+        return (hovering || dragging) ? trackHeight + 2.5 : trackHeight
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(trackColor)
+                    .frame(height: currentHeight)
+                Capsule(style: .continuous)
+                    .fill(fillColor)
+                    .frame(width: max(currentHeight, w * fraction), height: currentHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovering = inside
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if !dragging {
+                            dragging = true
+                            onEditingChanged(true)
+                        }
+                        let f = min(max(g.location.x / w, 0), 1)
+                        let v = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
+                        onChanged(v)
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        onEditingChanged(false)
+                    }
+            )
+            .animation(.spring(response: 0.26, dampingFraction: 0.72), value: currentHeight)
+        }
+        .frame(height: max(trackHeight + 4, 14))
+    }
+}
+
+// MARK: - 스펙트럼 (6개 캡슐 막대, 위→아래 팔레트 그라데이션)
+
+struct SpectrumView: View {
+    let bars: [Double]
+    let palette: NotchPalette
+    var barWidth: CGFloat = 3
+    var spacing: CGFloat = 3
+    var maxHeight: CGFloat = 32
+    var minHeight: CGFloat = 5
+
+    private let weights: [Double] = [0.50, 0.76, 0.95, 0.95, 0.76, 0.50]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(0..<6, id: \.self) { i in
+                let v = i < bars.count ? bars[i] : 0.1
+                let frac = min(1.0, max(0.0, v * weights[i] + 0.06))
+                let h = minHeight + CGFloat(frac) * (maxHeight - minHeight)
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(colors: [palette.topColor, palette.bottomColor],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    .frame(width: barWidth, height: h)
+                    .frame(height: maxHeight, alignment: .center)
+            }
+        }
+        .frame(height: maxHeight)
+        .animation(.easeOut(duration: 0.09), value: bars)
+    }
+}

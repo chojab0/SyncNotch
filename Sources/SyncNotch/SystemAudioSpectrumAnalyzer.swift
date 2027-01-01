@@ -1,0 +1,175 @@
+import Foundation
+import AVFoundation
+import Accelerate
+import ScreenCaptureKit
+import CoreMedia
+
+/// ScreenCaptureKit의 오디오 전용 SCStream으로 시스템 소리를 받아 6밴드 스펙트럼으로 바꾼다.
+/// — "실시간 시스템 오디오 반응"을 켰을 때만 start()가 호출되며, 그때 macOS가 권한을 묻는다.
+/// — 권한이 없거나 실패하면 호출한 쪽(SpectrumEngine)이 재생 반응 애니메이션으로 조용히 대체한다.
+final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDelegate {
+
+    var onBands: (([Double]) -> Void)?
+    var onError: ((String) -> Void)?
+
+    private var stream: SCStream?
+    private let audioQueue = DispatchQueue(label: "com.chojab.syncnotch.spectrum.capture")
+    private let fftQueue = DispatchQueue(label: "com.chojab.syncnotch.spectrum.fft")
+
+    private let fftSize = 2048
+    private let log2n: vDSP_Length = 11
+    private var fftSetup: FFTSetup?
+    private var window: [Float] = []
+    private var pending: [Float] = []
+    private var runningMax: [Double] = [0.12, 0.12, 0.12, 0.12, 0.12, 0.12]
+    private let bandEdgesHz: [Double] = [45, 110, 260, 620, 1500, 3600, 9000]
+
+    override init() {
+        super.init()
+        fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
+        window = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+    }
+
+    deinit {
+        if let setup = fftSetup {
+            vDSP_destroy_fftsetup(setup)
+        }
+    }
+
+    @available(macOS 13.0, *)
+    func start() async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let display = content.displays.first else {
+            throw NSError(domain: Constants.bundleIdentifier, code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "캡처할 디스플레이를 찾지 못했어요."])
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.capturesAudio = true
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48000
+        config.channelCount = 1
+        config.width = 2
+        config.height = 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
+        config.queueDepth = 5
+
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+        try await stream.startCapture()
+        self.stream = stream
+    }
+
+    func stop() async {
+        if let stream = stream {
+            try? await stream.stopCapture()
+        }
+        stream = nil
+    }
+
+    // MARK: - SCStreamOutput
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, sampleBuffer.isValid else { return }
+        let samples = extractSamples(sampleBuffer)
+        guard !samples.isEmpty else { return }
+
+        fftQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.pending.append(contentsOf: samples)
+            if self.pending.count > 8192 {
+                self.pending.removeFirst(self.pending.count - 4096)
+            }
+            guard self.pending.count >= self.fftSize else { return }
+            let bands = self.computeBands(self.pending)
+            guard !bands.isEmpty else { return }
+            self.onBands?(bands)
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        AppLogger.shared.log("SCStream 중단: \(error.localizedDescription)")
+        onError?(error.localizedDescription)
+    }
+
+    // MARK: - 샘플 추출
+
+    private func extractSamples(_ sampleBuffer: CMSampleBuffer) -> [Float] {
+        var needed = 0
+        _ = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, bufferListSizeNeededOut: &needed, bufferListOut: nil,
+            bufferListSize: 0, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: 0, blockBufferOut: nil)
+        let size = max(needed, MemoryLayout<AudioBufferList>.size)
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        let listPointer = raw.assumingMemoryBound(to: AudioBufferList.self)
+        var block: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, bufferListSizeNeededOut: nil, bufferListOut: listPointer,
+            bufferListSize: size, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &block)
+        guard status == noErr else { return [] }
+
+        let list = UnsafeMutableAudioBufferListPointer(listPointer)
+        var out: [Float] = []
+        for buffer in list {
+            guard let data = buffer.mData else { continue }
+            let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            guard count > 0 else { continue }
+            let floats = data.assumingMemoryBound(to: Float.self)
+            out.append(contentsOf: UnsafeBufferPointer(start: floats, count: count))
+        }
+        return out
+    }
+
+    // MARK: - FFT → 6밴드
+
+    private func computeBands(_ input: [Float]) -> [Double] {
+        guard let setup = fftSetup, input.count >= fftSize else { return [] }
+        var windowed = [Float](repeating: 0, count: fftSize)
+        let start = input.count - fftSize
+        input.withUnsafeBufferPointer { src in
+            vDSP_vmul(src.baseAddress! + start, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
+        }
+        var real = [Float](repeating: 0, count: fftSize / 2)
+        var imag = [Float](repeating: 0, count: fftSize / 2)
+        var mags = [Float](repeating: 0, count: fftSize / 2)
+
+        real.withUnsafeMutableBufferPointer { rp in
+            imag.withUnsafeMutableBufferPointer { ip in
+                var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
+                windowed.withUnsafeBufferPointer { wp in
+                    wp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { cp in
+                        vDSP_ctoz(cp, 2, &split, 1, vDSP_Length(fftSize / 2))
+                    }
+                }
+                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                vDSP_zvmags(&split, 1, &mags, 1, vDSP_Length(fftSize / 2))
+            }
+        }
+
+        let sampleRate = 48000.0
+        let binHz = sampleRate / Double(fftSize)
+        var bands: [Double] = []
+        for i in 0..<6 {
+            let lo = max(1, Int(bandEdgesHz[i] / binHz))
+            let hi = min(fftSize / 2 - 1, Int(bandEdgesHz[i + 1] / binHz))
+            var sum: Float = 0
+            if hi >= lo {
+                for b in lo...hi { sum += mags[b] }
+                sum /= Float(hi - lo + 1)
+            }
+            let amp = sqrt(Double(sum)) / Double(fftSize)
+            let db = 20.0 * log10(amp + 1e-7)
+            let raw = max(0.0, min(1.0, (db + 70.0) / 58.0))
+            // 자동 게인: 최근 최댓값에 맞춰 조용한 구간에서도 반응하게
+            runningMax[i] = max(raw, runningMax[i] * 0.992)
+            let normalized = min(1.0, raw / max(runningMax[i], 0.18))
+            let shaped = 0.06 + 0.94 * pow(normalized, 0.85)
+            bands.append(max(0.03, min(1.0, shaped)))
+        }
+        return bands
+    }
+}

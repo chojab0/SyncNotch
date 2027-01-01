@@ -1,0 +1,286 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Combine
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+
+    let settings = SettingsStore()
+    let engine = PlayerEngine()
+    let system = SystemControls()
+    let locks = LockScreenManager()
+    let login = LaunchAtLoginManager()
+    let keyboardClean = KeyboardCleanController()
+    let spectrum = SpectrumEngine()
+    let wallpaper = WallpaperSyncController()
+    let notch = NotchController()
+    let hud = HUDWindowController()
+
+    private var statusBar: StatusBarController?
+    private var settingsWindow: SettingsWindowController?
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        buildMainMenu()
+
+        // 1) 노치 패널 + HUD
+        notch.configure(settings: settings, engine: engine, system: system, locks: locks,
+                        login: login, keyboardClean: keyboardClean, spectrum: spectrum)
+        hud.configure(
+            metricsProvider: { [weak self] in self?.notch.metrics ?? NotchMetrics() },
+            suppressProvider: { [weak self] in
+                guard let self = self else { return true }
+                return !self.settings.hudEnabled || !self.notch.hudAllowed
+            }
+        )
+
+        // 2) 잠금 화면 감시
+        locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
+        locks.visibleProvider = { [weak self] in self?.settings.showNotch ?? true }
+        locks.start()
+
+        // 3) 시스템 볼륨/밝기 + Apple Music + 스펙트럼
+        system.hudAllowedProvider = { [weak self] in
+            guard let self = self else { return false }
+            return self.settings.hudEnabled && self.notch.hudAllowed
+        }
+        system.start()
+        engine.start()
+        spectrum.setPlaying(false)
+        if settings.realAudioEnabled {
+            spectrum.setRealAudio(enabled: true)
+        }
+
+        // 4) 컨트롤 & 설정 창
+        let actions = SettingsActions(
+            previewLock: { [weak self] biometric in self?.locks.startPreview(biometric: biometric) },
+            startKeyboardClean: { [weak self] in self?.keyboardClean.activate() },
+            refreshLyrics: { [weak self] in self?.engine.reloadLyrics() },
+            quit: { NSApp.terminate(nil) },
+            expandNotch: { [weak self] in self?.notch.expandPinned() }
+        )
+        let root = SettingsRootView(
+            settings: settings, engine: engine, system: system, locks: locks,
+            login: login, keyboardClean: keyboardClean, spectrum: spectrum,
+            wallpaper: wallpaper, notch: notch, actions: actions
+        )
+        settingsWindow = SettingsWindowController(rootView: AnyView(root))
+
+        // 5) 선택형 메뉴 막대 아이콘
+        let bar = StatusBarController()
+        bar.menuBuilder = { [weak self] menu in self?.buildStatusMenu(menu) }
+        statusBar = bar
+        bar.setVisible(settings.menuBarIcon)
+
+        // 6) Combine 연결
+        bind()
+
+        settingsWindow?.show()
+        AppLogger.shared.log("SyncNotch \(Constants.appVersion) 시작")
+    }
+
+    private func bind() {
+        // 음량·밝기 HUD 토스트
+        system.$hudToast.receive(on: RunLoop.main).sink { [weak self] toast in
+            Task { @MainActor [weak self] in
+                guard let self = self, let toast = toast else { return }
+                if self.settings.hudEnabled && self.notch.hudAllowed {
+                    self.hud.show(toast)
+                }
+            }
+        }.store(in: &cancellables)
+
+        // 재생 상태 → 스펙트럼 애니메이션
+        engine.$snapshot.receive(on: RunLoop.main).sink { [weak self] snap in
+            Task { @MainActor [weak self] in
+                self?.spectrum.setPlaying(snap.state == .playing)
+            }
+        }.store(in: &cancellables)
+
+        // 메뉴 막대 아이콘 토글
+        settings.$menuBarIcon.receive(on: RunLoop.main).sink { [weak self] visible in
+            Task { @MainActor [weak self] in
+                self?.statusBar?.setVisible(visible)
+            }
+        }.store(in: &cancellables)
+
+        // 배경화면 연동 (기본 OFF)
+        Publishers.CombineLatest4(settings.$wallpaperSync, engine.$artwork, engine.$albumPalette, engine.$snapshot)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] combo in
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    let wallpaperOn = combo.0
+                    let artwork = combo.1
+                    let palette = combo.2
+                    let snapshot = combo.3
+                    let key = snapshot.isActive ? snapshot.trackKey : ""
+                    self.wallpaper.sync(enabled: wallpaperOn, trackKey: key, artwork: artwork, palette: palette)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - 앱 수명
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        settingsWindow?.show()
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        wallpaper.shutdown()
+        keyboardClean.deactivate()
+        engine.stop()
+        system.stop()
+        locks.stop()
+        notch.shutdown()
+        hud.shutdown()
+        statusBar?.setVisible(false)
+    }
+
+    // MARK: - 메인 메뉴
+
+    private func buildMainMenu() {
+        let mainMenu = NSMenu()
+
+        // 앱 메뉴
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu(title: "SyncNotch")
+        appMenu.addItem(withTitle: "SyncNotch 정보", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let prefs = NSMenuItem(title: "설정…", action: #selector(openSettingsWindow(_:)), keyEquivalent: ",")
+        prefs.target = self
+        appMenu.addItem(prefs)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "SyncNotch 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "SyncNotch 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        // 편집 메뉴
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "편집")
+        editMenu.addItem(withTitle: "실행 취소", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "다시 실행", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "잘라내기", action: Selector(("cut:")), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "복사", action: Selector(("copy:")), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "붙여넣기", action: Selector(("paste:")), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "모두 선택", action: Selector(("selectAll:")), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        // 윈도우 메뉴
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        let windowMenu = NSMenu(title: "윈도우")
+        windowMenu.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
+
+    // MARK: - 선택형 메뉴 막대 메뉴
+
+    private func buildStatusMenu(_ menu: NSMenu) {
+        let settingsItem = NSMenuItem(title: "SyncNotch 설정 열기…", action: #selector(openSettingsWindow(_:)), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        menu.addItem(.separator())
+
+        addToggle(to: menu, title: "노치 표시", isOn: settings.showNotch, action: #selector(toggleShowNotch(_:)))
+        addToggle(to: menu, title: "가사 한 줄 표시", isOn: settings.showLyricBar, action: #selector(toggleShowLyricBar(_:)))
+        addToggle(to: menu, title: "음량·밝기 HUD", isOn: settings.hudEnabled, action: #selector(toggleHUD(_:)))
+
+        // 잠금 화면
+        let lockItem = NSMenuItem(title: "잠금 화면", action: nil, keyEquivalent: "")
+        let lockMenu = NSMenu(title: "잠금 화면")
+        addToggle(to: lockMenu, title: "잠금화면 노치 UI", isOn: settings.lockScreenMode == .notchUI, action: #selector(selectLockNotchUI(_:)))
+        addToggle(to: lockMenu, title: "숨김 (Glance 양보)", isOn: settings.lockScreenMode == .hideForGlance, action: #selector(selectLockHide(_:)))
+        lockMenu.addItem(.separator())
+        let previewTouch = NSMenuItem(title: "미리보기: Touch ID", action: #selector(previewTouchID(_:)), keyEquivalent: "")
+        previewTouch.target = self
+        lockMenu.addItem(previewTouch)
+        let previewPass = NSMenuItem(title: "미리보기: 비밀번호", action: #selector(previewPassword(_:)), keyEquivalent: "")
+        previewPass.target = self
+        lockMenu.addItem(previewPass)
+        lockItem.submenu = lockMenu
+        menu.addItem(lockItem)
+
+        menu.addItem(.separator())
+
+        let cleanTitle = keyboardClean.isActive ? "키보드 청소 모드 해제" : "키보드 청소 모드 시작…"
+        let cleanItem = NSMenuItem(title: cleanTitle, action: #selector(toggleKeyboardClean(_:)), keyEquivalent: "")
+        cleanItem.target = self
+        menu.addItem(cleanItem)
+
+        addToggle(to: menu, title: "로그인 시 자동 실행", isOn: login.isEnabled, action: #selector(toggleLoginAtLogin(_:)))
+
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "SyncNotch 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quitItem)
+    }
+
+    private func addToggle(to menu: NSMenu, title: String, isOn: Bool, action: Selector) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = isOn ? .on : .off
+        menu.addItem(item)
+    }
+
+    // MARK: - Actions
+
+    @objc private func openSettingsWindow(_ sender: Any?) {
+        settingsWindow?.show()
+    }
+
+    @objc private func toggleShowNotch(_ sender: Any?) {
+        settings.showNotch.toggle()
+    }
+
+    @objc private func toggleShowLyricBar(_ sender: Any?) {
+        settings.showLyricBar.toggle()
+    }
+
+    @objc private func toggleHUD(_ sender: Any?) {
+        settings.hudEnabled.toggle()
+    }
+
+    @objc private func selectLockNotchUI(_ sender: Any?) {
+        settings.lockScreenMode = .notchUI
+    }
+
+    @objc private func selectLockHide(_ sender: Any?) {
+        settings.lockScreenMode = .hideForGlance
+    }
+
+    @objc private func previewTouchID(_ sender: Any?) {
+        locks.startPreview(biometric: true)
+    }
+
+    @objc private func previewPassword(_ sender: Any?) {
+        locks.startPreview(biometric: false)
+    }
+
+    @objc private func toggleKeyboardClean(_ sender: Any?) {
+        if keyboardClean.isActive {
+            keyboardClean.deactivate()
+        } else {
+            keyboardClean.activate()
+        }
+    }
+
+    @objc private func toggleLoginAtLogin(_ sender: Any?) {
+        login.setEnabled(!login.isEnabled)
+    }
+}
