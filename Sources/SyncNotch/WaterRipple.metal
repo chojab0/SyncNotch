@@ -20,8 +20,20 @@
 //   · 크로마틱 분산: 마루(crest)에서만 파동 법선 방향으로 R/G/B를 ~1.6pt × waveStrength
 //     어긋나게 샘플해 액정 유리 같은 미세한 무지개 광택을 준다.
 //
+//  v2.4.4 — "물결 왜곡 안 돼는데" 수정 (맑고 또렷한 유리 물결):
+//   · v2.4.3에서 그림자 골을 없앤 뒤에는 매끄러운 그라데이션 위 +3~6% 하이라이트만으로는
+//     파문이 사실상 보이지 않았다. 어두운 그림자 골은 여전히 0(음수 밝기 없음).
+//   · 본 파문을 더 좁고(시그마 20 + 18·life01) 강하게(최대 38pt) 만들어 마루가 선명한 유리 링처럼 퍼진다.
+//     바로 뒤를 따라오는 두 번째 조화 파문도 더 좁게 붙여 겹겹이 출렁인다.
+//   · 마루에 밝고 깨끗한 진주빛 유리 스페큘러 림을 더한다:
+//       spec = pow(max(cos(phase), 0), 2.5) · band · fade · decay
+//       color += mix(white, tint, 0.25) · spec · 0.22 · gain
+//     (탁한 초록 그림자 막대 없이 실제 유리·물이 빛을 받는 느낌)
+//   · 마루 크로마틱 분산을 2.6pt × gain × crestAmount로 키워 유리 가장자리의 무지개 빛이 또렷하다.
+//   · 최대 변위를 64pt로 키우고 maxSampleOffset을 72로 넉넉히 잡아 어떤 파형에서도 잘리지 않는다.
+//
 //  SwiftUI 쪽 호출: WaterRippleShader.swift
-//    .layerEffect(shader, maxSampleOffset: CGSize(width: 62, height: 62))
+//    .layerEffect(shader, maxSampleOffset: CGSize(width: 72, height: 72))
 //
 
 #include <metal_stdlib>
@@ -32,8 +44,8 @@ using namespace metal;
 constant float kRippleWaveSpeed = 255.0f;   // pt/s — 물결 마루가 퍼져 나가는 속도
 constant float kRippleWaveFreq  = 0.096f;   // rad/pt — 파장 약 65pt (조금 더 긴 유기적 물결)
 constant float kRippleWaveFreq2 = 0.168f;   // rad/pt — 뒤따라오는 두 번째 조화 파문의 파장 약 37pt
-constant float kRippleMaxAmp    = 28.0f;    // pt — 최대 굴절 변위 (v2.3.3 11.5pt의 약 2.4배)
-constant float kRippleMaxOffset = 56.0f;    // pt — 한 픽셀이 원본을 샘플하는 최대 거리(maxSampleOffset 62보다 작게)
+constant float kRippleMaxAmp    = 38.0f;    // pt — 최대 굴절 변위 (v2.4.4: 28 → 38pt, 더 또렷한 유리 파문)
+constant float kRippleMaxOffset = 64.0f;    // pt — 한 픽셀이 원본을 샘플하는 최대 거리(maxSampleOffset 72보다 작게)
 constant float kRippleSdfEps    = 1.5f;
 
 // 라운드 사각형 부호 거리 함수: p = 중심 기준 좌표, halfExtents = 반폭/반높이, cornerRadius = 모서리 반경.
@@ -84,6 +96,8 @@ static inline float snRippleFade(float age, float lifetime) {
     float crest = 0.0f;
     // v2.4.3 — 크로마틱 분산 방향(파동 법선)을 모으는 누적 벡터
     float2 normalAcc = float2(0.0f);
+    // v2.4.4 — 마루마다 밝은 진주빛 유리 스페큘러 림을 모으는 누적값
+    float specAcc = 0.0f;
 
     for (int i = 0; i < 4; ++i) {
         float age = ageArr[i];
@@ -95,8 +109,8 @@ static inline float snRippleFade(float age, float lifetime) {
         float amp = kRippleMaxAmp * gain * fade * decay;
 
         float radius = kRippleWaveSpeed * age;
-        // v2.4.0: 더 넓고 유기적인 물결 밴드
-        float sigma = 34.0f + 24.0f * life01;
+        // v2.4.4: 더 좁고(date) 선명한 유리 물결 링 — 매끄러운 배경 위에서도 또렷하게 읽힌다.
+        float sigma = 20.0f + 18.0f * life01;
 
         float d = snSdRoundedBox(rel, halfSize, cornerRadius);
 
@@ -115,16 +129,18 @@ static inline float snRippleFade(float age, float lifetime) {
         offset += grad * (sin(phase) * band * amp);
         crest += cos(phase) * band * fade * decay;
         normalAcc += grad * (max(cos(phase), 0.0f) * band * fade * decay);
+        specAcc += pow(max(cos(phase), 0.0f), 2.5f) * band * fade * decay;
 
-        // v2.4.0: 본 파문 뒤(앨범 쪽)를 따라오는 두 번째 조화 파문 — 물결이 겹겹이 출렁인다.
-        float signedDist2 = signedDist + 24.0f;
-        float sigma2 = sigma * 0.66f;
+        // v2.4.4: 본 파문 바로 뒤(앨범 쪽)를 바짝 따라오는 두 번째 조화 파문 — 겹겹이 출렁인다.
+        float signedDist2 = signedDist + 18.0f;
+        float sigma2 = sigma * 0.70f;
         float band2 = exp(-(signedDist2 * signedDist2) / (2.0f * sigma2 * sigma2));
         float phase2 = signedDist2 * kRippleWaveFreq2;
-        float amp2 = amp * 0.42f;
+        float amp2 = amp * 0.45f;
         offset += grad * (sin(phase2) * band2 * amp2);
-        crest += cos(phase2) * band2 * fade * decay * 0.42f;
-        normalAcc += grad * (max(cos(phase2), 0.0f) * band2 * fade * decay * 0.42f);
+        crest += cos(phase2) * band2 * fade * decay * 0.45f;
+        normalAcc += grad * (max(cos(phase2), 0.0f) * band2 * fade * decay * 0.45f);
+        specAcc += pow(max(cos(phase2), 0.0f), 2.5f) * band2 * fade * decay * 0.45f;
     }
 
     float offLen = length(offset);
@@ -143,8 +159,8 @@ static inline float snRippleFade(float age, float lifetime) {
     half4 colCenter = layer.sample(sampleCenter);
     half4 col = colCenter;
 
-    // v2.4.3 — 크로마틱 분산: 마루에서만 파동 법선 방향으로 R/G/B를 ~1.6pt × strength 어긋나게 샘플.
-    float dispersion = 1.6f * gain * crestAmount;
+    // v2.4.4 — 크로마틱 분산: 마루에서만 파동 법선 방향으로 R/G/B를 2.6pt × gain × crestAmount 어긋나게 샘플.
+    float dispersion = 2.6f * gain * crestAmount;
     if (dispersion > 0.05f) {
         float2 d = normal * dispersion;
         half4 cR = layer.sample(clamp(sampleCenter + d, lo, hi));
@@ -153,11 +169,11 @@ static inline float snRippleFade(float age, float lifetime) {
     }
 
     float alpha = float(colCenter.a);
-    // v2.4.3 — 어두운 골 없이, 아주 옅은 스페큘러 마루 하이라이트만(+0~6%) — 맑은 물결.
-    float highlight = clamp(crestPos * 0.055f, 0.0f, 0.06f);
-    float3 rgb = float3(col.rgb) * (1.0f + highlight);
-    float glow = crestPos * 0.05f;
-    rgb += tint * (glow * alpha);
+    // v2.4.4 — 어두운 그림자 골(음수 밝기)은 0. 대신 마루에 밝고 깨끗한 진주빛 유리 스페큘러 림을 더한다.
+    // 맑은 유리·물이 빛을 받아 반짝이는 느낌 — 탁한 초록 그림자 막대 없음.
+    float spec = specAcc;
+    float3 pearl = mix(float3(1.0f), tint, 0.25f);
+    float3 rgb = float3(col.rgb) + pearl * (spec * 0.22f * gain);
     rgb = clamp(rgb, float3(0.0f), float3(alpha));
     return half4(half3(rgb), col.a);
 }

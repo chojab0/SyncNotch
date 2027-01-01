@@ -9,6 +9,7 @@ import CoreGraphics
 ///   찾아 `layerEffect`로 적용한다.
 /// - v2.4.0: 기본 굴절 변위를 v2.3.3의 약 2.4배로 키우고, 강도(`strength` 0.2…2.0, 기본 1.2)를
 ///   셰이더 인자로 넘겨 설정 슬라이더로 조절할 수 있다.
+/// - v2.4.4: 최대 변위가 64pt로 커져 `maxSampleOffset`을 72×72pt로 넓혔다(진주빛 유리 스페큘러 림 + 크로마틱 분산 2.6pt).
 /// - `default.metallib`이 번들에 없거나(비정상 실행 환경) 좌표가 아직 준비되지 않았으면 `nil`을 돌려주고,
 ///   화면은 효과 없이 원본 배경을 그대로 그린다 — 앱이 크래시하지 않는다.
 enum WaterRippleShader {
@@ -16,8 +17,8 @@ enum WaterRippleShader {
     static let functionName = "syncnotchWaterRipple"
     /// 파문 하나의 수명(초) — `LiveWallpaperRippleModel`의 drop.duration과 같다.
     static let lifetime: Double = 1.65
-    /// 셰이더가 원본 레이어에서 최대 ±56pt까지 샘플하므로 그보다 조금 넉넉한 경계 여유.
-    static let maxSampleOffset = CGSize(width: 62, height: 62)
+    /// 셰이더가 원본 레이어에서 최대 ±64pt까지 샘플하므로 그보다 조금 넉넉한 경계 여유 (v2.4.4: 62 → 72).
+    static let maxSampleOffset = CGSize(width: 72, height: 72)
     /// 앨범 표지 모서리 반경 — 라이브 가사 바탕화면의 앨범 클립 모양(26pt)과 같다.
     static let albumCornerRadius: Double = 26
     /// 물결 강도 기본값 · 범위 (설정 슬라이더 `wallpaperRippleStrength`와 같은 값).

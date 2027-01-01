@@ -26,6 +26,22 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🌊 v2.4.4 하이라이트 — VSync 60fps 유영 배경 + 맑은 유리 물결
+
+1. **맑고 또렷한 유리 물결 파문** (`WaterRipple.metal` — "물결 왜곡 안 돼는데" 수정)
+   - v2.4.3에서 그림자 골을 없앤 뒤 +3~6% 하이라이트만 남아 매끄러운 그라데이션 위에서 파문이 사실상 보이지 않던 문제를 고쳤다. **어두운 그림자 골(음수 밝기)은 여전히 0**.
+   - 본 파문을 더 좁고(`sigma = 20 + 18·life01`) 강하게(`kRippleMaxAmp = 38pt`) 만들어 선명한 유리 링처럼 퍼지고, 바로 뒤를 따라오는 두 번째 조화 파문도 더 좁게 붙였다.
+   - 마루에 밝고 깨끗한 **진주빛 유리 스페큘러 림**을 더한다: `spec = pow(max(cos(phase), 0), 2.5) · band · fade · decay` → `color += mix(white, tint, 0.25) · spec · 0.22 · gain`. 탁한 초록 그림자 없이 실제 유리·물이 빛을 받는 느낌.
+   - 크로마틱 분산을 `2.6pt × gain × crestAmount`로 키우고 최대 변위 64pt(`maxSampleOffset` 72pt)로 넓혀 어떤 파형에서도 잘리지 않는다.
+   - 저음 파문 간격(`rippleCooldown`)을 0.48 → 0.36초로 줄여 박자감 있게 터진다.
+2. **진짜 VSync 60fps + 활발하게 헤엄치는 색 메시** (`LiveLyricsWallpaperController.swift` — "배경화면 그대로 뚝뚝 움직여 … 더 활발하게" 수정)
+   - `Timer(36fps)`를 제거하고 `FluidMeshBackground` 안의 `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가 `FluidMeshClock.phase(at:)`를 매 VSync 프레임 진행시킨다 — 120Hz ProMotion에서 정확한 2:1(60fps) 리듬으로 저더 없이 매끄럽다.
+   - 블롭 소용돌이 속도 0.21 → 0.50 rad/s(약 2.4배) + 궤도·반경 확장. 《전설》의 노랑 + 파랑 같은 5색이 화면 곳곳을 헤엄치며 활발히 교차·소용돌이친다.
+   - 정적 블러 앨범 표지 배경도 `움직임 ON`이면 아주 느린 회전(±1.1°) + 스케일 호흡(1.065…1.105)으로 은은하게 숨 쉰다(`BreathingAmbientImage` · `AmbientBreathClock`).
+   - `occluded` · `!isPlaying` · `!motionEnabled` 중 하나라도 해당하면 TimelineView가 paused로 멈춘다 — **정확히 0 fps**, 멈췄다 돌아와도 위상이 튀지 않고 이어진다.
+
+---
+
 ## 🔴 v2.4.3 하이라이트 — 오답 레드 흔들림 + 키보드 → 비밀번호 전환
 
 1. **지문·비밀번호가 틀리면 노치 알약이 좌우로 흔들림** (`LockScreenManager.swift` · `LockScreenNotchView.swift` · `NotchRootView.swift`)

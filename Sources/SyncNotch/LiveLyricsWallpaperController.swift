@@ -71,20 +71,46 @@ final class LiveWallpaperRippleModel: ObservableObject {
 /// 라이브 가사 바탕화면(“beatpaper” 느낌)의 화면 모델.
 /// PlayerEngine의 20fps position 틱을 그대로 구독하지 않고, 가사 줄·트랙·재생 상태가
 /// 실제로 바뀔 때만 @Published 값을 갱신해 전체 화면 SwiftUI가 불필요하게 다시 그려지지 않는다.
-/// 흐르는 색 메시(fluid mesh) 배경 전용 위상 시계 (v2.4.0).
-/// - 배경 레이어(`FluidMeshBackground`)만 이 값을 구독하므로 36fps로 배경만 부드럽게 소용돌이친다.
-/// - 음악 일시정지 · 잠금/화면 잠자기 · 창이 다른 앱에 완전히 가려짐(`occluded`) · 설정 OFF면
-///   컨트롤러가 타이머를 멈춰 위상이 그 자리에 그대로 머문다(0 fps).
+/// 흐르는 색 메시(fluid mesh) 배경 전용 위상 적분기 (v2.4.4 — Timer 제거, VSync TimelineView 구동).
+/// - 예전의 `Timer(36fps)`를 없애고, `FluidMeshBackground` 안의
+///   `TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating))`가 매 VSync 프레임마다
+///   `phase(at:)`를 불러 위상을 진행시킨다 — 120Hz ProMotion에서 정확히 2:1(60fps) 리듬이라 저더가 없다.
+/// - dt를 최대 0.05초로 제한해 일시정지·가려짐·잠금에서 돌아올 때 위상이 튀지 않고 그 자리에서 이어진다.
+/// - 멈춰 있을 때는 TimelineView 자체가 paused라 이 함수가 호출되지 않는다(0 fps).
 @MainActor
-final class FluidMeshClock: ObservableObject {
+final class FluidMeshClock {
     /// 현재 위상(라디안). 앞으로만 계속 증가한다.
-    @Published private(set) var phase: Double = 0
-    /// 초당 위상 변화량(rad/s) — 한 바퀴 약 30초(아주 천천히 소용돌이).
-    static let angularSpeed: Double = 0.21
+    private(set) var phase: Double = 0
+    private var lastTime: Double?
+    /// 초당 위상 변화량(rad/s) — v2.4.4: 기존 0.21의 약 2.4배(0.50 rad/s)로 색들이 더 활발하게 소용돌이친다.
+    static let angularSpeed: Double = 0.50
 
-    func advance(by delta: Double) {
-        let twoPi = 2.0 * Double.pi
-        phase = (phase + delta * Self.angularSpeed).truncatingRemainder(dividingBy: twoPi)
+    /// 타임라인 프레임 시각(초, `Date.timeIntervalSinceReferenceDate`)을 받아 그 시점의 위상을 돌려준다.
+    func phase(at time: Double) -> Double {
+        let last = lastTime
+        if let last, time > last {
+            let dt = min(0.05, time - last)
+            phase = (phase + dt * Self.angularSpeed).truncatingRemainder(dividingBy: 2.0 * Double.pi)
+        }
+        lastTime = max(last ?? time, time)
+        return phase
+    }
+}
+
+/// v2.4.4 — 정적 블러 앨범 표지 배경용 아주 느린 호흡(회전 + 스케일) 시간 적분기.
+/// `FluidMeshClock`과 같은 방식으로 60fps TimelineView가 호출하며, 멈추면 그 자리에 머문다.
+@MainActor
+final class AmbientBreathClock {
+    private(set) var elapsed: Double = 0
+    private var lastTime: Double?
+
+    func elapsed(at time: Double) -> Double {
+        let last = lastTime
+        if let last, time > last {
+            elapsed += min(0.05, time - last)
+        }
+        lastTime = max(last ?? time, time)
+        return elapsed
     }
 }
 
@@ -111,8 +137,10 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     let ripples = LiveWallpaperRippleModel()
     /// v2.4.0 — 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 (v2.4.1: 색상 다양성 우선 양자화로 뽑은 서로 다른 5색).
     @Published var meshColors: [Color] = AlbumMeshPalette.fallback.colors.map { Color(nsColor: $0) }
-    /// v2.4.0 — 흐르는 색 메시의 느린 소용돌이 위상 시계 — 배경 레이어만 이 값을 구독한다.
+    /// v2.4.4 — 흐르는 색 메시 소용돌이 위상 적분기 — `FluidMeshBackground`의 TimelineView가 60fps로 구동한다.
     let meshClock = FluidMeshClock()
+    /// v2.4.4 — 정적 블러 표지 배경의 아주 느린 회전·스케일 호흡 시간 적분기.
+    let breathClock = AmbientBreathClock()
     /// v2.4.0 — 배경 스타일 (기본 흐르는 색 메시).
     @Published var backgroundStyle: WallpaperBackgroundStyle = .fluidMesh
     /// v2.4.0 — 흐르는 색 메시 움직임 ON/OFF (기본 켜짐). 끄면 그 자리에서 멈춘다.
@@ -152,19 +180,16 @@ final class LiveLyricsWallpaperController: ObservableObject {
     private var ambientGeneration = 0
     private var lastAmbientKey = ""
     private var screenObserver: NSObjectProtocol?
-    /// v2.4.0 — 창 가려짐(occlusion) 관찰 토큰과 흐르는 색 메시 타이머.
+    /// v2.4.0 — 창 가려짐(occlusion) 관찰 토큰.
+    /// v2.4.4: 흐르는 색 메시의 Timer는 없앴다 — 배경 안의 VSync 60fps TimelineView가 직접 구동하고
+    /// `occluded` · `!isPlaying` · `!motionEnabled` 중 하나라도 해당하면 paused(0 fps)로 멈춘다.
     private var occlusionTokens: [NSObjectProtocol] = []
-    private var meshTimer: Timer?
-    private var lastMeshTick: CFTimeInterval = 0
-    /// 흐르는 색 메시 구동 프레임 (v2.4.3 — 18fps의 뚝뚝 끊김을 없애 36fps ≈ 0.028s 간격으로 올림).
-    /// 가려지거나 멈추면 타이머를 꺼서 그대로 0 fps다.
-    private static let meshFPS: Double = 36.0
 
     // v2.3.1: 물방울 파문 온셋 감지 상태
     private var previousBassEnergy: Double = 0
     private var lastRippleSpawn: TimeInterval = 0
-    /// 물방울이 떨어지는 듯한 여유 있는 간격(초) — 0.42~0.55초.
-    private let rippleCooldown: TimeInterval = 0.48
+    /// 물방울이 떨어지는 듯한 여유 있는 간격(초) — v2.4.4: 0.48 → 0.36초로 줄여 박자감 있는 저음에 더 생동감 있게.
+    private let rippleCooldown: TimeInterval = 0.36
 
     func configure(settings: SettingsStore, engine: PlayerEngine, spectrum: SpectrumEngine) {
         guard self.engine == nil else { return }
@@ -182,7 +207,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if self.model.backgroundStyle != style { self.model.backgroundStyle = style }
-                self.updateMeshClock()
             }
         }.store(in: &cancellables)
 
@@ -190,7 +214,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if self.model.motionEnabled != on { self.model.motionEnabled = on }
-                self.updateMeshClock()
             }
         }.store(in: &cancellables)
 
@@ -296,8 +319,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if !playing { model.ripples.clear() }
         syncLyricsState()
         scheduleAmbientIfNeeded()
-        // v2.4.0: 일시정지하면 흐르는 색 메시도 그 자리에서 멈춘다(타이머 정지 → 0 fps).
-        if playingChanged { updateMeshClock() }
+        // v2.4.4: 일시정지하면 배경 TimelineView가 paused로 바뀌어 그 자리에서 멈춘다(0 fps).
     }
 
     /// v2.3.2: 곡이 바뀌면 이전 곡의 가사를 **즉시** 지우고 활성 줄을 초기화한다.
@@ -337,45 +359,10 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.meshColors != colors { model.meshColors = colors }
     }
 
-    // MARK: - 흐르는 색 메시 시계 (v2.4.3 — 36fps, 가려지거나 멈추면 0 fps)
-
-    /// 지금 배경 색 메시가 소용돌이쳐야 하는지 — 켜져 있고 · 잠금/잠자기 아님 · 화면에 보이고 ·
-    /// 색 메시 스타일 · 움직임 ON · 음악 재생 중. 하나라도 빠지면 타이머를 끄고 그 자리에 머문다.
-    private var meshAnimating: Bool {
-        enabled && !suspended && isActive && !model.occluded
-            && model.backgroundStyle == .fluidMesh
-            && model.motionEnabled && model.isPlaying
-    }
-
-    private func updateMeshClock() {
-        if meshAnimating {
-            guard meshTimer == nil else { return }
-            lastMeshTick = CACurrentMediaTime()
-            let t = Timer(timeInterval: 1.0 / Self.meshFPS, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.meshTick()
-                }
-            }
-            RunLoop.main.add(t, forMode: .common)
-            meshTimer = t
-        } else {
-            meshTimer?.invalidate()
-            meshTimer = nil
-        }
-    }
-
-    private func meshTick() {
-        guard meshAnimating else {
-            updateMeshClock()
-            return
-        }
-        let now = CACurrentMediaTime()
-        let dt = min(0.12, max(0.0, now - lastMeshTick))
-        lastMeshTick = now
-        model.meshClock.advance(by: dt)
-    }
-
     // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 배경은 0 fps)
+    // v2.4.4: 배경 모션은 이제 컨트롤러의 Timer가 아니라 `AmbientWallpaperBackground` 안의
+    // `TimelineView(.animation(minimumInterval: 1/60, paused: !motionAnimating))`가 구동한다.
+    // `occluded` · `!isPlaying` · `!motionEnabled` 중 하나라도 해당하면 paused → 정확히 0 fps.
 
     private func observeOcclusion(of window: NSWindow) {
         let token = NotificationCenter.default.addObserver(
@@ -396,7 +383,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
         let nowOccluded = !anyVisible
         if model.occluded != nowOccluded { model.occluded = nowOccluded }
         if nowOccluded && !model.ripples.drops.isEmpty { model.ripples.clear() }
-        updateMeshClock()
     }
 
     /// 앨범 팔레트의 밝은 색을 물결 왜곡의 옅은 스페큘러(코스틱) 하이라이트에 쓴다.
@@ -500,7 +486,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
         } else {
             showWindows()
         }
-        updateMeshClock()
     }
 
     private func showWindows() {
@@ -549,7 +534,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
         occlusionTokens.removeAll()
         isActive = false
         if model.occluded { model.occluded = false }
-        updateMeshClock()
     }
 
     /// 바탕화면 벽지 바로 위, 데스크톱 아이콘보다는 아래인 안전한 레벨.
@@ -592,8 +576,6 @@ final class LiveLyricsWallpaperController: ObservableObject {
     func shutdown() {
         ambientTask?.cancel()
         ambientTask = nil
-        meshTimer?.invalidate()
-        meshTimer = nil
         let nc = NotificationCenter.default
         for token in occlusionTokens { nc.removeObserver(token) }
         occlusionTokens.removeAll()
@@ -943,12 +925,15 @@ private struct AlbumFramePreferenceKey: PreferenceKey {
 }
 
 /// v2.4.0 — 라이브 가사 바탕화면의 **배경 레이어**.
-/// - 기본 스타일은 표지 5색이 천천히 소용돌이치는 **흐르는 색 메시**(`FluidMeshBackground`),
-///   설정에서 바꾸면 예전의 정적 블러 앨범 표지.
+/// - 기본 스타일은 표지 5색이 활발하게 소용돌이치는 **흐르는 색 메시**(`FluidMeshBackground`),
+///   설정에서 바꾸면 정적 블러 앨범 표지(`BreathingAmbientImage` — 움직임 ON이면 아주 느리게 숨 쉰다).
 /// - 저음 온셋 파문이 살아 있고 화면에 보이며 설정이 켜져 있을 때만 60fps `TimelineView`로
 ///   Metal `layerEffect`(진짜 물결 왜곡)를 적용한다 — 왜곡은 이 배경 레이어에만 적용되므로
 ///   앨범 표지·제목·가사는 항상 선명하다.
 /// - 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `TimelineView`가 paused로 완전히 멈춘다(0 fps).
+/// - v2.4.4: 배경 모션 자체도 안쪽 `TimelineView(.animation(minimumInterval: 1/60, paused: !motionAnimating))`가
+///   VSync 60fps로 구동한다 — 움직임 ON · 재생 중 · 화면에 보임일 때만 살아 움직이고,
+///   가려지거나 · 일시정지 · 움직임 OFF면 정확히 0 fps로 그 자리에 머문다.
 /// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 원본 배경만 그린다 — 크래시 없음.
 private struct AmbientWallpaperBackground: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
@@ -956,21 +941,24 @@ private struct AmbientWallpaperBackground: View {
     let albumFrame: CGRect
     let viewSize: CGSize
 
+    /// v2.4.4 — 배경 모션(색 메시 소용돌이 · 정적 표지 호흡)을 살아 있게 할 조건:
+    /// 움직임 설정 ON · 음악 재생 중 · 화면에 보임(가려지지 않음). 하나라도 빠지면 paused(0 fps).
+    private var motionAnimating: Bool {
+        model.motionEnabled && model.isPlaying && !model.occluded
+    }
+
     var body: some View {
         Group {
             if model.backgroundStyle == .fluidMesh {
-                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock, size: viewSize))
+                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
+                                                   size: viewSize, animating: motionAnimating))
             } else if let bg = model.ambientImage {
-                rippleApplied(
-                    Image(nsImage: bg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: viewSize.width, height: viewSize.height)
-                        .clipped()
-                )
+                rippleApplied(BreathingAmbientImage(image: bg, clock: model.breathClock,
+                                                    size: viewSize, animating: motionAnimating))
             } else {
                 // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
-                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock, size: viewSize))
+                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
+                                                   size: viewSize, animating: motionAnimating))
             }
         }
     }
@@ -995,25 +983,54 @@ private struct AmbientWallpaperBackground: View {
     }
 }
 
-/// v2.4.0 — 앨범 표지에서 뽑은 5색(vibrant · top · bottom · left · right)이 큰 물방울처럼
-/// 천천히 소용돌이치며 뒤섞여 흐르는 **색 메시 배경** (애플 뮤직 풀스크린 스타일).
-/// - 정적인 블러 사진이 아니라 색들이 살아 움직인다 — Canvas 한 장에 5개의 부드러운 방사형
-///   그라데이션 블롭이 서로 다른 궤도·속도로 천천히 돌며 경계 없이 섞인다.
-/// - `FluidMeshClock`만 구독하므로 15–20fps로 이 배경 레이어만 다시 그린다(Metal 가속 Canvas).
-/// - 움직임 설정 OFF · 일시정지 · 가려짐이면 컨트롤러가 시계를 멈춰 위상이 그 자리에서 머문다.
-/// - v2.4.1: 표지에서 뽑은 서로 다른 5색(예: 《전설》의 노랑 + 파랑)이 한 색에 묻히지 않도록
-///   채도를 살짝 올리고(×1.15), 블롭 코어 불투명도·정지점을 올려 색 띠가 또렷하게 겹쳐 흐르게 했다.
+/// v2.4.4 — 정적 블러 앨범 표지 배경에 아주 느린 회전(±1.1°)과 스케일 호흡(1.065…1.105)을 더한다.
+/// - `움직임 ON`이면 정지 사진처럼 얼어붙어 보이지 않고 은은하게 살아 숨 쉰다.
+/// - 회전해도 화면 가장자리가 드러나지 않도록 최소 스케일 1.065 이상을 유지한다.
+/// - `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가 VSync 60fps로 구동하고,
+///   가려짐 · 일시정지 · 움직임 OFF면 paused(0 fps)로 그 자리에 멈춘다.
+private struct BreathingAmbientImage: View {
+    let image: NSImage
+    let clock: AmbientBreathClock
+    let size: CGSize
+    let animating: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating)) { timeline in
+            let t = clock.elapsed(at: timeline.date.timeIntervalSinceReferenceDate)
+            let angle = sin(t * 0.34) * 1.1
+            let scale = CGFloat(1.085 + 0.020 * sin(t * 0.47 + 0.9))
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(scale)
+                .rotationEffect(.degrees(angle))
+                .clipped()
+        }
+    }
+}
+
+/// v2.4.4 — 앨범 표지에서 뽑은 5색(예: 《전설》의 노랑 + 파랑)이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**.
+/// - 정적인 블러 사진이 아니라 색들이 살아 움직인다 — Canvas 한 장에 5개의 큰 방사형 그라데이션 블롭이
+///   서로 다른 궤도·속도로 돌며 경계 없이 섞인다.
+/// - v2.4.4: `Timer`를 체제거하고 `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가
+///   매 VSync 프레임 `FluidMeshClock.phase(at:)`를 진행시킨다 — 120Hz ProMotion에서 정확한 2:1(60fps)이라
+///   프레임 페이싱 저더가 없다. 멈춰 있으면 TimelineView가 paused라 0 fps다.
+/// - v2.4.4: 클록 속도 0.21 → 0.50 rad/s(약 2.4배) + 궤도·반경 확장으로 색들이 활발하게 교차·소용돌이친다.
+/// - v2.4.1: 표지에서 뽑은 서로 다른 5색이 한 색에 묻히지 않도록 채도를 살짝 올리고(×1.15),
+///   블롭 코어 불투명도·정지점을 올려 색 띠가 또렷하게 겹쳐 흐르게 했다.
 private struct FluidMeshBackground: View {
     let colors: [Color]
-    @ObservedObject var clock: FluidMeshClock
+    let clock: FluidMeshClock
     let size: CGSize
+    let animating: Bool
 
-    // v2.4.1 — 5색이 화면 곳곳에서 고루 만나도록 궤도·반경을 조금 넓히고, 강조색(1~4번)의
-    // 불투명도도 대표색 못지않게 올렸다(예전 0.74~0.84 → 0.85~0.96).
-    private static let orbitX: [CGFloat] = [0.33, 0.36, 0.31, 0.37, 0.34]
-    private static let orbitY: [CGFloat] = [0.27, 0.31, 0.33, 0.25, 0.29]
+    // v2.4.4 — "더 활발하게": 궤도 반경을 넓혀 5색이 화면 가장자리 가까이까지 헤엄쳐 다니고,
+    // 클록 속도(×2.4)와 함께 색들이 서로 교차하며 활발히 소용돌이친다.
+    private static let orbitX: [CGFloat] = [0.43, 0.47, 0.41, 0.48, 0.44]
+    private static let orbitY: [CGFloat] = [0.36, 0.41, 0.43, 0.34, 0.39]
     private static let speed: [Double] = [1.00, -0.80, 0.64, -0.90, 0.72]
-    private static let radiusScale: [CGFloat] = [0.62, 0.55, 0.58, 0.53, 0.56]
+    private static let radiusScale: [CGFloat] = [0.66, 0.59, 0.62, 0.57, 0.60]
     private static let alpha: [Double] = [0.96, 0.90, 0.88, 0.85, 0.86]
     /// 색 메시 전용 채도 부스트(×1.15, 1.0으로 클램프) — 어두운 배경 위에서도 색이 죽지 않는다.
     private static let saturationBoost: CGFloat = 1.15
@@ -1037,38 +1054,40 @@ private struct FluidMeshBackground: View {
     }
 
     var body: some View {
-        Canvas { context, canvasSize in
-            let full = Path(CGRect(origin: .zero, size: canvasSize))
-            // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색)
-            context.fill(full, with: .linearGradient(
-                Gradient(colors: [color(at: 1), color(at: 2), color(at: 0)]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
-            // 2) 큰 컬러 블롭 5개가 서로 다른 궤도·속도로 천천히 소용돌이치며 색을 섞는다
-            let phase = clock.phase
-            let maxSide = max(canvasSize.width, canvasSize.height)
-            for i in 0..<5 {
-                let a = phase * Self.speed[i] + Double(i) * 1.37
-                let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * Self.orbitX[i]
-                let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * Self.orbitY[i]
-                let breathe = 1.0 + 0.10 * sin(phase * 0.8 + Double(i) * 1.1)
-                let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
-                let c = color(at: i)
-                let blobAlpha = Self.alpha[i]
-                // v2.4.1 — 코어를 더 진하고 또렷하게, 가장자리는 부드럽게(색 띠가 서로 겹쳐 흐른다)
-                let gradient = Gradient(stops: [
-                    .init(color: c.opacity(blobAlpha), location: 0.0),
-                    .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
-                    .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
-                    .init(color: c.opacity(0.0), location: 1.0)
-                ])
-                context.fill(full, with: .radialGradient(gradient,
-                                                         center: CGPoint(x: cx, y: cy),
-                                                         startRadius: 0,
-                                                         endRadius: radius))
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating)) { timeline in
+            let phase = clock.phase(at: timeline.date.timeIntervalSinceReferenceDate)
+            Canvas { context, canvasSize in
+                let full = Path(CGRect(origin: .zero, size: canvasSize))
+                // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색)
+                context.fill(full, with: .linearGradient(
+                    Gradient(colors: [color(at: 1), color(at: 2), color(at: 0)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
+                // 2) 큰 컬러 블롭 5개가 서로 다른 궤도·속도로 활발하게 소용돌이치며 색을 섞는다
+                let maxSide = max(canvasSize.width, canvasSize.height)
+                for i in 0..<5 {
+                    let a = phase * Self.speed[i] + Double(i) * 1.37
+                    let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * Self.orbitX[i]
+                    let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * Self.orbitY[i]
+                    let breathe = 1.0 + 0.10 * sin(phase * 0.8 + Double(i) * 1.1)
+                    let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
+                    let c = color(at: i)
+                    let blobAlpha = Self.alpha[i]
+                    // v2.4.1 — 코어를 더 진하고 또렷하게, 가장자리는 부드럽게(색 띠가 서로 겹쳐 흐른다)
+                    let gradient = Gradient(stops: [
+                        .init(color: c.opacity(blobAlpha), location: 0.0),
+                        .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
+                        .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
+                        .init(color: c.opacity(0.0), location: 1.0)
+                    ])
+                    context.fill(full, with: .radialGradient(gradient,
+                                                             center: CGPoint(x: cx, y: cy),
+                                                             startRadius: 0,
+                                                             endRadius: radius))
+                }
             }
+            .frame(width: size.width, height: size.height)
         }
-        .frame(width: size.width, height: size.height)
     }
 }
 
