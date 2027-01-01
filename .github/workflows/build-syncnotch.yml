@@ -3,6 +3,8 @@ name: Build SyncNotch (macOS ad-hoc app)
 # SyncNotch — macOS 앱을 서명 없이 빌드한 뒤 ad-hoc 서명해 SyncNotch-mac.zip 아티팩트로 올린다.
 # 목표: macos-latest (Xcode 26.6) → XcodeGen → xcodebuild(Release, generic/platform=macOS)
 #       → codesign --sign - → ditto zip → 아티팩트 업로드
+# v2.3: project.yml의 MARKETING_VERSION을 읽어 v<version> GitHub Release를 최신 빌드로
+#       자동 생성/갱신한다 (SyncNotch.zip 에셋 첨부 → 앱 안의 인앱 업데이터가 releases/latest로 확인).
 
 on:
   push:
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-syncnotch-${{ github.ref }}
@@ -77,6 +79,7 @@ jobs:
           ls -la "$APP_PATH/Contents/MacOS"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$APP_PATH/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist"
           file "$APP_PATH/Contents/MacOS/SyncNotch"
           echo "archs: $(lipo -archs "$APP_PATH/Contents/MacOS/SyncNotch" 2>/dev/null || true)"
 
@@ -86,7 +89,9 @@ jobs:
           APP_PATH="build/Build/Products/Release/SyncNotch.app"
           rm -rf artifacts && mkdir -p artifacts
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" artifacts/SyncNotch-mac.zip
-          ls -lh artifacts/SyncNotch-mac.zip
+          # 인앱 업데이터가 받는 릴리스 에셋 이름은 SyncNotch.zip 으로 고정한다.
+          cp artifacts/SyncNotch-mac.zip artifacts/SyncNotch.zip
+          ls -lh artifacts
           unzip -l artifacts/SyncNotch-mac.zip | head -n 25
 
       - name: Upload SyncNotch-mac artifact
@@ -96,3 +101,42 @@ jobs:
           path: artifacts/SyncNotch-mac.zip
           if-no-files-found: error
           retention-days: 90
+
+      - name: Read version from project.yml
+        id: version
+        run: |
+          VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "project.yml에서 MARKETING_VERSION을 읽지 못했습니다" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release tag: v$VERSION"
+
+      - name: Publish GitHub Release (v<version> · SyncNotch.zip)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          REPO="${{ github.repository }}"
+          # 같은 태그의 릴리스가 이미 있으면 지우고(태그 포함) 이번 빌드로 새로 만든다.
+          # → releases/latest 와 SyncNotch.zip 에셋이 항상 방금 빌드한 버전을 가리킨다.
+          gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag >/dev/null 2>&1 || true
+          cat > release-notes.md <<NOTES
+          SyncNotch $TAG 자동 빌드 (ad-hoc 서명 · macOS 14.0+)
+
+          - 앱 안 설정 → 일반 → **앱 업데이트 → 지금 업데이트**로 바로 설치할 수 있어요.
+          - 또는 \`SyncNotch.zip\`을 내려받아 압축을 풀고 \`/Applications\`로 옮긴 뒤
+            \`xattr -cr /Applications/SyncNotch.app\` 후 실행하세요.
+
+          커밋: ${{ github.sha }}
+          NOTES
+          gh release create "$TAG" artifacts/SyncNotch.zip \
+            --repo "$REPO" \
+            --title "SyncNotch $TAG" \
+            --notes-file release-notes.md \
+            --target "${{ github.sha }}"
+          gh release view "$TAG" --repo "$REPO" --json tagName,isPrerelease,assets
