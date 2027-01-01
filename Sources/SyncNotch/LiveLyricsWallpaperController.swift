@@ -109,7 +109,7 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var rippleTintRGB: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
     /// 앨범 테두리에서 퍼지는 물방울 파문 (v2.3.3) — 배경 왜곡 레이어만이 이 객체를 구독한다.
     let ripples = LiveWallpaperRippleModel()
-    /// v2.4.0 — 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 (vibrant · top · bottom · left · right).
+    /// v2.4.0 — 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 (v2.4.1: 색상 다양성 우선 양자화로 뽑은 서로 다른 5색).
     @Published var meshColors: [Color] = AlbumMeshPalette.fallback.colors.map { Color(nsColor: $0) }
     /// v2.4.0 — 흐르는 색 메시의 느린 소용돌이 위상 시계 — 배경 레이어만 이 값을 구독한다.
     let meshClock = FluidMeshClock()
@@ -1000,26 +1000,45 @@ private struct AmbientWallpaperBackground: View {
 ///   그라데이션 블롭이 서로 다른 궤도·속도로 천천히 돌며 경계 없이 섞인다.
 /// - `FluidMeshClock`만 구독하므로 15–20fps로 이 배경 레이어만 다시 그린다(Metal 가속 Canvas).
 /// - 움직임 설정 OFF · 일시정지 · 가려짐이면 컨트롤러가 시계를 멈춰 위상이 그 자리에서 머문다.
+/// - v2.4.1: 표지에서 뽑은 서로 다른 5색(예: 《전설》의 노랑 + 파랑)이 한 색에 묻히지 않도록
+///   채도를 살짝 올리고(×1.15), 블롭 코어 불투명도·정지점을 올려 색 띠가 또렷하게 겹쳐 흐르게 했다.
 private struct FluidMeshBackground: View {
     let colors: [Color]
     @ObservedObject var clock: FluidMeshClock
     let size: CGSize
 
-    private static let orbitX: [CGFloat] = [0.30, 0.34, 0.29, 0.36, 0.32]
-    private static let orbitY: [CGFloat] = [0.25, 0.30, 0.33, 0.22, 0.29]
-    private static let speed: [Double] = [1.00, -0.74, 0.58, -0.86, 0.67]
-    private static let radiusScale: [CGFloat] = [0.66, 0.58, 0.62, 0.56, 0.60]
-    private static let alpha: [Double] = [0.94, 0.82, 0.84, 0.74, 0.76]
+    // v2.4.1 — 5색이 화면 곳곳에서 고루 만나도록 궤도·반경을 조금 넓히고, 강조색(1~4번)의
+    // 불투명도도 대표색 못지않게 올렸다(예전 0.74~0.84 → 0.85~0.96).
+    private static let orbitX: [CGFloat] = [0.33, 0.36, 0.31, 0.37, 0.34]
+    private static let orbitY: [CGFloat] = [0.27, 0.31, 0.33, 0.25, 0.29]
+    private static let speed: [Double] = [1.00, -0.80, 0.64, -0.90, 0.72]
+    private static let radiusScale: [CGFloat] = [0.62, 0.55, 0.58, 0.53, 0.56]
+    private static let alpha: [Double] = [0.96, 0.90, 0.88, 0.85, 0.86]
+    /// 색 메시 전용 채도 부스트(×1.15, 1.0으로 클램프) — 어두운 배경 위에서도 색이 죽지 않는다.
+    private static let saturationBoost: CGFloat = 1.15
 
     private func color(at index: Int) -> Color {
         guard !colors.isEmpty else { return Color(hexValue: 0x2A2A44) }
-        return colors[index % colors.count]
+        return Self.vivid(colors[index % colors.count])
+    }
+
+    /// `Color`를 sRGB HSB로 바꿔 채도만 살짝 올린다(밝기는 최소 0.16 보장).
+    private static func vivid(_ color: Color) -> Color {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return color }
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        let boostedS = min(1.0, max(0.0, s * saturationBoost))
+        let boostedB = min(1.0, max(0.16, b * 1.03))
+        return Color(hue: Double(h), saturation: Double(boostedS), brightness: Double(boostedB), opacity: Double(a))
     }
 
     var body: some View {
         Canvas { context, canvasSize in
             let full = Path(CGRect(origin: .zero, size: canvasSize))
-            // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (top → bottom → vibrant)
+            // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색)
             context.fill(full, with: .linearGradient(
                 Gradient(colors: [color(at: 1), color(at: 2), color(at: 0)]),
                 startPoint: .zero,
@@ -1034,10 +1053,12 @@ private struct FluidMeshBackground: View {
                 let breathe = 1.0 + 0.10 * sin(phase * 0.8 + Double(i) * 1.1)
                 let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
                 let c = color(at: i)
-                let alpha = Self.alpha[i]
+                let blobAlpha = Self.alpha[i]
+                // v2.4.1 — 코어를 더 진하고 또렷하게, 가장자리는 부드럽게(색 띠가 서로 겹쳐 흐른다)
                 let gradient = Gradient(stops: [
-                    .init(color: c.opacity(alpha), location: 0.0),
-                    .init(color: c.opacity(alpha * 0.58), location: 0.42),
+                    .init(color: c.opacity(blobAlpha), location: 0.0),
+                    .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
+                    .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
                     .init(color: c.opacity(0.0), location: 1.0)
                 ])
                 context.fill(full, with: .radialGradient(gradient,
