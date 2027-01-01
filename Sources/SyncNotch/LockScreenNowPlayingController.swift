@@ -17,6 +17,8 @@ final class LockScreenNowPlayingController: ObservableObject {
     @Published private(set) var presented = false
     /// 미리보기 중인지 (실제 잠금이 아니어도 카드를 보여 준다).
     @Published private(set) var isPreview = false
+    /// v2.4.2: 카드 안 앨범 표지를 누르면 잠금화면 전체를 앨범 배경으로 펼친 상태.
+    @Published private(set) var isFullArtExpanded = false
 
     private weak var settings: SettingsStore?
     private weak var engine: PlayerEngine?
@@ -26,6 +28,9 @@ final class LockScreenNowPlayingController: ObservableObject {
     private weak var system: SystemControls?
 
     private var panel: LockCardPanel?
+    /// v2.4.2: 전체 앨범 배경 창 — 카드 창 바로 아래(같은 레벨, 카드보다 뒤)에 깔린다.
+    private var backdropPanel: FullArtBackdropPanel?
+    private var backdropSkyLightDelegated = false
     private var cancellables = Set<AnyCancellable>()
     private var workspaceTokens: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
@@ -63,6 +68,9 @@ final class LockScreenNowPlayingController: ObservableObject {
         }
         settings.$lockScreenNowPlayingEnabled.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         settings.$lockScreenNowPlayingShowLyrics.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        // v2.4.2: 카드 위치(왼쪽/가운데/오른쪽 아래) · 아래 여유 변경 → 미리보기 중에도 즉시 이동.
+        settings.$lockScreenCardPosition.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        settings.$lockScreenCardBottomOffset.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         engine.$snapshot.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$isLocked.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$displayAsleep.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
@@ -94,6 +102,17 @@ final class LockScreenNowPlayingController: ObservableObject {
         hideWork = nil
         reassertWork?.cancel()
         reassertWork = nil
+        // v2.4.2: 전체 앨범 배경도 함께 정리한다.
+        isFullArtExpanded = false
+        if let backdrop = backdropPanel {
+            if backdropSkyLightDelegated {
+                NotchSkyLight.shared?.undelegate(backdrop)
+                backdropSkyLightDelegated = false
+            }
+            backdrop.orderOut(nil)
+            backdrop.contentView = nil
+            backdropPanel = nil
+        }
         if let o = screenObserver {
             NotificationCenter.default.removeObserver(o)
             screenObserver = nil
@@ -157,11 +176,16 @@ final class LockScreenNowPlayingController: ObservableObject {
         if panel == nil { createPanel() }
         guard let panel = panel else { return }
 
-        let frame = LockCardLayout.windowFrame(screenFrame: screen.frame)
+        let frame = currentWindowFrame(screenFrame: screen.frame)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if panel.level != Self.lockLevel { panel.level = Self.lockLevel }
         if panel.collectionBehavior != Self.behavior { panel.collectionBehavior = Self.behavior }
         if !panel.isVisible { panel.orderFrontRegardless() }
+        // v2.4.2: 전체 앨범 배경이 깔려 있으면 카드 창이 항상 그 위에 있게 한다.
+        if let backdrop = backdropPanel {
+            backdrop.setFrame(screen.frame, display: true)
+            panel.order(.above, relativeTo: backdrop)
+        }
 
         if !presented {
             showGeneration += 1
@@ -181,6 +205,8 @@ final class LockScreenNowPlayingController: ObservableObject {
         reassertWork?.cancel()
         reassertWork = nil
         reassertAttempts = 0
+        // v2.4.2: 잠금 해제 · 카드 숨김 순간 전체 앨범 배경을 깔끔하게 접고 space에서 분리한다.
+        collapseFullArt()
         guard presented else {
             if hideWork == nil { scheduleFinishHide() }
             return
@@ -209,6 +235,7 @@ final class LockScreenNowPlayingController: ObservableObject {
             show()
             return
         }
+        collapseFullArt()
         guard let panel = panel else { return }
         undelegateLockSpace(panel)
         if panel.isVisible { panel.orderOut(nil) }
@@ -246,8 +273,20 @@ final class LockScreenNowPlayingController: ObservableObject {
 
     private func repositionWindow() {
         guard let panel = panel, let screen = NotchGeometry.primaryScreen() else { return }
-        let frame = LockCardLayout.windowFrame(screenFrame: screen.frame)
+        let frame = currentWindowFrame(screenFrame: screen.frame)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if let backdrop = backdropPanel, backdrop.frame != screen.frame {
+            backdrop.setFrame(screen.frame, display: true)
+        }
+    }
+
+    /// v2.4.2: 설정(가로 위치 · 아래 여유)을 반영한 현재 카드 창 프레임.
+    private func currentWindowFrame(screenFrame: CGRect) -> CGRect {
+        LockCardLayout.windowFrame(
+            screenFrame: screenFrame,
+            position: settings?.lockScreenCardPosition ?? .center,
+            bottomOffset: CGFloat(settings?.lockScreenCardBottomOffset ?? Double(LockCardLayout.bottomMargin))
+        )
     }
 
     // MARK: - 잠금 화면 SkyLight space (노치와 같은 space · 레벨 400)
@@ -260,6 +299,7 @@ final class LockScreenNowPlayingController: ObservableObject {
         }
         if LockScreenManager.screenIsActuallyLocked() {
             if !skyLightDelegated { delegateLockSpace(panel) }
+            if let backdrop = backdropPanel { delegateBackdropLockSpace(backdrop) }
         } else if !skyLightDelegated {
             // 잠금 알림 직후에는 세션 서버 상태가 아직 false일 수 있어 잠시 뒤 다시 확인한다.
             scheduleLockReassert()
@@ -308,12 +348,138 @@ final class LockScreenNowPlayingController: ObservableObject {
         repositionWindow()
         panel.level = Self.lockLevel
         panel.collectionBehavior = Self.behavior
+        if let backdrop = backdropPanel {
+            backdrop.level = Self.lockLevel
+            backdrop.collectionBehavior = Self.behavior
+            backdrop.orderFrontRegardless()
+        }
         panel.orderFrontRegardless()
+        if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop) }
         if LockScreenManager.screenIsActuallyLocked() {
             delegateLockSpace(panel)
+            if let backdrop = backdropPanel { delegateBackdropLockSpace(backdrop) }
         } else {
             scheduleLockReassert()
         }
+    }
+
+    // MARK: - 전체 앨범 배경 (v2.4.2 — 카드 안 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로)
+
+    /// 카드 안 앨범 표지를 누르면 잠금화면 전체를 현재 앨범 배경으로 펼치거나 접는다.
+    func toggleFullArt() {
+        setFullArtExpanded(!isFullArtExpanded)
+    }
+
+    /// 전체 앨범 배경 펼침/접힘 — 배경 창을 카드 창 바로 아래에 깔거나 거둔다.
+    func setFullArtExpanded(_ expanded: Bool) {
+        guard expanded != isFullArtExpanded else { return }
+        guard expanded else {
+            isFullArtExpanded = false
+            hideFullArtBackdrop()
+            return
+        }
+        // 카드가 실제로 떠 있을 때만 펼친다.
+        guard presented, shouldShowNow() else { return }
+        isFullArtExpanded = true
+        showFullArtBackdrop()
+    }
+
+    /// 잠금 해제 · 카드 숨김 때 전체 앨범 배경을 조용히 접고 space에서 분리한다.
+    private func collapseFullArt() {
+        guard isFullArtExpanded || backdropPanel != nil else { return }
+        isFullArtExpanded = false
+        hideFullArtBackdrop()
+    }
+
+    /// 카드 영역(아래 여유 + 카드 높이 + 가사 줄 + 여유) — 큰 앨범은 이 위의 빈 공간 가운데에 놓인다.
+    private var backdropBottomInset: CGFloat {
+        let bottom = CGFloat(settings?.lockScreenCardBottomOffset ?? Double(LockCardLayout.bottomMargin))
+        return bottom + LockCardLayout.height + LockCardLayout.lyricHeight + LockCardLayout.lyricGap + 22
+    }
+
+    private func showFullArtBackdrop() {
+        guard let screen = NotchGeometry.primaryScreen(), let engine = engine else {
+            isFullArtExpanded = false
+            return
+        }
+        let frame = screen.frame
+        if backdropPanel == nil {
+            let p = FullArtBackdropPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isFloatingPanel = true
+            p.becomesKeyOnlyIfNeeded = true
+            p.hidesOnDeactivate = false
+            p.isReleasedWhenClosed = false
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.ignoresMouseEvents = false
+            p.acceptsMouseMovedEvents = false
+            p.isMovableByWindowBackground = false
+            p.animationBehavior = .none
+            p.isExcludedFromWindowsMenu = true
+            p.level = Self.lockLevel
+            p.collectionBehavior = Self.behavior
+            let root = LockFullArtBackdropView(controller: self, engine: engine,
+                                               screenSize: frame.size,
+                                               bottomInset: backdropBottomInset)
+            let host = NSHostingView(rootView: root)
+            host.frame = NSRect(origin: .zero, size: frame.size)
+            host.autoresizingMask = [.width, .height]
+            p.contentView = host
+            backdropPanel = p
+        }
+        guard let backdrop = backdropPanel else { return }
+        if backdrop.frame != frame { backdrop.setFrame(frame, display: true) }
+        backdrop.alphaValue = 0
+        backdrop.level = Self.lockLevel
+        backdrop.collectionBehavior = Self.behavior
+        backdrop.orderFrontRegardless()
+        // 카드 창은 항상 전체 앨범 배경 창보다 위에 있어야 한다 (같은 레벨, 순서만 아래).
+        if let panel = panel { panel.order(.above, relativeTo: backdrop) }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            backdrop.animator().alphaValue = 1
+        }, completionHandler: nil)
+        if let locks = locks, locks.isLocked, !locks.displayAsleep, LockScreenManager.screenIsActuallyLocked() {
+            delegateBackdropLockSpace(backdrop)
+        }
+        AppLogger.shared.log("잠금화면 전체 앨범 배경 펼침 (window \(backdrop.windowNumber))")
+    }
+
+    private func hideFullArtBackdrop() {
+        guard let backdrop = backdropPanel else { return }
+        backdropPanel = nil
+        backdropSkyLightDelegated = false
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            backdrop.animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor in
+                NotchSkyLight.shared?.undelegate(backdrop)
+                backdrop.orderOut(nil)
+                backdrop.contentView = nil
+            }
+        })
+        AppLogger.shared.log("잠금화면 전체 앨범 배경 접힘")
+    }
+
+    private func delegateBackdropLockSpace(_ backdrop: FullArtBackdropPanel) {
+        guard !backdropSkyLightDelegated else { return }
+        NotchSkyLight.shared?.delegate(backdrop)
+        backdropSkyLightDelegated = true
+    }
+}
+
+/// 잠금화면 전체 앨범 배경 전용 창 — 카드 창과 같은 레벨·같은 SkyLight space에 붙되 항상 카드보다 아래.
+final class FullArtBackdropPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    /// macOS 기본 창 제약을 막아 화면 전체(screen.frame)에 정확히 머문다.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return frameRect
     }
 }
 

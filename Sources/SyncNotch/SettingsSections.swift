@@ -538,7 +538,7 @@ struct LockSectionView: View {
                 SettingsCardTitle(title: "잠금화면 재생 카드 (리퀴드 글래스)", systemImage: "play.rectangle.on.rectangle")
                 SettingsToggleRow(
                     title: "잠금화면 재생 카드 (기본 켜짐)",
-                    subtitle: "잠금 중 화면 아래 가운데에 아이폰 잠금 화면처럼 반투명 리퀴드 글래스 재생 카드를 띄워요 — 52pt 앨범 표지 · 곡명/가수 · 작은 6바 스펙트럼 · 캡슐 진행 막대(0:58 · -3:04) · ◀◀ ❚❚/▶ ▶▶ · 즐겨찾기 별. macOS의 움직이는 배경·시계는 그대로 두고 그 앞에 유리 카드만 떠요(배경화면 설정은 건드리지 않아요).",
+                    subtitle: "잠금 중 화면 아래에 아이폰(iOS 26) 잠금 화면처럼 맑은 리퀴드 글래스 재생 카드를 띄워요 — 54pt 앨범 표지 · 곡명/가수 · 흰색 6바 스펙트럼 · 캡슐 진행 막대(드래그 탐색, 0:06 · -3:30) · ★ ◀◀ ❚❚/▶ ▶▶ AirPlay · 카드 안 음량 슬라이더. 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로 펼쳐져요. macOS의 움직이는 배경·시계는 그대로 두고 그 앞에 유리 카드만 떠요(배경화면 설정은 건드리지 않아요).",
                     isOn: $settings.lockScreenNowPlayingEnabled
                 )
                 SettingsToggleRow(
@@ -546,13 +546,27 @@ struct LockSectionView: View {
                     subtitle: "재생 카드 바로 위에 지금 구간의 싱크 가사를 흰색 한 줄로 살짝 띄워요(가사가 실제로 있을 때만, 줄이 바뀌면 부드럽게 페이드).",
                     isOn: $settings.lockScreenNowPlayingShowLyrics
                 )
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("카드 위치")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Picker("", selection: $settings.lockScreenCardPosition) {
+                        ForEach(LockCardPosition.allCases) { pos in
+                            Text(pos.label).tag(pos)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    SettingsNoteText(settings.lockScreenCardPosition.detail)
+                }
+                LockCardBottomOffsetSlider(settings: settings)
                 HStack(spacing: 8) {
                     SettingsButton(title: "잠금화면 재생 카드 미리보기", systemImage: "play.rectangle.on.rectangle", prominent: true) {
                         actions.previewLockCard()
                     }
                     Spacer()
                 }
-                SettingsNoteText("실제 잠금 화면에서는 노치와 같은 비공개 SkyLight space(레벨 400)에 이 카드만 따로 붙이고, 잠금 해제 즉시 페이드아웃 → space 분리 → 창 내림으로 데스크톱에 남지 않아요. 재생 중이거나 일시정지된 곡이 있을 때만 표시되고, 미리보기는 맥을 잠그지 않고 약 3.2초간 카드만 보여 줘요.")
+                SettingsNoteText("실제 잠금 화면에서는 노치와 같은 비공개 SkyLight space(레벨 400)에 이 카드만 따로 붙이고, 잠금 해제 즉시 페이드아웃 → space 분리 → 창 내림으로 데스크톱에 남지 않아요. 재생 중이거나 일시정지된 곡이 있을 때만 표시되고, 미리보기는 맥을 잠그지 않고 약 3.2초간 카드만 보여 줘요. 카드 위치·아래 여유는 미리보기를 보는 중에 바꿔도 바로 움작여요. 카드 안 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로 펼쳐지고, 배경이나 앨범 표지를 다시 누르면 접혀요(잠금 해제 시 자동으로 접힘).")
             }
 
             SettingsCard {
@@ -949,6 +963,30 @@ struct EdgeGlowCustomColorRow: View {
             ColorPicker("직접 고르기", selection: Binding(get: { settings.customColor }, set: { settings.setCustomColor($0) }), supportsOpacity: false)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+}
+
+/// 잠금화면 재생 카드 아래 여유 슬라이더 (v2.4.2 — 24…240pt, 기본 64pt).
+struct LockCardBottomOffsetSlider: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("아래 여유")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(width: 78, alignment: .leading)
+            Slider(value: $settings.lockScreenCardBottomOffset, in: 24...240, step: 1)
+                .controlSize(.small)
+                .tint(Color.syncMint)
+            Text(String(format: "%.0fpt", settings.lockScreenCardBottomOffset))
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 46, alignment: .trailing)
+            SettingsButton(title: "기본 64pt", systemImage: "arrow.uturn.backward", enabled: abs(settings.lockScreenCardBottomOffset - 64) > 0.5) {
+                settings.lockScreenCardBottomOffset = 64
+            }
         }
     }
 }

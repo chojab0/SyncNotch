@@ -40,15 +40,33 @@ enum LockCardLayout {
     static let progressBarHeight: CGFloat = 7
     static let volumeBarHeight: CGFloat = 7
 
+    /// v2.4.2: 카드를 왼쪽/오른쪽 아래에 둘 때 화면 가장자리에서 띄우는 가로 여백.
+    static let sideMargin: CGFloat = 48
+
     static var windowWidth: CGFloat { width + shadowPadding * 2 }
     static var windowHeight: CGFloat { shadowPadding * 2 + lyricHeight + lyricGap + height }
 
-    /// 화면 좌표(origin 아래-왼쪽) 기준 창 프레임 — 화면 아래 가운데.
-    static func windowFrame(screenFrame: CGRect) -> CGRect {
-        CGRect(x: screenFrame.midX - windowWidth / 2,
-               y: screenFrame.minY + bottomMargin - shadowPadding,
-               width: windowWidth,
-               height: windowHeight)
+    /// 화면 좌표(origin 아래-왼쪽) 기준 창 프레임.
+    /// - `position`: 왼쪽 아래(`leading`) · 가운데 아래(`center`, 기본) · 오른쪽 아래(`trailing`)
+    /// - `bottomOffset`: 화면 아래에서 카드 아래 모서리까지의 여유(기본 64pt — 설정에서 24…240pt로 조절)
+    static func windowFrame(screenFrame: CGRect,
+                            position: LockCardPosition = .center,
+                            bottomOffset: CGFloat = LockCardLayout.bottomMargin) -> CGRect {
+        let x: CGFloat
+        switch position {
+        case .center:
+            x = screenFrame.midX - windowWidth / 2
+        case .leading:
+            // 카드 왼쪽 모서리가 화면 왼쪽 가장자리에서 sideMargin(48pt).
+            x = screenFrame.minX + sideMargin - shadowPadding
+        case .trailing:
+            // 카드 오른쪽 모서리가 화면 오른쪽 가장자리에서 sideMargin(48pt).
+            x = screenFrame.maxX - sideMargin - width - shadowPadding
+        }
+        return CGRect(x: x,
+                      y: screenFrame.minY + bottomOffset - shadowPadding,
+                      width: windowWidth,
+                      height: windowHeight)
     }
 }
 
@@ -189,13 +207,19 @@ struct LockScreenNowPlayingView: View {
 
     private var topRow: some View {
         HStack(alignment: .center, spacing: 13.5) {
-            artworkView
-                .frame(width: LockCardLayout.artworkSize, height: LockCardLayout.artworkSize)
-                .clipShape(RoundedRectangle(cornerRadius: LockCardLayout.artworkCornerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: LockCardLayout.artworkCornerRadius, style: .continuous)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 0.6)
-                )
+            // v2.4.2: 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로 펼쳐진다(다시 누르면 접힘).
+            Button(action: { controller.toggleFullArt() }) {
+                artworkView
+                    .frame(width: LockCardLayout.artworkSize, height: LockCardLayout.artworkSize)
+                    .clipShape(RoundedRectangle(cornerRadius: LockCardLayout.artworkCornerRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: LockCardLayout.artworkCornerRadius, style: .continuous)
+                            .stroke(Color.white.opacity(controller.isFullArtExpanded ? 0.42 : 0.16), lineWidth: 0.6)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: LockCardLayout.artworkCornerRadius, style: .continuous))
+            }
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.93, haloSize: 62))
+            .accessibilityLabel(controller.isFullArtExpanded ? "전체 앨범 배경 접기" : "전체 앨범 배경 펼치기")
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(engine.displayTitle)
@@ -567,5 +591,99 @@ struct LiquidGlassMaterialView: NSViewRepresentable {
         if view.state != .active { view.state = .active }
         if view.blendingMode != .behindWindow { view.blendingMode = .behindWindow }
         if view.layer?.cornerRadius != cornerRadius { view.layer?.cornerRadius = cornerRadius }
+    }
+}
+
+// MARK: - 잠금화면 전체 앨범 배경 (v2.4.2 — 카드 안 앨범 표지를 누르면 펼쳐짐)
+
+/// 잠금화면 전체를 덮는 앨범 배경 — 카드 창 **바로 아래**에 깔리는 전용 SkyLight 창의 내용.
+/// - 화면 전체: 현재 앨범 표지를 크게 블러·어둡게 깐 앰비언트 배경(하드 엣지·검은 띠 없이 꽉 채움).
+/// - 카드 영역 위: 또렷한 큰 앨범 표지(둥근 모서리 + 부드러운 그림자)가 가운데에 떠오른다.
+/// - 배경 아무 곳이나 누르거나 카드의 앨범 표지를 다시 누르면 부드럽게 접힌다.
+struct LockFullArtBackdropView: View {
+    @ObservedObject var controller: LockScreenNowPlayingController
+    @ObservedObject var engine: PlayerEngine
+    let screenSize: CGSize
+    /// 카드 영역(아래 여유 + 카드 높이 + 가사 줄 + 여유) — 앨범은 이 위의 빈 공간 가운데에 놓인다.
+    let bottomInset: CGFloat
+
+    @State private var appeared = false
+
+    private var palette: NotchPalette { engine.albumPalette }
+
+    /// 카드 영역 위에 들어갈 수 있는 크기에서 정한 큰 앨범 한 변(최대 460pt).
+    private var artSide: CGFloat {
+        let available = max(120, screenSize.height - bottomInset - 36)
+        return min(screenSize.width * 0.62, available * 0.86, 460)
+    }
+
+    var body: some View {
+        ZStack {
+            ambientFill
+            artwork
+        }
+        .frame(width: screenSize.width, height: screenSize.height)
+        .contentShape(Rectangle())
+        .onTapGesture { controller.setFullArtExpanded(false) }
+        .onAppear {
+            withAnimation(.spring(response: 0.46, dampingFraction: 0.82)) { appeared = true }
+        }
+    }
+
+    /// 화면 전체 앰비언트 — 앨범 표지를 꽉 채워 크게 블러하고 살짝 어둡게 깐다.
+    @ViewBuilder private var ambientFill: some View {
+        ZStack {
+            if let art = engine.artwork {
+                Image(nsImage: art)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: screenSize.width, height: screenSize.height)
+                    .blur(radius: 64, opaque: true)
+                    .scaleEffect(1.18)
+                    .saturation(1.32)
+                    .brightness(-0.10)
+            } else {
+                LinearGradient(colors: [palette.accentColor.opacity(0.85), Color.black],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+
+            // 가독성용 어두운 스크림 — 위는 살짝, 아래(카드·시계 자리)는 더 어둡게
+            LinearGradient(colors: [Color.black.opacity(0.20), Color.black.opacity(0.32), Color.black.opacity(0.48)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .frame(width: screenSize.width, height: screenSize.height)
+        .clipped()
+        .opacity(appeared ? 1 : 0)
+        .scaleEffect(appeared ? 1 : 1.04)
+    }
+
+    @ViewBuilder private var artwork: some View {
+        Group {
+            if let art = engine.artwork {
+                Image(nsImage: art)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                ZStack {
+                    LinearGradient(colors: [palette.accentColor, Color.black.opacity(0.6)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "music.note")
+                        .font(.system(size: max(28, artSide * 0.32), weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                }
+            }
+        }
+        .frame(width: artSide, height: artSide)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+        )
+        .shadow(color: Color.black.opacity(0.55), radius: 40, x: 0, y: 24)
+        .scaleEffect(appeared ? 1 : 0.88)
+        .opacity(appeared ? 1 : 0)
+        // 카드 영역 위의 빈 공간 가운데에 놓는다.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, bottomInset)
     }
 }

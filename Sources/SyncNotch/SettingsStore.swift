@@ -47,6 +47,10 @@ final class SettingsStore: ObservableObject {
     @Published var lockScreenNowPlayingEnabled: Bool { didSet { defaults.set(lockScreenNowPlayingEnabled, forKey: SettingsKey.lockScreenNowPlayingEnabled) } }
     /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 표시 (v2.4.0 — 기본 켜짐).
     @Published var lockScreenNowPlayingShowLyrics: Bool { didSet { defaults.set(lockScreenNowPlayingShowLyrics, forKey: SettingsKey.lockScreenNowPlayingShowLyrics) } }
+    /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — 왼쪽 아래 / 가운데 아래(기본) / 오른쪽 아래).
+    @Published var lockScreenCardPosition: LockCardPosition { didSet { defaults.set(lockScreenCardPosition.rawValue, forKey: SettingsKey.lockScreenCardPosition) } }
+    /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
+    @Published var lockScreenCardBottomOffset: Double { didSet { defaults.set(lockScreenCardBottomOffset, forKey: SettingsKey.lockScreenCardBottomOffset) } }
     /// 라이브 가사 바탕화면 배경 스타일 (v2.4.0 — 기본 흐르는 색 메시).
     @Published var wallpaperBackgroundStyle: WallpaperBackgroundStyle { didSet { defaults.set(wallpaperBackgroundStyle.rawValue, forKey: SettingsKey.wallpaperBackgroundStyle) } }
     /// 흐르는 색 메시의 느린 소용돌이 움직임 (v2.4.0 — 기본 켜짐).
@@ -85,6 +89,8 @@ final class SettingsStore: ObservableObject {
         edgeGlowShowOnNotch = defaults.object(forKey: SettingsKey.edgeGlowShowOnNotch) as? Bool ?? false
         lockScreenNowPlayingEnabled = defaults.object(forKey: SettingsKey.lockScreenNowPlayingEnabled) as? Bool ?? true
         lockScreenNowPlayingShowLyrics = defaults.object(forKey: SettingsKey.lockScreenNowPlayingShowLyrics) as? Bool ?? true
+        lockScreenCardPosition = LockCardPosition(rawValue: defaults.string(forKey: SettingsKey.lockScreenCardPosition) ?? "") ?? .center
+        lockScreenCardBottomOffset = min(240, max(24, defaults.object(forKey: SettingsKey.lockScreenCardBottomOffset) as? Double ?? 64.0))
         wallpaperBackgroundStyle = WallpaperBackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.wallpaperBackgroundStyle) ?? "") ?? .fluidMesh
         wallpaperMotionEnabled = defaults.object(forKey: SettingsKey.wallpaperMotionEnabled) as? Bool ?? true
         wallpaperRippleEnabled = defaults.object(forKey: SettingsKey.wallpaperRippleEnabled) as? Bool ?? true

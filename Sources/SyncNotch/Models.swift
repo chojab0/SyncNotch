@@ -101,6 +101,34 @@ enum LockScreenMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 잠금화면 재생 카드의 가로 위치 (v2.4.2 — 잠금화면 설정에서 고른다).
+enum LockCardPosition: String, CaseIterable, Identifiable {
+    /// 왼쪽 아래 — 화면 왼쪽 가장자리에서 48pt.
+    case leading = "leading"
+    /// 가운데 아래 — 기본값.
+    case center = "center"
+    /// 오른쪽 아래 — 화면 오른쪽 가장자리에서 48pt.
+    case trailing = "trailing"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .leading: return "왼쪽 아래"
+        case .center: return "가운데 아래"
+        case .trailing: return "오른쪽 아래"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .leading: return "화면 왼쪽 아래 — 왼쪽 가장자리에서 48pt 띄워요."
+        case .center: return "화면 가운데 아래 — 기본 위치예요."
+        case .trailing: return "화면 오른쪽 아래 — 오른쪽 가장자리에서 48pt 띄워요."
+        }
+    }
+}
+
 /// 음량·밝기 HUD 스타일 (v2.3.1).
 enum HUDStyle: String, CaseIterable, Identifiable {
     /// 기본 — 하드웨어 노치 아래 슬림 캡슐 진행 막대가 더 내려오는 초슬림 대칭 알약.

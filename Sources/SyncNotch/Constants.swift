@@ -125,6 +125,10 @@ enum SettingsKey {
     static let lockScreenNowPlayingEnabled = "lockScreenNowPlayingEnabled"
     /// 잠금화면 재생 카드 위에 실시간 싱크 가사 한 줄 (v2.4.0, 기본 켜짐).
     static let lockScreenNowPlayingShowLyrics = "lockScreenNowPlayingShowLyrics"
+    /// 잠금화면 재생 카드 가로 위치 (v2.4.2 — leading / center(기본) / trailing).
+    static let lockScreenCardPosition = "lockScreenCardPosition"
+    /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
+    static let lockScreenCardBottomOffset = "lockScreenCardBottomOffset"
     /// 라이브 가사 바탕화면 배경 스타일 — 흐르는 색 메시(fluidMesh) / 정적 블러 앨범 표지(blurredCover) (v2.4.0).
     static let wallpaperBackgroundStyle = "wallpaperBackgroundStyle"
     /// 흐르는 색 메시의 느린 소용돌이 움직임 ON/OFF (v2.4.0, 기본 켜짐).

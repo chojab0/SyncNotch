@@ -290,17 +290,23 @@ struct HudNotchView: View {
 
     // MARK: 인라인 — 노치 높이 그대로 한 줄, 오른쪽 날개에 진행 막대(+ %)
 
+    /// v2.4.2 — 인라인 HUD 아이콘 잘림/깜빡임 수정:
+    /// - 왼쪽 날개는 알약이 자라는 만큼 늘어나는 유연한 슬롯이고, 아이콘은 그 안의
+    ///   **고정 컨테이너(높이 = 노치 높이 · leading 정렬 · 왼쪽 14pt 인셋)**에 들어 있다.
+    ///   → 컴팩트(264pt)에서 인라인(340pt)으로 알약이 자라는 동안에도 아이콘이 마스크 가장자리에
+    ///     걸려 잘리지 않고, 알약 왼쪽 끝과 함께 매끄럽게 밀려 나간다.
+    /// - 오른쪽 날개(막대 + %)도 같은 방식으로 오른쪽 끝에 붙어 알약이 자라며 자연스럽게 드러난다.
+    /// - 아이콘은 지연 없이 알약이 드러나는 순간 opacity/scale 전환만으로 부드럽게 켜진다.
     private var inlineBody: some View {
         HStack(spacing: 0) {
-            // v2.3.3: 인라인 HUD 왼쪽 아이콘을 날개 왼쪽(leading) 끝으로 더 옮긴다 —
-            // 오른쪽 날개의 %·막대가 바깥 끝에 붙는 것과 대칭으로, 하드웨어 노치와 아이콘 사이에 여유가 생긴다.
+            // 왼쪽 날개 — 아이콘은 항상 알약 왼쪽 끝 + 14pt, 세로 가운데.
             Image(systemName: iconName)
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.96))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 22, height: metrics.notchHeight, alignment: .leading)
                 .padding(.leading, 14)
-                .frame(width: wingWidth, height: metrics.notchHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 
             Color.clear
                 .frame(width: metrics.notchWidth, height: 1)
@@ -327,9 +333,9 @@ struct HudNotchView: View {
             }
             .padding(.leading, showPercent ? 2 : 8)
             .padding(.trailing, 8)
-            .frame(width: wingWidth, height: metrics.notchHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }
-        .frame(width: width, height: height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeOut(duration: 0.12), value: toast.value)
     }
 }

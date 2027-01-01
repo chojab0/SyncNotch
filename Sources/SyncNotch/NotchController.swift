@@ -392,12 +392,38 @@ final class NotchController: ObservableObject {
         panel?.orderOut(nil)
     }
 
+    /// v2.4.2 — 창 프레임 적용을 한 곳으로 모은다.
+    /// - 창 윗변을 화면 맨 위(노치 윗면)에 오차 없이 못 박는다(`target.maxY == 화면 맨 위`).
+    ///   기본 HUD(+hudExtraHeight)처럼 창 높이가 바뀌는 순간 창 윗변이 1pt라도 벌어지면
+    ///   하드웨어 노치 위에 틈이 1~2프레임 보였다가 사라졌다.
+    /// - `NSAnimationContext` duration 0 · 묵시적 애니메이션 끔 → AppKit이 창을 슬라이드하지 않고
+    ///   같은 프레임에 SwiftUI 알약(윗면 고정)과 창 윗변을 함께 옮긴다.
+    /// - 직후 호스팅 뷰를 바로 다시 배치해 새 창 높이에 맞춘 알약이 다음 프레임을 기다리지 않는다.
     private func applyFrame(_ frame: CGRect, force: Bool) {
         guard let panel = panel else { return }
-        if !force && panel.frame.equalTo(frame) { return }
+        var target = frame
+        let pinnedTop = metrics.screenFrame.maxY - metrics.topOffset
+        target.origin.y = pinnedTop - target.height
+        if target.maxY != pinnedTop {
+            // 반올림 오차가 있어도 윗변을 정확히 pinnedTop에 맞춘다(target.maxY == pinnedTop).
+            target.origin.y += pinnedTop - target.maxY
+        }
+        if !force && panel.frame.equalTo(target) { return }
         settleWork?.cancel()
         settleWork = nil
-        panel.setFrame(frame, display: true)
+        applyPanelFrameImmediate(panel, target)
+    }
+
+    /// 창 프레임을 AppKit 애니메이션 없이 한 번에 적용한다 (v2.4.2 — 위쪽 틈 깜빡임 수정).
+    private func applyPanelFrameImmediate(_ panel: NSPanel, _ target: CGRect) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            ctx.allowsImplicitAnimation = false
+            panel.setFrame(target, display: true, animate: false)
+        }
+        // 새 창 크기에 맞춘 호스팅 뷰를 기다림 없이 곧바로 다시 배치·표시한다.
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
     }
 
     // MARK: - 잠금 화면 SkyLight 위임
@@ -575,7 +601,7 @@ final class NotchController: ObservableObject {
                 }
                 let extra = self.lyricBarVisible
                 self.lyricExtraInPanel = extra
-                panel.setFrame(NotchGeometry.expandedWindowFrame(self.metrics, lyricExtra: extra), display: true)
+                self.applyPanelFrameImmediate(panel, NotchGeometry.expandedWindowFrame(self.metrics, lyricExtra: extra))
                 self.lastInsideExpanded = Date()
                 // 펼침 첫 순간에만 3pt 모션 블러를 넣고, 0.14초 ease-out으로 0pt까지 걷어 초점이 맞는다.
                 self.expandBlur = NotchMotion.expandBlurRadius
