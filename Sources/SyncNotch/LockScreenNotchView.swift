@@ -6,11 +6,14 @@ import Foundation
 /// 잠금 화면 인증 실패(지문 불일치·비밀번호 오답) 때 노치 알약과 지문/비밀번호 연출에 쓰는
 /// 수학 곡선을 한 곳에 모아 둔다.
 ///
-/// - 흔들림: `dx(t) = 12.0 * exp(-6.2 * t) * sin(2 * π * 4.6 * t)` for `t ∈ [0, 0.58]`초.
-///   처음에는 활발하게(±9pt 안팎) 좌우로 움직이다가 지수가 감쇠하며 0.58초에 정확히 0으로 멈춘다
-///   (준우가 그린 손그림 감쇠 사인 곡선 그대로).
-/// - 레드 플래시: 흔들리는 0.58초 내내 애플 레드(`#FF453A`)로 꽉차게 유지하다가,
-///   그 뒤 0.42초 동안 부드럽게(smoothstep) 원래 기본색(애주르 블루 / 흰색)으로 돌아온다.
+/// - 흔들림: `dx(t) = 13.0 * exp(-3.8 * t) * sin(2 * π * 4.2 * t)` for `t ∈ [0, 0.90]`초 (v2.4.4).
+///   처음에는 활발하게 좌우로 움직이다가 지수가 완만하게 감쇠하며 0.90초에 정확히 0으로 멈춘다
+///   (준우가 그린 손그림 감쇠 사인 곡선 그대로 — v2.4.3의 0.58초 꼬리를 더 길고 여유 있게).
+/// - 레드 플래시: 흔들리는 0.82초 동안 애플 레드(`#FF453A`)로 꽉차게 유지하다가,
+///   그 뒤 0.40초 동안 부드럽게(smoothstep) 원래 기본색(애주르 블루 / 흰색)으로 돌아온다(전체 1.22초).
+/// - 알약 굵어짐(swell, v2.4.4): 오답 흔들림과 해제 성공(`.unlocking` · `.flash`) 동안
+///   알약이 가로 1.055× · 세로 1.14×(anchor .top — 상단 베젤에 붙은 채 아래로만) 살짝 굵어졌다가
+///   연출이 끝나면서 부드럽게 1.0으로 돌아온다.
 enum LockScreenAuthFeedback {
     typealias RGB = (r: Double, g: Double, b: Double)
 
@@ -19,14 +22,20 @@ enum LockScreenAuthFeedback {
     static let whiteRGB: RGB = (r: 1.0, g: 1.0, b: 1.0)
     static let appleRed = Color(red: 1.0, green: 69.0 / 255.0, blue: 58.0 / 255.0)
 
-    static let shakeDuration: Double = 0.58
-    static let shakeAmplitude: Double = 12.0
-    static let shakeDecay: Double = 6.2
-    static let shakeFrequency: Double = 4.6
-    static let redHoldDuration: Double = 0.58
-    static let redFadeDuration: Double = 0.42
-    /// 전체 연출(흔들림 + 레드 잦아듬) 길이 = 1.0초.
-    static let totalDuration: Double = 1.0
+    static let shakeDuration: Double = 0.90
+    static let shakeAmplitude: Double = 13.0
+    static let shakeDecay: Double = 3.8
+    static let shakeFrequency: Double = 4.2
+    static let redHoldDuration: Double = 0.82
+    static let redFadeDuration: Double = 0.40
+    /// 전체 연출(흔들림 + 레드 잦아듦) 길이 = 0.82 + 0.40 = 1.22초.
+    static let totalDuration: Double = 1.22
+
+    /// v2.4.4 — 오답·해제 순간 알약이 살짝 굵어지는(swell) 배율.
+    static let swellScaleX: CGFloat = 1.055
+    static let swellScaleY: CGFloat = 1.14
+    /// 해제 성공 연출(`.unlocking` 0.42초 + `.flash` 0.34초) 길이.
+    static let unlockSwellDuration: Double = 0.76
 
     /// t초 시점의 가로 흔들림 변위(pt). t가 범위를 벗어나면 0.
     static func shakeOffset(at date: Date, failureDate: Date?) -> CGFloat {
@@ -46,6 +55,34 @@ enum LockScreenAuthFeedback {
         let p = (t - redHoldDuration) / redFadeDuration
         let smooth = p * p * (3.0 - 2.0 * p)
         return 1.0 - smooth
+    }
+
+    /// v2.4.4 — 오답 순간 알약 굵어짐(0…1): 0.16초 동안 빠르게 부풀었다가
+    /// 흔들림·레드가 잦아드는 동안(totalDuration 안) 부드럽게 0으로 돌아온다.
+    static func failureSwellAmount(at date: Date, failureDate: Date?) -> Double {
+        guard let start = failureDate else { return 0 }
+        let t = date.timeIntervalSince(start)
+        guard t >= 0, t < totalDuration else { return 0 }
+        let attack = smoothstep(0.0, 0.16, t)
+        let release = 1.0 - smoothstep(totalDuration * 0.58, totalDuration, t)
+        return attack * release
+    }
+
+    /// v2.4.4 — 해제 성공 순간 알약 굵어짐(0…1): `.unlocking` · `.flash` 0.76초 동안
+    /// 부드럽게 부풀었다가 끝날 때 정확히 0(배율 1.0)으로 돌아온다.
+    static func unlockSwellAmount(at date: Date, startDate: Date?) -> Double {
+        guard let start = startDate else { return 0 }
+        let t = date.timeIntervalSince(start)
+        guard t >= 0, t < unlockSwellDuration else { return 0 }
+        let attack = smoothstep(0.0, 0.16, t)
+        let release = 1.0 - smoothstep(unlockSwellDuration * 0.58, unlockSwellDuration, t)
+        return attack * release
+    }
+
+    private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        guard edge1 > edge0 else { return x >= edge1 ? 1.0 : 0.0 }
+        let t = min(1.0, max(0.0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
     }
 
     static func mix(_ a: RGB, _ b: RGB, _ t: Double) -> Color {
@@ -129,13 +166,17 @@ struct LockScreenNotchView: View {
                             .symbolEffect(.bounce, value: stage)
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
                     } else {
+                        // v2.4.4 — 비밀번호로 해제했으면 `.unlocking` · `.flash` 동안에도 비밀번호 모드를 유지해
+                        // Touch ID 완료(흰 지문)로 잘못 바뀌지 않고 깔끔한 해제(lock.open.fill + 흰 체크)를 보여 준다.
+                        let unlockedAsPassword = stage != .locked && locks.lastUnlockWasPassword
                         let showPassword = !presentation.biometric
+                            || unlockedAsPassword
                             || (autoSwitchToPasswordOnType && locks.typedWhileLocked && stage == .locked)
                         let failureDate: Date? = stage == .locked ? locks.authFailureDate : nil
                         ZStack {
                             TouchIDDuoView(
                                 active: stage == .locked && !showPassword,
-                                completing: stage == .unlocking && presentation.biometric,
+                                completing: stage == .unlocking && presentation.biometric && !showPassword,
                                 failureDate: failureDate
                             )
                             .opacity((presentation.biometric && !showPassword) ? 1.0 : 0.0)

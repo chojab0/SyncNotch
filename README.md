@@ -39,6 +39,17 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
    - 블롭 소용돌이 속도 0.21 → 0.50 rad/s(약 2.4배) + 궤도·반경 확장. 《전설》의 노랑 + 파랑 같은 5색이 화면 곳곳을 헤엄치며 활발히 교차·소용돌이친다.
    - 정적 블러 앨범 표지 배경도 `움직임 ON`이면 아주 느린 회전(±1.1°) + 스케일 호흡(1.065…1.105)으로 은은하게 숨 쉰다(`BreathingAmbientImage` · `AmbientBreathClock`).
    - `occluded` · `!isPlaying` · `!motionEnabled` 중 하나라도 해당하면 TimelineView가 paused로 멈춘다 — **정확히 0 fps**, 멈췄다 돌아와도 위상이 튀지 않고 이어진다.
+3. **Touch ID 실패 시 즉시 지문 아이콘으로 복귀** (`LockScreenManager.swift` — "비밀번호 치다 다시 지문으로 넘어가면 그대로 다시 비밀번호로 떠" 수정)
+   - 잠금 중 전용 로그 스트림에서 `APEventTouchIDNoMatch`가 감지되면 비밀번호 모드(`typedWhileLocked`)를 **즉시 false로 되돌려** 오른쪽 날개가 지문 아이콘으로 바로 전환된다(빨갛게 번쩍이며 흔들리는 지문이 보인다).
+   - 키 입력 유휴 타임아웃을 12초 → **6초**로 줄여 지문으로 돌아가는 반응을 더 빠르게 했다.
+4. **비밀번호로 해제하면 지문 성공 아이콘으로 안 바뀜** (`LockScreenManager.swift` · `LockScreenNotchView.swift` — "잠금해제 비밀번호로 하면 지문인식으로 성공 했다고 떠" 수정)
+   - 해제 순간 `lastUnlockWasPassword = typedWhileLocked`를 스냅샷하고 `.unlocking` · `.flash` · `.postUnlockClosed` 동안 유지해, 비밀번호로 풀면 흰 지문 완료(`TouchIDDuoView completing`) 대신 **깔끔한 해제(`lock.open.fill` + 흰 체크)** 로 이어진다. `.postUnlockClosed → nil`이 된 뒤에만 false로 리셋.
+5. **오답 흔들림을 더 길고 느리게** (`LockScreenNotchView.swift` — "감속을 좀 더 늦춰서 애니메이션을 좀 더 길게" 수정)
+   - 곡선을 `12.0 · exp(-6.2·t) · sin(2π·4.6·t)`(0.58초) → **`13.0 · exp(-3.8·t) · sin(2π·4.2·t)`(0.90초)** 로 바꿔 꼬리가 더 길고 감속이 더 천천히 잦아든다.
+   - 애플 레드(`#FF453A`) 플래시 유지 0.82초 + 부드러운 0.40초 페이드(전체 1.22초)로 흔들림과 리듬을 맞췄다.
+6. **오답·해제 순간 노치 알약이 살짝 굵어짐(swell)** (`NotchRootView.swift` — "노치 위로 좀 굵어지게 (틀리면 굵어지게 그리고 해제할때도)" 수정)
+   - 오답 흔들림(`authFailureActive`)과 해제 성공(`.unlocking` · `.flash`) 동안 알약+아이콘 전체가 **`scaleEffect(x: 1.055, y: 1.14, anchor: .top)`** 로 부드럽게 부풀었다가 연출이 끝나며 1.0으로 돌아온다. `anchor: .top`이라 상단 베젤(`y = 0`)에 그대로 붙어 있고 좌우·아래로만 굵어진다.
+   - 같은 60fps TimelineView(`pillAnimating`)가 흔들림과 굵어짐을 함께 그리며, 평소에는 paused(0 fps).
 
 ---
 

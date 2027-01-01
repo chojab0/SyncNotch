@@ -33,13 +33,19 @@ final class LockScreenManager: ObservableObject {
     // MARK: - v2.4.3 오답 흔들림 + 키 입력 → 비밀번호 전환
 
     /// 잠금 화면 인증 실패(지문 불일치·비밀번호 오답)가 감지된 순간의 시각.
-    /// UI가 이 시각을 기준으로 0.58초 감쇠 사인 흔들림(dx)과 애플 레드 플래시를 그린다.
+    /// UI가 이 시각을 기준으로 0.90초 감쇠 사인 흔들림(dx)과 애플 레드 플래시를 그린다 (v2.4.4).
     @Published private(set) var authFailureDate: Date?
-    /// 흔들림 + 레드 플래시가 진행 중인 동안 true (약 1.05초 뒤 스스로 false — TimelineView 정지).
+    /// 흔들림 + 레드 플래시가 진행 중인 동안 true (약 1.27초 뒤 스스로 false — TimelineView 정지).
     @Published private(set) var authFailureActive = false
     /// 잠금 중 키 입력이 감지되어 오른쪽 날개가 비밀번호 마스크 애니메이션으로 바뀐 상태.
-    /// 잠금 해제 시, 또는 마지막 키 입력 뒤 약 12초가 지나면 false로 돌아온다.
+    /// 잠금 해제 시, 또는 마지막 키 입력 뒤 약 6초가 지나면 false로 돌아온다 (v2.4.4: 12초 → 6초).
     @Published private(set) var typedWhileLocked = false
+    /// v2.4.4 — 잠금 해제 순간 비밀번호 모드였는지 스냅샷. `.unlocking` · `.flash` 동안에도 true를 유지해
+    /// 비밀번호로 해제했을 때 지문 완료 아이콘으로 잘못 바뀌지 않고 깔끔한 체크 해제 연출을 보여 준다.
+    /// `.postUnlockClosed → nil`로 시퀀스가 끝날 때만 false로 리셋한다.
+    @Published private(set) var lastUnlockWasPassword = false
+    /// v2.4.4 — 해제 성공 연출이 시작된 시각 (`.unlocking` 시작). 알약 굵어짐(swell) 애니메이션의 기준.
+    @Published private(set) var unlockStartedAt: Date?
 
     /// 현재 설정(잠금 화면 모드·노치 표시)을 읽어 오는 클로저.
     var modeProvider: () -> LockScreenMode = { .notchUI }
@@ -151,6 +157,8 @@ final class LockScreenManager: ObservableObject {
         authFailureResetWork?.cancel()
         authFailureResetWork = nil
         authFailureActive = false
+        lastUnlockWasPassword = false
+        unlockStartedAt = nil
         let dnc = DistributedNotificationCenter.default()
         for token in distributedTokens { dnc.removeObserver(token) }
         distributedTokens.removeAll()
@@ -165,6 +173,9 @@ final class LockScreenManager: ObservableObject {
     private func handleScreenLocked() {
         isLocked = true
         generation += 1
+        // v2.4.4 — 새 잠금은 항상 새 시퀀스: 이전 해제의 비밀번호 스냅샷·해제 시각을 초기화한다.
+        lastUnlockWasPassword = false
+        unlockStartedAt = nil
         biometricAvailable = Self.detectBiometric()
         if modeProvider() == .notchUI && visibleProvider() {
             presentation = LockPresentation(stage: .locked, biometric: biometricAvailable, isPreview: false)
@@ -178,15 +189,23 @@ final class LockScreenManager: ObservableObject {
 
     private func handleScreenUnlocked() {
         isLocked = false
+        // v2.4.4 — `stopLockedWatchers()`가 `typedWhileLocked`를 지우기 전에 해제 순간의 입력 모드를 스냅샷.
+        let unlockedByPassword = typedWhileLocked
         stopLockedWatchers()
-        guard let current = presentation else { return }
+        guard let current = presentation else {
+            lastUnlockWasPassword = false
+            return
+        }
         if current.isPreview {
             // 미리보기 도중 실제 해제 이벤트 → 미리보기 정리
             generation += 1
             presentation = nil
+            lastUnlockWasPassword = false
             return
         }
         guard current.stage == .locked else { return }
+        // v2.4.4 — 비밀번호로 해제했으면 `.unlocking` · `.flash` 동안 이 스냅샷을 유지한다.
+        lastUnlockWasPassword = unlockedByPassword
         beginUnlockSequence(biometric: current.biometric, isPreview: false)
         AppLogger.shared.log("화면 잠금 해제 감지 → 해제 애니메이션")
     }
@@ -211,6 +230,8 @@ final class LockScreenManager: ObservableObject {
     func startPreview(biometric: Bool) {
         biometricAvailable = Self.detectBiometric()
         generation += 1
+        lastUnlockWasPassword = false
+        unlockStartedAt = nil
         let gen = generation
         presentation = LockPresentation(stage: .locked, biometric: biometric, isPreview: true)
         schedule(after: 2.5, generation: gen) { [weak self] in
@@ -229,6 +250,8 @@ final class LockScreenManager: ObservableObject {
         generation += 1
         let gen = generation
         presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview)
+        // v2.4.4 — 알약 굵어짐(swell) 애니메이션의 시작 시각.
+        unlockStartedAt = Date()
         let unlockingDuration: TimeInterval = 0.42
         let flashDuration: TimeInterval = 0.34
         let closedDuration: TimeInterval = 0.28
@@ -245,6 +268,9 @@ final class LockScreenManager: ObservableObject {
         schedule(after: unlockingDuration + flashDuration + closedDuration, generation: gen) { [weak self] in
             guard let self = self else { return }
             self.presentation = nil
+            // v2.4.4 — `.postUnlockClosed → nil`로 시퀀스가 끝난 뒤에만 스냅샷·해제 시각을 리셋한다.
+            self.lastUnlockWasPassword = false
+            self.unlockStartedAt = nil
         }
     }
 
@@ -298,8 +324,14 @@ final class LockScreenManager: ObservableObject {
         AppLogger.shared.log("잠금 화면 인증 실패 → 오답 흔들림 + 레드 플래시")
     }
 
-    private func handleAuthFailureLogLine() {
+    private func handleAuthFailureLogLine(isTouchIDNoMatch: Bool) {
         guard isLocked, shakeEnabledProvider() else { return }
+        // v2.4.4 — Touch ID 불일치가 나면 비밀번호 모드로 떠 있더라도 즉시 지문 아이콘으로 되돌린다
+        // (빨갛게 번쩍이며 흔들리는 지문이 바로 보이도록).
+        if isTouchIDNoMatch {
+            typingActiveUntil = nil
+            if typedWhileLocked { typedWhileLocked = false }
+        }
         guard let p = presentation, p.stage == .locked else { return }
         triggerAuthFailure(force: false)
     }
@@ -360,8 +392,9 @@ final class LockScreenManager: ObservableObject {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard let line = String(data: lineData, encoding: .utf8) else { continue }
                 let lower = line.lowercased()
-                if lower.contains("apeventtouchidnomatch") || lower.contains("incorrect password") {
-                    Task { @MainActor [weak self] in self?.handleAuthFailureLogLine() }
+                let isTouchIDNoMatch = lower.contains("apeventtouchidnomatch")
+                if isTouchIDNoMatch || lower.contains("incorrect password") {
+                    Task { @MainActor [weak self] in self?.handleAuthFailureLogLine(isTouchIDNoMatch: isTouchIDNoMatch) }
                 }
             }
         }
@@ -420,7 +453,8 @@ final class LockScreenManager: ObservableObject {
             && sinceLastKey <= 1.0
             && sinceLastKey <= lockedFor + 0.35
         if keyFresh {
-            typingActiveUntil = now.addingTimeInterval(12.0)
+            // v2.4.4 — 유휴 타임아웃 12초 → 6초: 지문으로 돌아가는 반응이 더 빠르다.
+            typingActiveUntil = now.addingTimeInterval(6.0)
             if !typedWhileLocked { typedWhileLocked = true }
         } else if let until = typingActiveUntil, now >= until {
             typingActiveUntil = nil

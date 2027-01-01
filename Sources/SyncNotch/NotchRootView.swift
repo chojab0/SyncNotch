@@ -19,7 +19,11 @@ struct NotchRootView: View {
     var body: some View {
         // v2.4.3: 인증 실패 흔들림이 진행되는 동안에만 60fps TimelineView로 알약 전체(검은 알약 + 잠금 아이콘)를
         // 좌우로 흔든다. 평소에는 paused = true라 아무 비용이 없다.
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shakeAnimating)) { timeline in
+        // v2.4.4: 해제 성공(.unlocking / .flash) 동안에도 이 TimelineView로 알약이 살짝 굵어지는 swell을 그린다.
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !pillAnimating)) { timeline in
+            let swell = pillSwell(at: timeline.date)
+            let swellX = 1.0 + (LockScreenAuthFeedback.swellScaleX - 1.0) * CGFloat(swell)
+            let swellY = 1.0 + (LockScreenAuthFeedback.swellScaleY - 1.0) * CGFloat(swell)
             ZStack(alignment: .top) {
                 // 항상 마운트된 하나의 지속 알약(접힘 ↔ 펼침 ↔ HUD·연결·충전) — 잠금 중에도 그대로 살아 있다.
                 // 잠금 → 해제 → 컴팩트로 갈 때 창·알약·뷰를 새로 만들거나 바꿔 끼우지 않는다.
@@ -41,6 +45,8 @@ struct NotchRootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // v2.4.4 — anchor .top: 상단 베젤(y = 0)에 딱 붙은 채 좌우·아래로만 살짝 굵어진다(위로는 절대 안 올라감).
+            .scaleEffect(x: swellX, y: swellY, anchor: .top)
             .offset(x: shakeDX(at: timeline.date))
         }
     }
@@ -54,9 +60,29 @@ struct NotchRootView: View {
         return true
     }
 
+    /// v2.4.4 — 해제 성공(`.unlocking` · `.flash`) 동안 알약 굵어짐을 그리는 동안 true.
+    private var unlockSwellAnimating: Bool {
+        guard controller.windowMode == .lock, let pres = locks.presentation else { return false }
+        return pres.stage == .unlocking || pres.stage == .flash
+    }
+
+    /// v2.4.4 — 흔들림·굵어짐 연출이 살아 있는 동안에만 60fps TimelineView. 평소엔 paused(0 fps).
+    private var pillAnimating: Bool { shakeAnimating || unlockSwellAnimating }
+
     private func shakeDX(at date: Date) -> CGFloat {
         guard shakeAnimating else { return 0 }
         return LockScreenAuthFeedback.shakeOffset(at: date, failureDate: locks.authFailureDate)
+    }
+
+    /// v2.4.4 — 지금 프레임의 알약 굵어짐 양(0…1). 오답 흔들림과 해제 성공을 같은 배율로 합친다.
+    private func pillSwell(at date: Date) -> Double {
+        let failure = shakeAnimating
+            ? LockScreenAuthFeedback.failureSwellAmount(at: date, failureDate: locks.authFailureDate)
+            : 0
+        let unlock = unlockSwellAnimating
+            ? LockScreenAuthFeedback.unlockSwellAmount(at: date, startDate: locks.unlockStartedAt)
+            : 0
+        return max(failure, unlock)
     }
 
     /// 지금 잠금 연출을 보여야 하는지 (잠금 또는 미리보기 · 해제 모핑 포함).
