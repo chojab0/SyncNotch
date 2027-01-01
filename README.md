@@ -26,6 +26,22 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🩹 v2.5.3 수정 — 잠금 오탐 제거 + 해제 아이콘 클리핑 + 지문/비밀번호 순서 + 고정 패널(들뜸 제거)
+
+1. **잠그자마자 가짜 "지문 틀림" 제거** (`LockScreenManager.swift` — "이거 잠구고 나니깐 처음에 아무것도 안했는데 지문 틀렸다고 뜸")
+   - `lockBeganAt` 기준 **잠금 시작 직후 1.5초 유예**(`postLockGracePeriod`)를 두고, 그 안에 도착하는 `APEventTouchIDNoMatch`·`INCORRECT password` 줄은 `lastTouchIDNoMatchAt`·`authFailureActive`를 건드리지 않고 통째로 무시해요. 잠그는 순간의 Touch ID 전원 버튼·이전 로그 버퍼가 만든 가짜 실패로 빨간 흔들림이 뜨지 않습니다.
+2. **지문 vs 비밀번호 오답 순서 뒤바뀜 2중 방어** (`LockScreenManager.swift` — "그리고 그 비번 치다 일치하지 않은 지문 하면 비번 틀렸다 해")
+   - `INCORRECT password`는 곧바로 발동하지 않고 **0.18초 예약**(`pendingPasswordFailureWork`)만 걸어 둬요. 그 사이 `APEventTouchIDNoMatch`가 도착하면 예약을 즉시 취소하고 지문 레드 흔들림으로 발동합니다.
+   - 비밀번호 오답 흔들림이 이미 시작됐더라도(`< 0.85초`) 지문 불일치가 오면 `typedWhileLocked = false` · `authFailureWasTouchID = true`로 **실시간 교정**돼 지문 흔들림으로 바뀝니다. 지문 불일치 직후(`< 0.85초`)의 `INCORRECT password` 에코는 계속 무시하고, 예약 작업은 `stopLockedWatchers()`·`stop()`에서 취소합니다.
+3. **해제 직후 아이콘이 줄어드는 노치 밖으로 남지 않는다** (`LockScreenNotchView.swift` · `NotchRootView.swift` — "잠금해제에서 다시 노치 사라질때 아이콘이 … 노치를 안따라가는거 같음")
+   - 잠금 아이콘 전체(자물쇠 `lock.fill`/`lock.open.fill` · 체크 · Touch ID 소나 · 비밀번호 글리프)를 검은 알약과 **똑같은 `CompactNotchShape` 실루엣**(몸통 폭·아래 모서리 반지름·역라운드 이음새 `lockEarRadius`까지 동일)으로 클립해요.
+   - `.postUnlockClosed` 동안 아이콘은 알약이 닫히는 스프링과 **같은 `NotchMotion.collapse` 커브**로 `scaleEffect 0.72` · `opacity 0` · 좌우 각각 `wingWidth × 0.9`pt 안쪽 이동 → 하드웨어 노치 안으로 매끄럽게 말려 들어가며 사라집니다.
+4. **노치 들뜸·윗틈 원천 제거 — 고정 패널 프레임** (`NotchGeometry.swift` · `NotchController.swift` — "그 자꾸 들뜨는데 / 노치")
+   - `NotchGeometry.fixedPanelFrame` = 가장 넓은 카드(`expandedWidth`) + 좌우 40pt 여유, 높이는 `max(펼침+가사 여유+그림자, 알람+그림자)`인 **단 하나의 고정 NSPanel 프레임**. 윗변은 항상 `screen.frame.maxY - topOffset`에 못 박혀 있어요.
+   - 잠금 · 컴팩트 · 유휴 · HUD(기본/인라인) · 기기 연결 · 충전 · 타이머 · 펼침 · 알람 전환에서 **창의 origin·size를 아예 바꾸지 않으므로** WindowServer가 리사이즈 창을 한두 프레임 늦게 합성해 생기던 들뜸이 수학적으로 불가능합니다. 보이는 알약 바깥 투명 여백은 v2.5.2의 `visiblePillRect()` + `ignoresMouseEvents`로 그대로 클릭이 통과돼요.
+
+---
+
 ## 🎨 v2.5.2 — 부드러운 노치 이음새 + 자동 재서명 + 메뉴 막대 클릭 통과 + 엣지 라이트/알람 다듬기
 
 1. **노치 상단 이음새 — 부드러운 역라운드 (기본) ↔ 기존 직각** (`NotchStyle.swift` · `Models.swift` · `SettingsStore.swift` · `NotchRootView.swift` — "그리고 노치 이거 이음새인가 이거 부드럽게랑 기존 옵션 할 수 있도로고 해줘")

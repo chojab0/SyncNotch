@@ -34,15 +34,17 @@ struct NotchRootView: View {
                 normalLayer(pulse: pulse)
 
                 // 잠금 연출은 같은 알약 위에 아이콘만 얹는다(알약 배경은 normalLayer의 검은 알약 하나뿐).
+                // v2.5.3 — 잠금 아이콘은 알약과 똑같은 실루엣(`CompactNotchShape`) 안으로 클립되고,
+                // 알약이 맨 하드웨어 노치까지 닫히는 `.postUnlockClosed` 스프링에 맞춰 안쪽으로 오므라들며 사라진다.
                 if let pres = activeLockPresentation {
                     LockScreenNotchView(
                         presentation: pres,
                         metrics: controller.metrics,
                         palette: palette,
                         locks: locks,
-                        autoSwitchToPasswordOnType: settings.lockScreenAutoSwitchToPasswordOnType
+                        autoSwitchToPasswordOnType: settings.lockScreenAutoSwitchToPasswordOnType,
+                        topEarRadius: lockEarRadius
                     )
-                    .frame(width: controller.metrics.compactWidth, height: controller.metrics.notchHeight, alignment: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                     .transition(.identity)
@@ -103,6 +105,14 @@ struct NotchRootView: View {
     private var activeLockPresentation: LockScreenManager.LockPresentation? {
         guard controller.windowMode == .lock else { return nil }
         return locks.presentation
+    }
+
+    /// v2.5.3 — 잠금 아이콘 마스크가 검은 알약과 똑같은 실루엣(역라운드 이음새 포함)을 쓰도록 같은 값을 넘긴다.
+    private var lockEarRadius: CGFloat {
+        let m = controller.metrics
+        return NotchEar.radius(style: settings.notchTopCornerStyle,
+                               isWideCard: false,
+                               roundTop: !m.hasNotch)
     }
 
     // MARK: - 일반(접힘 / 펼침 / 보조 알약)

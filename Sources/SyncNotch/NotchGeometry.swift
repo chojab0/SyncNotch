@@ -120,6 +120,32 @@ enum NotchGeometry {
         panelFrame(m, pillWidth: m.compactWidth, pillHeight: m.notchHeight, bottomMargin: 24)
     }
 
+    // MARK: - v2.5.3 고정 패널 프레임 (노치 들뜸·윗틈 원천 제거)
+
+    /// v2.5.3 — 일반(컴팩트·유휴·HUD 기본/인라인·기기 연결·충전·타이머·펼침·알람)과 잠금까지
+    /// **모든 모드가 나눠 쓰는 단 하나의 고정 NSPanel 프레임**.
+    /// - 예전에는 모드가 바뀔 때마다 창의 높이·폭을 바꿨는데, `NSAnimationContext(duration: 0)`으로도
+    ///   WindowServer가 리사이즈된 창을 SwiftUI 알약보다 한두 프레임 늦게 합성해 노치가 잠깐 들떠 보이는
+    ///   윗틈이 생겼다("자꾸 들뜨는데 / 노치").
+    /// - 이제 창의 origin·size는 전환 중에 **전혀 변하지 않는다** — 윗변은 항상 `screen.frame.maxY - topOffset`에
+    ///   못 박힌 채, 가장 큰 카드(펼침 + 가사 알약 여유 + 아래 그림자)를 담을 만큼 넉넉한 고정 크기다.
+    /// - 보이는 알약 바깥의 투명 여백은 `ignoresMouseEvents`(visiblePillRect 밖)로 모두 클릭이 통과한다(v2.5.2).
+    static func fixedPanelFrame(_ m: NotchMetrics) -> CGRect {
+        let widestPill = max(m.expandedWidth, m.compactWidth,
+                             m.notchWidth + deviceLeftWingWidth + deviceRightWingWidth,
+                             m.notchWidth + chargingLeftWingWidth + chargingRightWingWidth,
+                             m.notchWidth + hudInlineWingWithPercent * 2)
+        let width = max(m.notchWidth + 120, widestPill + panelSideBreathingRoom * 2)
+        let expandedHeight = expandedShapeHeight(m, lyricExtra: true) + m.shadowMargin
+        let ringingHeight = timerRingingHeight(m) + m.shadowMargin
+        let height = max(expandedHeight, ringingHeight)
+        let top = m.screenFrame.maxY - m.topOffset
+        return CGRect(x: m.screenFrame.midX - width / 2,
+                      y: top - height,
+                      width: width,
+                      height: height)
+    }
+
     // MARK: - 노치 알약 보조 모드(HUD · 기기 연결 · 충전) 치수
 
     /// 음량·밝기 HUD (v2.3 초슬림 대칭 알약):

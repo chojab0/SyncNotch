@@ -123,35 +123,56 @@ struct LockScreenNotchView: View {
     @ObservedObject var locks: LockScreenManager
     /// v2.4.3 — '키 입력 시 비밀번호 애니메이션으로 전환' 설정값.
     var autoSwitchToPasswordOnType: Bool = true
+    /// v2.5.3 — 검은 알약과 **똑같은 실루엣**으로 자르기 위한 상단 역라운드(이음새) 반지름.
+    /// `NotchRootView`가 알약과 같은 `NotchEar.radius(...)` 값을 넘긴다(노치 없는 디스플레이·직각 옵션이면 0).
+    var topEarRadius: CGFloat = 0
 
     private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
+    /// v2.5.3 — 해제 직후 알약이 맨 하드웨어 노치까지 닫히는 단계.
+    private var collapsed: Bool { stage == .postUnlockClosed }
 
-    private var contentOpacity: Double {
-        switch stage {
-        case .postUnlockClosed: return 0
-        case .locked, .unlocking, .flash: return 1
-        }
-    }
+    private var contentOpacity: Double { collapsed ? 0 : 1 }
 
+    /// v2.5.3 — `.postUnlockClosed` 동안 아이콘은 알약과 **같은 스프링**으로 안쪽으로 오므라들며 사라진다.
     private var contentScale: CGFloat {
         switch stage {
         case .locked: return 1.0
         case .unlocking: return 1.04
         case .flash: return 1.0
-        case .postUnlockClosed: return 0.86
+        case .postUnlockClosed: return 0.72
         }
+    }
+
+    /// v2.5.3 — 접힐 때 각 아이콘이 가운데(하드웨어 노치 안)로 들어가는 가로 이동량(pt).
+    private var retractDX: CGFloat { metrics.wingWidth * 0.9 }
+
+    /// v2.5.3 — 접힘(`.postUnlockClosed`)은 알약이 닫히는 `NotchMotion.collapse`와 같은 커브를 쓴다.
+    private var stageAnimation: Animation {
+        collapsed ? NotchMotion.collapse : .spring(response: 0.30, dampingFraction: 0.86)
     }
 
     var body: some View {
         let m = metrics
+        // v2.5.3 — 알약(`NotchRootView.normalLayer`)과 **완전히 같은** 실루엣:
+        // 잠금 중에는 컴팩트 알약, `.postUnlockClosed`에는 맨 하드웨어 노치(notchWidth · 아래 모서리 12pt).
+        let pillWidth: CGFloat = collapsed ? m.notchWidth : m.compactWidth
+        let pillRadius: CGFloat = collapsed
+            ? (m.hasNotch ? 12 : m.notchHeight / 2)
+            : (m.hasNotch ? NotchGeometry.auxInlineCornerRadius : m.notchHeight / 2)
+        let ear: CGFloat = m.hasNotch ? max(0, topEarRadius) : 0
+        let silhouetteWidth: CGFloat = pillWidth + ear * 2
+        let silhouette = CompactNotchShape(bottomRadius: pillRadius, roundTop: !m.hasNotch, topEarRadius: ear)
+
         ZStack(alignment: .top) {
             HStack(spacing: 0) {
                 // 왼쪽 (v2.3.1): 진짜 Apple SF Symbol 자물쇠 — 잠김 `lock.fill` → 해제 `lock.open.fill`.
+                // v2.5.3: 닫힐 때 알약과 같이 안쪽으로 밀려 들어가며 사라진다.
                 ZStack {
                     ApplePadlockView(stage: stage)
                         .frame(width: 22, height: 22)
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
+                .offset(x: collapsed ? retractDX : 0)
 
                 Spacer(minLength: 0)
 
@@ -199,13 +220,19 @@ struct LockScreenNotchView: View {
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
+                .offset(x: collapsed ? -retractDX : 0)
             }
             .frame(width: m.compactWidth, height: m.notchHeight)
-            .opacity(contentOpacity)
             .scaleEffect(contentScale, anchor: .top)
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: stage)
+            .opacity(contentOpacity)
+            .animation(stageAnimation, value: stage)
         }
-        .frame(width: m.compactWidth, height: m.notchHeight, alignment: .top)
+        // v2.5.3 — 잠금 아이콘 전체(자물쇠·체크·지문 소나·비밀번호 글리프)를 검은 알약과 똑같은 실루엣 안으로만 그린다.
+        // 실루엣 폭·아래 모서리 반지름·이음새 모두 알약과 같은 값이고, 접힘 스프링도 같은 커브라
+        // 아이콘이 알약 밖에 남지 않고 하드웨어 노치 안으로 매끄럽게 들어가며 사라진다.
+        .frame(width: silhouetteWidth, height: m.notchHeight, alignment: .top)
+        .clipShape(silhouette)
+        .animation(stageAnimation, value: stage)
     }
 }
 

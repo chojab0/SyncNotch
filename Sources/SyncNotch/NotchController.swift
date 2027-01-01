@@ -112,8 +112,11 @@ final class NotchController: ObservableObject {
         NotchGeometry.auxPillWidth(metrics, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent)
     }
 
-    private func auxWindowFrame(_ aux: PillAux?) -> CGRect {
-        NotchGeometry.auxWindowFrame(metrics, aux: aux, hudStyle: hudStyle, hudShowPercent: hudShowPercent)
+    /// v2.5.3 — 모든 모드(잠금·컴팩트·유휴·HUD 기본/인라인·기기 연결·충전·타이머·펼침·알람)가
+    /// 나눠 쓰는 단 하나의 고정 패널 프레임. 전환 중 창의 origin·size가 변하지 않아
+    /// WindowServer 합성 지연으로 생기던 윗틈·들뜸("자꾸 들뜨는데 / 노치")이 원천적으로 사라진다.
+    private var fixedPanelFrame: CGRect {
+        NotchGeometry.fixedPanelFrame(metrics)
     }
 
     // MARK: - 설정
@@ -423,7 +426,7 @@ final class NotchController: ObservableObject {
             panel.alphaValue = 1.0
             panel.level = Self.lockLevel
             panel.collectionBehavior = Self.behavior
-            applyFrame(NotchGeometry.lockWindowFrame(metrics), force: enteringLock)
+            applyFrame(fixedPanelFrame, force: enteringLock)
             if enteringLock { panel.orderFrontRegardless() }
             if locks.isLocked {
                 if Self.isScreenActuallyLocked() {
@@ -470,15 +473,8 @@ final class NotchController: ObservableObject {
             // 0.08초 · 0.25초 뒤에도 다시 앞으로 올려 WindowServer가 창을 놓지 않게 한다.
             auxSettleWork?.cancel()
             auxSettleWork = nil
-            if isTimerRinging() {
-                applyFrame(NotchGeometry.timerRingingWindowFrame(metrics), force: true)
-            } else if expanded {
-                applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
-            } else if let currentAux = aux {
-                applyFrame(auxWindowFrame(currentAux), force: true)
-            } else {
-                applyFrame(NotchGeometry.compactPanelFrame(metrics, lyricBarVisible: extra), force: true)
-            }
+            // v2.5.3 — 잠금 화면에서 돌아와도 창 프레임은 그대로 고정(리사이즈 없음 → 윗틈 없음).
+            applyFrame(fixedPanelFrame, force: true)
             panel.orderOut(nil)
             panel.orderFrontRegardless()
             markUnlockReopen()
@@ -487,23 +483,10 @@ final class NotchController: ObservableObject {
             return
         }
 
-        if isTimerRinging() {
-            // v2.5.0 — 알람(울림) 카드는 펼침보다 우선하며 항상 떠 있다.
-            applyFrame(NotchGeometry.timerRingingWindowFrame(metrics), force: !wasNormal)
-            panel.orderFrontRegardless()
-        } else if expanded {
-            applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
-            panel.orderFrontRegardless()
-        } else if let currentAux = aux {
-            applyFrame(auxWindowFrame(currentAux), force: !wasNormal)
-            panel.orderFrontRegardless()
-        } else {
-            // 보조 알약이 접히는 중(중간 창 유지 중)에는 창을 아직 줄이지 않는다 — 다 접힌 뒤 scheduleAuxSettle이 줄인다.
-            if auxSettleWork == nil {
-                applyFrame(NotchGeometry.compactPanelFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
-            }
-            panel.orderFrontRegardless()
-        }
+        // v2.5.3 — 알람·펼침·보조 알약·컴팩트 어느 상태든 창은 이 고정 프레임 하나를 그대로 쓴다.
+        // (창 자체를 리사이즈하지 않으니 WindowServer 합성 지연으로 인한 윗틈·들뜸이 생길 수 없다)
+        applyFrame(fixedPanelFrame, force: !wasNormal)
+        panel.orderFrontRegardless()
     }
 
     private func hidePanel() {
@@ -599,7 +582,7 @@ final class NotchController: ObservableObject {
         guard !locks.displayAsleep else { return }
         panel.level = Self.lockLevel
         panel.collectionBehavior = Self.behavior
-        applyFrame(NotchGeometry.lockWindowFrame(metrics), force: true)
+        applyFrame(fixedPanelFrame, force: true)
         panel.orderFrontRegardless()
         if Self.isScreenActuallyLocked() {
             delegateLockSpace(panel)
@@ -726,7 +709,7 @@ final class NotchController: ObservableObject {
                 guard self.windowMode == .normal, !self.expanded, let panel = self.panel else { return }
                 let extra = self.lyricBarVisible
                 self.lyricExtraInPanel = extra
-                self.applyPanelFrameImmediate(panel, NotchGeometry.expandedWindowFrame(self.metrics, lyricExtra: extra))
+                // v2.5.3 — 창은 이미 고정 프레임(펼친 카드를 담을 만큼 넉넉)이라 리사이즈하지 않는다.
                 self.lastInsideExpanded = Date()
                 // 펼침 첫 순간에만 3pt 모션 블러를 넣고, 0.14초 ease-out으로 0pt까지 걷어 초점이 맞는다.
                 self.expandBlur = NotchMotion.expandBlurRadius
@@ -773,23 +756,18 @@ final class NotchController: ObservableObject {
         pinned = false
         // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
         expandBlur = 0
-        let m = metrics
-        let barVisible = lyricBarVisible
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, !self.expanded, self.windowMode == .normal, !self.isTimerRinging() else { return }
-                if let currentAux = self.aux {
-                    self.applyFrame(self.auxWindowFrame(currentAux), force: true)
-                } else {
-                    self.applyFrame(NotchGeometry.compactPanelFrame(m, lyricBarVisible: barVisible), force: true)
-                }
+                // v2.5.3 — 창 프레임은 고정(리사이즈 없음). 알약만 SwiftUI 스프링으로 접힌다.
+                self.applyFrame(self.fixedPanelFrame, force: false)
                 self.panel?.orderFrontRegardless()
                 self.refreshMousePassthrough()
             }
         }
         settleWork = work
         // 접힘은 실제 하드웨어 노치보다 좁아지지 않도록 오버슈트 없는 스프링(response 0.32 · damping 0.96).
-        // 창 크기는 스프링이 마지막 픽셀까지 완전히 정착한 뒤에 줄인다(여유 0.62초).
+        // 스프링이 완전히 정착한 뒤(여유 0.62초) 창 앞으로 올리기·클릭 통과를 한 번 더 확인한다.
         withAnimation(NotchMotion.collapse) {
             expanded = false
         }
@@ -865,7 +843,7 @@ final class NotchController: ObservableObject {
                     }
                 }
                 if let panel = panel, windowMode == .normal, !expanded {
-                    applyFrame(auxWindowFrame(newAux), force: false)
+                    applyFrame(fixedPanelFrame, force: false)
                     panel.orderFrontRegardless()
                 }
             }
@@ -896,7 +874,7 @@ final class NotchController: ObservableObject {
                         self.aux = target
                     }
                     if let panel = self.panel {
-                        self.applyFrame(self.auxWindowFrame(target), force: false)
+                        self.applyFrame(self.fixedPanelFrame, force: false)
                         panel.orderFrontRegardless()
                     }
                     // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
@@ -908,7 +886,7 @@ final class NotchController: ObservableObject {
                     // 그 사이 다른 경로로 이미 떠 있으면 내용만 갱신
                     withAnimation(NotchMotion.hudContentSwap) { self.aux = target }
                     if let panel = self.panel {
-                        self.applyFrame(self.auxWindowFrame(target), force: false)
+                        self.applyFrame(self.fixedPanelFrame, force: false)
                         panel.orderFrontRegardless()
                     }
                     self.auxRevealed = true
@@ -940,8 +918,6 @@ final class NotchController: ObservableObject {
         auxSettleWork?.cancel()
         auxSettleWork = nil
 
-        let dismissedAux = aux
-        let barVisible = lyricBarVisible
         pendingAux = nil
 
         // 1단계: 보조 HUD 내용을 먼저 접어 넣는다 (접힘 스프링).
@@ -961,41 +937,16 @@ final class NotchController: ObservableObject {
                 withAnimation(NotchMotion.collapse) {
                     self.aux = nil
                 }
-                // 알약이 줄어드는 동안에도 가사 알약·HUD 높이가 잘리지 않도록, 세로는 최종 높이 이상의 중간 창을 쓴다.
-                let finalFrame = NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: barVisible)
-                let dismissedFrame = self.auxWindowFrame(dismissedAux)
-                let interimWidth = max(dismissedFrame.width, finalFrame.width)
-                let interimHeight = max(dismissedFrame.height, finalFrame.height)
-                let interim = CGRect(x: finalFrame.midX - interimWidth / 2,
-                                     y: finalFrame.maxY - interimHeight,
-                                     width: interimWidth,
-                                     height: interimHeight)
-                self.applyFrame(interim, force: true)
+                // v2.5.3 — 창은 고정 프레임 하나라 중간 창·정착 리사이즈가 필요 없다(리사이즈 없음 → 윗틈 없음).
                 panel.orderFrontRegardless()
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.aux == nil, !self.expanded else { return }
                     withAnimation(NotchMotion.expand) { self.auxRevealed = true }
                 }
-                self.scheduleAuxSettle(after: 0.62)
             }
         }
         auxSettleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: work)
-    }
-
-    /// 보조 알약이 완전히 접힌 뒤(스프링 정착 + 여유)에 NSWindow를 최종 컴팩트 프레임으로 줄인다.
-    private func scheduleAuxSettle(after delay: TimeInterval) {
-        auxSettleWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded, !self.isTimerRinging() else { return }
-                self.auxSettleWork = nil
-                self.applyFrame(NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
-                self.panel?.orderFrontRegardless()
-            }
-        }
-        auxSettleWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func clearAuxState() {

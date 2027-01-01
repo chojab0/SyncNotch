@@ -70,6 +70,15 @@ final class LockScreenManager: ObservableObject {
     /// v2.5.1 — 마지막 `APEventTouchIDNoMatch` 시각. 같은 지문 이벤트가 남기는
     /// `INCORRECT password` 에코(0.85초 안)를 무시하는 창의 기준.
     private var lastTouchIDNoMatchAt: Date?
+    /// v2.5.3 — `INCORRECT password` 로그가 도착하면 곧바로 발동하지 않고 이 작업을 0.18초 뒤에 예약한다.
+    /// `log stream` stdout 버퍼링 때문에 같은 순간의 `APEventTouchIDNoMatch`가 이 줄보다 늦게 도착할 수 있어,
+    /// 그 사이에 지문 불일치가 오면 이 작업을 취소해 비밀번호 오답으로 오판하지 않는다.
+    private var pendingPasswordFailureWork: DispatchWorkItem?
+    /// v2.5.3 — 잠금이 시작된 직후 이 시간(초) 안에 도착하는 인증 실패 로그는 지문·비밀번호 모두 통째로 무시한다.
+    /// (잠그는 순간의 Touch ID 전원 버튼·이전 로그 버퍼가 남기는 가짜 실패 줄이 빨간 흔들림을 띄우지 않게)
+    static let postLockGracePeriod: TimeInterval = 1.5
+    /// v2.5.3 — `INCORRECT password` 를 실제 비밀번호 오답으로 발동하기 전에 기다리는 유예(초).
+    static let passwordFailureGrace: TimeInterval = 0.18
     private var authFailureResetWork: DispatchWorkItem?
     private var authLogProcess: Process?
     private var authLogPipe: Pipe?
@@ -165,6 +174,7 @@ final class LockScreenManager: ObservableObject {
         authFailureResetWork?.cancel()
         authFailureResetWork = nil
         authFailureActive = false
+        authFailureDate = nil
         authFailureWasTouchID = false
         lastTouchIDNoMatchAt = nil
         lastUnlockWasPassword = false
@@ -193,6 +203,15 @@ final class LockScreenManager: ObservableObject {
             presentation = nil
         }
         lockBeganAt = Date()
+        // v2.5.3 — 새 잠금은 항상 새 시퀀스: 이전 잠금/해제의 실패 기준 시각과 대기 중인 비밀번호 오답을 비운다.
+        lastTouchIDNoMatchAt = nil
+        lastAuthFailureAt = nil
+        authFailureResetWork?.cancel()
+        authFailureResetWork = nil
+        authFailureActive = false
+        authFailureWasTouchID = false
+        authFailureDate = nil
+        cancelPendingPasswordFailure()
         startLockedWatchers()
         AppLogger.shared.log("화면 잠김 감지 → \(presentation == nil ? "숨김" : "노치 UI")")
     }
@@ -340,7 +359,14 @@ final class LockScreenManager: ObservableObject {
     private func handleAuthFailureLogLine(isTouchIDNoMatch: Bool) {
         guard isLocked, shakeEnabledProvider() else { return }
         let now = Date()
+        // v2.5.3 — 잠금 시작 직후 1.5초 유예: 잠그는 순간 만들어졌거나 버퍼에서 뒤늦게 도착한
+        // 실패 줄(지문 불일치·INCORRECT password 모두)은 아무 상태도 건드리지 않고 무시한다.
+        // ("잠구고 나니깐 처음에 아무것도 안했는데 지문 틀렸다고 뜸")
+        if let began = lockBeganAt, now.timeIntervalSince(began) < Self.postLockGracePeriod { return }
         if isTouchIDNoMatch {
+            // v2.5.3 — 버퍼링 때문에 `INCORRECT password`가 먼저 도착해 대기 중이던 비밀번호 오답 발동을
+            // 즉시 취소한다 → 지문 불일치는 항상 지문 레드 흔들림으로 이어진다.
+            cancelPendingPasswordFailure()
             // v2.5.1 — 등록되지 않은 지문. macOS가 같은 순간에 남기는 `INCORRECT password` 에코를
             // 무시할 수 있도록 시각을 먼저 기록한다.
             lastTouchIDNoMatchAt = now
@@ -350,18 +376,44 @@ final class LockScreenManager: ObservableObject {
             if typedWhileLocked { typedWhileLocked = false }
             // v2.5.1 — 오답 연출이 지문 실패임을 표시한 뒤 발동한다.
             authFailureWasTouchID = true
+            // v2.5.3 — 비밀번호 오답 흔들림이 이미 시작됐더라도(< 0.85s) 지문 흔들림으로 실시간 교정된다.
+            guard let p = presentation, p.stage == .locked else { return }
+            triggerAuthFailure(force: false)
         } else {
             // v2.5.1 — 지문 불일치 직후(0.85초 안) 따라오는 같은 이벤트의 `INCORRECT password` 에코는
             // 비밀번호 오답으로 오판하지 않고 통째로 무시한다(비밀번호 모드 전환·중복 발동 금지).
             if let noMatchAt = lastTouchIDNoMatchAt, now.timeIntervalSince(noMatchAt) < 0.85 {
                 return
             }
-            // 진짜 비밀번호 오답 — 비밀번호 모드로 전환하고 비밀번호 레드 흔들림으로 발동한다.
-            authFailureWasTouchID = false
-            if !typedWhileLocked { typedWhileLocked = true }
+            // v2.5.3 — `INCORRECT password`는 곧바로 발동하지 않는다. 0.18초 기다리는 동안
+            // 같은 순간의 `APEventTouchIDNoMatch`가 도착하면 위 지문 분기가 이 예약을 취소한다.
+            guard pendingPasswordFailureWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in self?.firePendingPasswordFailure() }
+            }
+            pendingPasswordFailureWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.passwordFailureGrace, execute: work)
         }
+    }
+
+    /// v2.5.3 — 유예(0.18초)가 끝난 `INCORRECT password`를 진짜 비밀번호 오답으로 발동한다.
+    /// 그 사이 지문 불일치가 도착했거나 잠금 시작 직후 유예 안이면 아무것도 하지 않는다.
+    private func firePendingPasswordFailure() {
+        pendingPasswordFailureWork = nil
+        guard isLocked, shakeEnabledProvider() else { return }
+        let now = Date()
+        if let began = lockBeganAt, now.timeIntervalSince(began) < Self.postLockGracePeriod { return }
+        if let noMatchAt = lastTouchIDNoMatchAt, now.timeIntervalSince(noMatchAt) < 0.85 { return }
+        // 진짜 비밀번호 오답 — 비밀번호 모드로 전환하고 비밀번호 레드 흔들림으로 발동한다.
+        authFailureWasTouchID = false
+        if !typedWhileLocked { typedWhileLocked = true }
         guard let p = presentation, p.stage == .locked else { return }
         triggerAuthFailure(force: false)
+    }
+
+    private func cancelPendingPasswordFailure() {
+        pendingPasswordFailureWork?.cancel()
+        pendingPasswordFailureWork = nil
     }
 
     // MARK: - v2.4.3 잠금 중 감시 (잠금 해제 즉시 종료 → 0% 배터리)
@@ -387,6 +439,7 @@ final class LockScreenManager: ObservableObject {
     private func stopLockedWatchers() {
         stopAuthLogStream()
         stopTypingPoll()
+        cancelPendingPasswordFailure()
         typingActiveUntil = nil
         lockBeganAt = nil
         typedWhileLocked = false
