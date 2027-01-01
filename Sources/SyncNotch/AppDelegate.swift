@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let liveWallpaper = LiveLyricsWallpaperController()
     let notch = NotchController()
     let edgeGlow = EdgeGlowController()
+    let updates = UpdateManager.shared
     let deviceMonitor = DeviceConnectionMonitor.shared
     let powerMonitor = PowerSourceMonitor.shared
 
@@ -29,11 +30,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
 
         // 1) 노치 패널 (음량·밝기 HUD · 기기 연결 · 충전 알림은 모두 노치 알약 안에 그린다)
+        notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
         liveWallpaper.configure(engine: engine)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
+
+        // 1-1) v2.3: 가사 소스(설정) → PlayerEngine · Apple Music 로그인 세션 변화 → 가사 다시 불러오기
+        engine.lyricsSourceProvider = { [weak self] in self?.settings.lyricsSource ?? .lrclib }
+        AppleMusicLyricsService.shared.onSessionChange = { [weak self] in
+            guard let self = self, self.settings.lyricsSource == .appleMusic else { return }
+            self.engine.reloadLyrics()
+        }
+        settings.$lyricsSource.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.engine.reloadLyrics() }
+        }.store(in: &cancellables)
 
         // 2) 잠금 화면 감시
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
@@ -77,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings, engine: engine, system: system, locks: locks,
             login: login, keyboardClean: keyboardClean, spectrum: spectrum,
             wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, edgeGlow: edgeGlow,
+            updates: updates, appleMusic: AppleMusicLyricsService.shared,
             actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
@@ -92,6 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         settingsWindow?.show()
         AppLogger.shared.log("SyncNotch \(Constants.appVersion) 시작")
+
+        // v2.3: 앱이 켜질 때 새 버전을 조용히 한 번 확인 (설정 토글, 기본 켬)
+        updates.autoCheckOnLaunchIfEnabled()
     }
 
     private func bind() {

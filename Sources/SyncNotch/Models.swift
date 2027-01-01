@@ -179,6 +179,22 @@ enum PillAux: Equatable {
     case charging(ChargingNotice)
 }
 
+/// 가사 소스: 기본 LRCLIB/NetEase(로그인 불필요) 또는 Apple Music 원본 TTML(음절별, 1회 로그인).
+enum LyricsSource: String, CaseIterable, Identifiable {
+    case lrclib
+    case appleMusic
+
+    var id: String { rawValue }
+
+    /// 설정 피커에 그대로 보여 주는 이름.
+    var label: String {
+        switch self {
+        case .lrclib: return "LRCLIB / NetEase (기본, 로그인 불필요)"
+        case .appleMusic: return "Apple Music 원본 (음절별, 1회 로그인)"
+        }
+    }
+}
+
 /// 노치 패널 안에서 보여 주는 페이지.
 enum PanelPage: Equatable {
     case nowPlaying

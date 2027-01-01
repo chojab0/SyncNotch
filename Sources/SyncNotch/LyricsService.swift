@@ -2,6 +2,8 @@ import Foundation
 
 /// 가사 조회 전체 흐름 (윈도우 포크 LRCLibClient + NetEaseLyricsClient + iTunes 영문명 폴백 이식).
 ///
+///  0차  (설정에서 Apple Music 원본을 고르고 로그인했을 때만) Apple Music TTML 음절/단어 가사
+///          → 로그인 전 · 토큰 만료 · 카탈로그에 없는 곡이면 아래 LRCLIB/NetEase로 조용히 폴백
 ///  1차  LRCLIB  https://lrclib.net/api/search?q=제목 아티스트
 ///          → 결과마다 제목 유사도·아티스트 유사도·길이(±5초)·버전 태그를 검사해 오매칭 차단
 ///          → 실패 시 주 아티스트만으로 한 번 더
@@ -37,7 +39,7 @@ final class LyricsService {
 
     // MARK: - 진입점
 
-    func resolve(track: TrackInfo) async -> LyricsOutcome {
+    func resolve(track: TrackInfo, source: LyricsSource = .lrclib) async -> LyricsOutcome {
         let title = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         let durationSeconds: Int? = track.duration > 0 ? Int(track.duration.rounded()) : nil
@@ -47,12 +49,30 @@ final class LyricsService {
         async let catalogTask = ITunesCatalog.resolve(title: title, artist: artist, durationSeconds: durationSeconds)
 
         var outcome = LyricsOutcome()
-        let localized = await searchLocalized(title: title, artist: artist, durationSeconds: durationSeconds)
-        let catalog = await catalogTask
+        let catalog: CatalogInfo?
+        let localized: Resolved?
 
-        outcome.artworkURL = catalog?.artworkURL
-        outcome.alternateTitle = catalog?.usTitle
-        outcome.alternateArtist = catalog?.usArtist
+        if source == .appleMusic {
+            // 0차: Apple Music 원본(음절별 TTML). 카탈로그의 곡 ID가 필요해 카탈로그를 먼저 받는다.
+            catalog = await catalogTask
+            outcome.artworkURL = catalog?.artworkURL
+            outcome.alternateTitle = catalog?.usTitle
+            outcome.alternateArtist = catalog?.usArtist
+            if let appleLines = await appleMusicLyrics(title: title, artist: artist, album: track.album,
+                                                       duration: track.duration, catalog: catalog) {
+                outcome.lyrics = appleLines
+                outcome.source = "Apple Music · 음절별"
+                return outcome
+            }
+            logger.log("[Apple Music] 원본 가사 사용 불가 → LRCLIB·NetEase 폴백: \(title) - \(artist)")
+            localized = await searchLocalized(title: title, artist: artist, durationSeconds: durationSeconds)
+        } else {
+            localized = await searchLocalized(title: title, artist: artist, durationSeconds: durationSeconds)
+            catalog = await catalogTask
+            outcome.artworkURL = catalog?.artworkURL
+            outcome.alternateTitle = catalog?.usTitle
+            outcome.alternateArtist = catalog?.usArtist
+        }
 
         if let localized = localized {
             outcome.lyrics = localized.lyrics
@@ -77,14 +97,42 @@ final class LyricsService {
         return outcome
     }
 
-    /// 캐시를 지우고 가사를 다시 찾는다 ("가사 새로고침" 버튼용).
-    func reload(track: TrackInfo) async -> LyricsOutcome {
+    /// Apple Music 원본 가사(캐시 우선). 로그인 전·실패·카탈로그에 없으면 nil.
+    @MainActor
+    private func appleMusicLyrics(title: String, artist: String, album: String, duration: Double,
+                                  catalog: CatalogInfo?) async -> [LyricLine]? {
+        let service = AppleMusicLyricsService.shared
+        guard service.isSignedIn else { return nil }
+        if let cached = cache.loadLyrics(title: title, artist: artist, variant: Constants.appleMusicCacheVariant),
+           let lines = cached.lyrics, !lines.isEmpty {
+            logger.log("[Apple Music] 로컬 캐시에서 원본 가사 불러옴: \(title) - \(artist)")
+            return lines
+        }
+        let catalogID: String? = {
+            guard let catalog = catalog, catalog.found, let trackId = catalog.trackId else { return nil }
+            return String(trackId)
+        }()
+        guard let lines = await service.lyrics(title: title, artist: artist, album: album,
+                                               duration: duration, catalogID: catalogID),
+              !lines.isEmpty else { return nil }
+        let durationSeconds: Int? = duration > 0 ? Int(duration.rounded()) : nil
+        let result = LyricResult(lyrics: lines, duration: durationSeconds,
+                                 source: "Apple Music · 음절별", cacheVersion: Constants.cacheVersion)
+        cache.saveLyrics(title: title, artist: artist, result: result, variant: Constants.appleMusicCacheVariant)
+        return lines
+    }
+
+    /// 캐시를 지우고 가사를 다시 찾는다 ("가사 새로고침" 버튼 · 가사 소스 변경용).
+    func reload(track: TrackInfo, source: LyricsSource = .lrclib) async -> LyricsOutcome {
         let title = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty {
             cache.removeLyricsCache(title: title, artist: artist)
+            if source == .appleMusic {
+                cache.removeLyricsCache(title: title, artist: artist, variant: Constants.appleMusicCacheVariant)
+            }
         }
-        return await resolve(track: track)
+        return await resolve(track: track, source: source)
     }
 
     // MARK: - 1·2차: 원어(한글) 이름으로 검색

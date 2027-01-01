@@ -71,6 +71,8 @@ struct SettingsRootView: View {
     @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
     @ObservedObject var notch: NotchController
     @ObservedObject var edgeGlow: EdgeGlowController
+    @ObservedObject var updates: UpdateManager
+    @ObservedObject var appleMusic: AppleMusicLyricsService
     let actions: SettingsActions
 
     @State private var section: SettingsSection = .home
@@ -143,6 +145,21 @@ struct SettingsRootView: View {
 
             Spacer(minLength: 8)
 
+            // v2.3: 새 버전이 있으면 사이드바 아래에 은은한 민트 점과 태그를 띄운다.
+            if updates.hasUpdate {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.syncMint)
+                        .frame(width: 6, height: 6)
+                    Text("새 버전 \(updates.release?.tag ?? "")")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.syncMint)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+
             HStack(spacing: 6) {
                 Circle()
                     .fill(engine.hasTrack ? (engine.isPlaying ? Color.syncMint : Color.orange) : Color.white.opacity(0.3))
@@ -188,7 +205,7 @@ struct SettingsRootView: View {
         case .home:
             HomeSectionView(settings: settings, engine: engine, locks: locks, spectrum: spectrum, notch: notch, actions: actions)
         case .music:
-            MusicSectionView(settings: settings, engine: engine, actions: actions)
+            MusicSectionView(settings: settings, engine: engine, appleMusic: appleMusic, actions: actions)
         case .spectrum:
             SpectrumSectionView(settings: settings, engine: engine, spectrum: spectrum, edgeGlow: edgeGlow)
         case .audio:
@@ -198,7 +215,7 @@ struct SettingsRootView: View {
         case .wallpaper:
             WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper, edgeGlow: edgeGlow)
         case .general:
-            GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, actions: actions)
+            GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, updates: updates, actions: actions)
         }
     }
 }

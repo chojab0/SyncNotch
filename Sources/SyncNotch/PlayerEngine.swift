@@ -24,6 +24,9 @@ final class PlayerEngine: ObservableObject {
     /// 접힌 노치 아래 1줄 가사 바에 표시할 텍스트 (""이면 숨김).
     @Published private(set) var barText: String = ""
 
+    /// 현재 선택된 가사 소스 (AppDelegate가 SettingsStore와 연결한다). 기본은 LRCLIB/NetEase.
+    var lyricsSourceProvider: () -> LyricsSource = { .lrclib }
+
     // 타임라인 앵커: (anchorDate 시각의 재생 위치 = anchorPosition).
     // AppleScript 폴링이 값을 읽는 시점은 폴링 구간의 대략 중간이므로, 그 중간 시각을 기준점으로 삼아
     // 폴링 왕복 지연(rtt/2)만큼 가사가 뒤처지지 않게 한다.
@@ -235,7 +238,7 @@ final class PlayerEngine: ObservableObject {
         // 가사 + iTunes 카탈로그(600x600 표지 URL)
         loadTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let outcome = await self.lyricsService.resolve(track: track)
+            let outcome = await self.lyricsService.resolve(track: track, source: self.lyricsSourceProvider())
             if Task.isCancelled || lyricsGen != self.loadGeneration { return }
             if let lines = outcome.lyrics, !lines.isEmpty {
                 let display = LyricDisplayList.build(from: lines)
@@ -377,6 +380,7 @@ final class PlayerEngine: ObservableObject {
     func reloadLyrics() {
         guard snapshot.isActive else { return }
         let track = snapshot.track
+        let source = lyricsSourceProvider()
         loadGeneration += 1
         let gen = loadGeneration
         loadTask?.cancel()
@@ -388,7 +392,7 @@ final class PlayerEngine: ObservableObject {
         publishBar()
         loadTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let outcome = await self.lyricsService.reload(track: track)
+            let outcome = await self.lyricsService.reload(track: track, source: source)
             if Task.isCancelled || gen != self.loadGeneration { return }
             if let lines = outcome.lyrics, !lines.isEmpty {
                 let display = LyricDisplayList.build(from: lines)

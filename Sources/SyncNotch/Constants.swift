@@ -4,11 +4,14 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.2.0"
+    static let appVersion = "2.3.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.2: 엄격한 제목 검증 이전에 캐시된 오매칭 가사를 자동 폐기).
     static let cacheVersion = 6
+
+    /// Apple Music 원본 가사(TTML) 캐시 파일 구분자 — LRCLIB/NetEase 캐시와 따로 저장한다.
+    static let appleMusicCacheVariant = "apple"
 
     /// Apple Music 재생 정보 폴링 주기(초).
     static let refreshPeriod: Double = 1.0
@@ -61,6 +64,16 @@ enum Constants {
         return url
     }()
 
+    /// 인앱 업데이터가 내려받은 zip과 압축 해제 파일을 두는 임시 폴더 (macOS 권장 캐시 위치).
+    static let updatesDirectory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
+        let url = base.appendingPathComponent("SyncNotch", isDirectory: true)
+            .appendingPathComponent("updates", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
     /// 앨범 아트 배경화면 임시 파일 (macOS 권장 캐시 위치).
     static let wallpaperDirectory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -93,4 +106,9 @@ enum SettingsKey {
     static let lyricsOffsetSeconds = "lyricsOffsetSeconds"
     static let edgeGlowEnabled = "edgeGlowEnabled"
     static let edgeGlowColorMode = "edgeGlowColorMode"
+    static let lyricsSource = "lyricsSource"
+    static let autoCheckUpdates = "autoCheckUpdates"
+    static let edgeGlowThickness = "edgeGlowThickness"
+    static let edgeGlowIntensity = "edgeGlowIntensity"
+    static let edgeGlowBlur = "edgeGlowBlur"
 }

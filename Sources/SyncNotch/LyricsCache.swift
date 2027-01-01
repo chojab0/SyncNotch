@@ -32,14 +32,20 @@ final class LyricsCache {
         return trimmed
     }
 
-    private func fileName(title: String, artist: String) -> String {
-        let key = "\(artist)\u{1F}\(title)"
+    /// `variant`를 주면 같은 곡이라도 소스별로 다른 캐시 파일에 저장한다 (예: "apple" = Apple Music 원본 가사).
+    private func fileName(title: String, artist: String, variant: String? = nil) -> String {
+        var key = "\(artist)\u{1F}\(title)"
+        var suffix = ""
+        if let variant = variant, !variant.isEmpty {
+            key += "\u{1F}\(variant)"
+            suffix = " (\(Self.sanitize(variant)))"
+        }
         let hash = String(Self.stableHash(key).prefix(8))
-        return "\(Self.sanitize(artist)) - \(Self.sanitize(title)) [\(hash)].json"
+        return "\(Self.sanitize(artist)) - \(Self.sanitize(title))\(suffix) [\(hash)].json"
     }
 
-    func lyricFileURL(title: String, artist: String) -> URL {
-        return dir.appendingPathComponent(fileName(title: title, artist: artist))
+    func lyricFileURL(title: String, artist: String, variant: String? = nil) -> URL {
+        return dir.appendingPathComponent(fileName(title: title, artist: artist, variant: variant))
     }
 
     private func catalogFileURL(title: String, artist: String, durationSeconds: Int?) -> URL {
@@ -50,8 +56,8 @@ final class LyricsCache {
 
     // MARK: - 가사 캐시
 
-    func loadLyrics(title: String, artist: String) -> LyricResult? {
-        let url = lyricFileURL(title: title, artist: artist)
+    func loadLyrics(title: String, artist: String, variant: String? = nil) -> LyricResult? {
+        let url = lyricFileURL(title: title, artist: artist, variant: variant)
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let cached = try? JSONDecoder().decode(LyricResult.self, from: data) else {
             AppLogger.shared.log("가사 캐시를 읽지 못함: \(url.lastPathComponent)")
@@ -65,14 +71,14 @@ final class LyricsCache {
     }
 
     @discardableResult
-    func saveLyrics(title: String, artist: String, result: LyricResult) -> Bool {
+    func saveLyrics(title: String, artist: String, result: LyricResult, variant: String? = nil) -> Bool {
         guard let lyrics = result.lyrics, !lyrics.isEmpty else { return false }
         var stored = result
         stored.cacheVersion = Constants.cacheVersion
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(stored)
-            try data.write(to: lyricFileURL(title: title, artist: artist), options: .atomic)
+            try data.write(to: lyricFileURL(title: title, artist: artist, variant: variant), options: .atomic)
             return true
         } catch {
             AppLogger.shared.log("가사 캐시 저장 실패: \(error.localizedDescription)")
@@ -80,8 +86,8 @@ final class LyricsCache {
         }
     }
 
-    func removeLyricsCache(title: String, artist: String) {
-        try? FileManager.default.removeItem(at: lyricFileURL(title: title, artist: artist))
+    func removeLyricsCache(title: String, artist: String, variant: String? = nil) {
+        try? FileManager.default.removeItem(at: lyricFileURL(title: title, artist: artist, variant: variant))
     }
 
     // MARK: - iTunes 카탈로그 캐시

@@ -123,6 +123,7 @@ struct HomeSectionView: View {
 struct MusicSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var engine: PlayerEngine
+    @ObservedObject var appleMusic: AppleMusicLyricsService
     let actions: SettingsActions
 
     var body: some View {
@@ -150,8 +151,56 @@ struct MusicSectionView: View {
             }
 
             SettingsCard {
+                SettingsCardTitle(title: "가사 소스", systemImage: "music.note.list")
+                Picker("", selection: $settings.lyricsSource) {
+                    ForEach(LyricsSource.allCases) { source in
+                        Text(source.label).tag(source)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+
+                if settings.lyricsSource == .appleMusic {
+                    if appleMusic.isSignedIn {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.syncMint)
+                            Text("Apple Music에 로그인됨 — 원본 음절별 가사를 써요")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Spacer()
+                            SettingsButton(title: "로그아웃 · 토큰 삭제", systemImage: "rectangle.portrait.and.arrow.right") {
+                                appleMusic.signOut()
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text("로그인 전이에요 — 그동안은 LRCLIB / NetEase로 자동 폴백해요")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.72))
+                            Spacer()
+                            SettingsButton(title: "Apple Music 로그인…", systemImage: "arrow.up.forward.app", prominent: true) {
+                                AppleMusicSignInWindowController.shared.show()
+                            }
+                        }
+                        SettingsNoteText("1회 로그인: 열리는 창(music.apple.com) 왼쪽 아래의 로그인을 눌러 Apple 계정 이메일·비밀번호·인증 코드를 입력하세요. 이 창에서는 Touch ID·패스키를 쓸 수 없어요. SyncNotch는 페이지가 심는 세션 토큰(media-user-token 쿠키)만 읽어 ~/.syncnotch/AppleMusic/session(권한 600)에 보관하며, Apple 계정 비밀번호는 절대 읽거나 저장하지 않아요.")
+                    }
+                    if let error = appleMusic.lastError {
+                        SettingsNoteText("최근 상태: \(error)")
+                    }
+                    SettingsNoteText("정직한 안내: Apple Music 원본 가사(TTML 음절별 타임스탬프)는 Apple Music 구독이 필요하고, Apple Music 웹 플레이어(amp-api)를 비공식으로 이용해요. Apple이 방식을 바꾸면 멈출 수 있지만 그때도 LRCLIB / NetEase로 조용히 폴백해요. 로그아웃하거나 토큰이 만료되거나 곡이 카탈로그에 없어도 자동 폴백하고, '로그아웃 · 토큰 삭제'는 저장된 토큰과 웹 로그인 세션을 모두 지워요.")
+                } else {
+                    SettingsNoteText("기본 LRCLIB / NetEase 가사: 로그인 없이 누구나 쓸 수 있어요. Apple Music 음악 앱과 똑같은 음절별 원본 가사를 쓰고 싶다면 'Apple Music 원본'을 고르고 1회 로그인하세요.")
+                }
+            }
+
+            SettingsCard {
                 SettingsCardTitle(title: "가사 싱크 방식", systemImage: "text.quote")
-                SettingsNoteText("LRCLIB → NetEase → iTunes 영문 제목 폴백 순서로 진짜 시간 동기화 가사(LRC)를 찾아요. 아티스트·길이만 맞고 제목이 다른 후보는 받지 않아 다른 곡 가사가 붙지 않고, 제목·길이가 정확히 맞는 후보를 우선해 라이브·리마스터 버전이 섞이지 않아요. 줄 타임스탬프만 있는 가사는 가짜 단어 타이밍을 만들지 않고, Enhanced LRC의 실제 단어 타임스탬프(<mm:ss.xx>)가 있을 때만 단어별로 강조해요.")
+                SettingsNoteText("Apple Music 원본을 고르고 로그인하면 먼저 Apple Music TTML의 음절/단어 타임스탬프를 쓰고(카탈로그 곡 ID 매칭 → syllable-lyrics → lyrics), 쓸 수 없을 때만 LRCLIB → NetEase → iTunes 영문 제목 폴백 순서로 진짜 시간 동기화 가사(LRC)를 찾아요. 아티스트·길이만 맞고 제목이 다른 후보는 받지 않아 다른 곡 가사가 붙지 않고, 제목·길이가 정확히 맞는 후보를 우선해 라이브·리마스터 버전이 섞이지 않아요. 줄 타임스탬프만 있는 가사는 가짜 단어 타이밍을 만들지 않고, Enhanced LRC나 Apple Music TTML의 실제 음절/단어 타임스탬프가 있을 때만 음절·단어별로 강조해요.")
                 SettingsNoteText("Apple Music 재생 위치는 1초마다 읽고, AppleScript 질의 왕복 시간의 중간 시각을 기준점(anchor)으로 삼아 그 사이를 20fps 로컬 타임라인으로 보간해요. 그래서 폴링 지연만큼 가사가 뒤처지지 않고, 탐색·일시정지는 즉시 반영돼요. 처음 실행하면 macOS가 'Music 제어' 권한을 물어요 — 허용을 눌러 주세요.")
             }
 
@@ -318,6 +367,7 @@ struct SpectrumSectionView: View {
                 } else {
                     SettingsNoteText("지금 재생 중인 앨범 표지에서 뽑은 두 색(위→아래)이 엣지 라이트에 그대로 쓰여요. 표지가 바뀌면 색도 따라 바뀌어요.")
                 }
+                EdgeGlowAdjustSliders(settings: settings)
                 HStack(spacing: 8) {
                     Circle()
                         .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
@@ -406,7 +456,7 @@ struct AudioSectionView: View {
 
             SettingsCard {
                 SettingsCardTitle(title: "노치 HUD", systemImage: "capsule.fill")
-                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 멈춰 있던 노치 내용이 먼저 쏙 접힌 뒤, 노치 알약이 좌우로 넓어지며 슬림 HUD(왼쪽 아이콘 · 오른쪽 막대+%)를 보여 주고, 1.5초 뒤 다시 원래 노치로 돌아와요.", isOn: $settings.hudEnabled)
+                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 멈춰 있던 노치 내용이 먼저 쏙 접힌 뒤, 초슬림 대칭 알약(노치 폭 + 96pt, 메뉴 막대를 절대 침범하지 않음)이 펼쳐져 왼쪽에는 동적 아이콘, 오른쪽에는 고정폭 숫자 %, 하드웨어 노치 바로 아래에는 슬림 캡슐 진행 막대를 보여 주고 1.5초 뒤 다시 원래 노치로 돌아와요.", isOn: $settings.hudEnabled)
                 HStack(spacing: 8) {
                     SettingsButton(title: "음량 HUD 미리보기", systemImage: "speaker.wave.2.fill") {
                         system.previewHUD(.volume, value: 55)
@@ -568,6 +618,7 @@ struct WallpaperSectionView: View {
                 } else {
                     SettingsNoteText("앨범 표지 색 자동 — 지금 표지에서 뽑은 두 색이 위→아래 그라데이션으로 엣지에 흘러요. 표지가 바뀌면 엣지 색도 바로 따라 바뀌어요.")
                 }
+                EdgeGlowAdjustSliders(settings: settings)
                 HStack(spacing: 8) {
                     Circle()
                         .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
@@ -584,7 +635,8 @@ struct WallpaperSectionView: View {
                 SettingsCardTitle(title: "바탕화면 & 잠금화면", systemImage: "lock.display")
                 SettingsInfoRow(label: "정적 배경화면", value: "NSWorkspace.setDesktopImageURL로 바로 바뀌어요. 화면마다 원래 배경화면 URL을 안정적인 디스플레이 UUID로 기억해 둬요.")
                 SettingsInfoRow(label: "라이브 가사 창", value: "배경화면 바로 위·데스크톱 아이콘 바로 아래 레벨의 클릭 통과 창이라 아이콘과 앱 창을 가리지 않아요. 가사 줄이 바뀔 때만 다시 그려 CPU를 적게 써요.")
-                SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 라이브 가사 창은 잠금 중·화면 잠자기 중에는 숨겨요.")
+                SettingsInfoRow(label: "엣지 라이트", value: "화면 네 변 글로우는 배경화면 레벨(desktopWindow + 2)의 클릭 통과 창에 그려 일반 앱 창 뒤·배경화면 위에 자연스럽게 살고, 노치 알약 둘레 랩 글로우는 노치 패널 안에 그려요.")
+                SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 라이브 가사 창·엣지 창은 잠금 중·화면 잠자기 중에는 숨겨요.")
                 SettingsNoteText("생성된 이미지는 ~/Library/Caches/SyncNotch/wallpapers/에만 쓰이고 오래된 파일은 자동으로 지워요.")
             }
         }
@@ -597,10 +649,13 @@ struct GeneralSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var login: LaunchAtLoginManager
     @ObservedObject var keyboardClean: KeyboardCleanController
+    @ObservedObject var updates: UpdateManager
     let actions: SettingsActions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            updateCard
+
             SettingsCard {
                 SettingsCardTitle(title: "로그인 시 자동 실행", systemImage: "power.circle.fill")
                 SettingsToggleRow(
@@ -688,6 +743,113 @@ struct GeneralSectionView: View {
             }
         }
     }
+    // MARK: - v2.3 인앱 업데이트 카드
+
+    private var updateCard: some View {
+        SettingsCard {
+            SettingsCardTitle(title: "앱 업데이트", systemImage: "arrow.down.circle.fill")
+            SettingsToggleRow(title: "앱을 켤 때 새 버전 자동 확인",
+                              subtitle: "GitHub Releases(chojab0/SyncNotch)의 최신 릴리스를 조용히 한 번 확인해 새 버전이 있으면 여기에 알려 줘요.",
+                              isOn: $settings.autoCheckUpdates)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(updates.hasUpdate ? Color.syncMint : (updates.isBusy ? Color.orange : Color.white.opacity(0.3)))
+                    .frame(width: 7, height: 7)
+                Text(updates.statusText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                SettingsButton(title: "지금 확인", systemImage: "arrow.clockwise", enabled: !updates.isBusy) {
+                    Task { @MainActor in await updates.check(manual: true) }
+                }
+            }
+
+            switch updates.phase {
+            case .available:
+                if let release = updates.release {
+                    updateBanner(release)
+                }
+            case .downloading(let progress):
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .tint(Color.syncMint)
+                    Text("내려받는 중… \(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+            case .extracting:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("압축을 푸는 중…")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Spacer()
+                }
+            case .installing:
+                Text("업데이트를 설치하는 중… 잠시 뒤 앱이 새 버전으로 다시 열려요.")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.syncMint)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .failed(let message):
+                Text(message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.orange.opacity(0.95))
+                    .fixedSize(horizontal: false, vertical: true)
+            default:
+                EmptyView()
+            }
+
+            SettingsNoteText("'지금 업데이트'를 누르면 릴리스의 SyncNotch.zip을 ~/Library/Caches/SyncNotch/updates/에 내려받아 /usr/bin/ditto로 풀고, 앱이 종료된 뒤 지금 앱 위치의 SyncNotch.app을 새 버전으로 바꿔 xattr -cr 후 다시 열어요. 앱이 /Applications처럼 쓸 수 있는 폴더에 있어야 하고, 다운로드·네트워크·권한 오류는 여기에 그대로 표시해요.")
+        }
+    }
+
+    private func updateBanner(_ release: UpdateRelease) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.syncMint)
+                Text(release.tag)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.syncMint)
+                Text(release.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                Spacer()
+                if let size = release.zipSize {
+                    Text(String(format: "%.1fMB", Double(size) / 1_048_576.0))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+            }
+            Text(release.notesSnippet)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(4)
+            HStack(spacing: 8) {
+                SettingsButton(title: "지금 업데이트", systemImage: "arrow.down.circle.fill", prominent: true) {
+                    updates.installUpdate()
+                }
+                SettingsButton(title: "GitHub 릴리스 열기", systemImage: "safari") {
+                    if let url = URL(string: release.htmlURL) { NSWorkspace.shared.open(url) }
+                }
+                Spacer()
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.syncMint.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.syncMint.opacity(0.28), lineWidth: 1)
+        )
+    }
 }
 
 /// 엣지 라이트 직접 지정 색 — 프리셋 스와치 + ColorPicker (스펙트럼 직접 지정 색과 같은 팔레트를 쓴다).
@@ -717,6 +879,43 @@ struct EdgeGlowCustomColorRow: View {
             ColorPicker("직접 고르기", selection: Binding(get: { settings.customColor }, set: { settings.setCustomColor($0) }), supportsOpacity: false)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+}
+
+/// 엣지 라이트 조절 슬라이더 (v2.3): 두께 4…48pt · 강도 0.2…1.5x · 번짐 6…48pt.
+struct EdgeGlowAdjustSliders: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sliderRow(title: "두께", value: $settings.edgeGlowThickness, range: 4...48, format: "%.0fpt")
+            sliderRow(title: "강도 · 밝기", value: $settings.edgeGlowIntensity, range: 0.2...1.5, format: "%.2fx")
+            sliderRow(title: "번짐", value: $settings.edgeGlowBlur, range: 6...48, format: "%.0fpt")
+            HStack(spacing: 8) {
+                SettingsButton(title: "기본값으로 (20pt · 1.00x · 20pt)", systemImage: "arrow.uturn.backward") {
+                    settings.edgeGlowThickness = 20
+                    settings.edgeGlowIntensity = 1.0
+                    settings.edgeGlowBlur = 20
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private func sliderRow(title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(width: 78, alignment: .leading)
+            Slider(value: value, in: range)
+                .controlSize(.small)
+                .tint(Color.syncMint)
+            Text(String(format: format, value.wrappedValue))
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 54, alignment: .trailing)
         }
     }
 }

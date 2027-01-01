@@ -12,7 +12,11 @@ final class LockScreenManager: ObservableObject {
         enum Stage: Equatable {
             case locked
             case unlocking
+            /// 흰 체크 플래시 + 해제 모핑
             case flash
+            /// v2.3: 해제 직후 — 날개를 모두 비운 맨 하드웨어 노치로 잠깐(약 0.20초) 닫혀 쉬는 단계.
+            /// 이 뒤에 presentation = nil이 되면서 살아 있는 라이브 액티비티(음악 아트·스펙트럼)가 스프링으로 다시 열린다.
+            case postUnlockClosed
         }
 
         var stage: Stage
@@ -192,9 +196,16 @@ final class LockScreenManager: ObservableObject {
             p.stage = .flash
             self.presentation = p
         }
-        // 해제 모핑 스프링(NotchMotion.seamless: response 0.32 · damping 0.96)이 마지막 픽셀까지
-        // 정착할 시간(0.60초)을 남겨 두고 닫는다 — 끝에서 잘리거나 튀는 느낌 없음.
+        // 해제 모핑 스프링(seamless: response 0.32 · damping 0.96)이 마지막 픽셀까지
+        // 정착할 시간(0.60초)을 남겨 두고, 체크 플래시를 끝내고 **맨 노치로 완전히 닫는 단계**로 넘어간다.
         schedule(after: 0.46 + 0.60, generation: gen) { [weak self] in
+            guard let self = self, var p = self.presentation else { return }
+            p.stage = .postUnlockClosed
+            self.presentation = p
+        }
+        // 맨 노치로 닫혀 쉬는 휴식 박자(0.20초) 뒤 presentation을 비워
+        // 살아 있는 라이브 액티비티(음악 아트·스펙트럼, 앞으로 추가될 활동)가 스프링으로 다시 열린다.
+        schedule(after: 0.46 + 0.60 + 0.20, generation: gen) { [weak self] in
             guard let self = self else { return }
             self.presentation = nil
         }

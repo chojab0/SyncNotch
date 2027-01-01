@@ -26,6 +26,10 @@ final class NotchController: ObservableObject {
     @Published private(set) var aux: PillAux?
     /// 보조 알약의 내용이 지금 보이는지 — HUD 전환 시 기존 내용을 먼저 쏙 접고 새 내용을 드러내기 위한 단계 상태.
     @Published private(set) var auxRevealed = true
+    /// 접힌 날개의 작은 앨범 아트·스펙트럼을 펼침 직전에 잠깐 집어넣은 상태 (v2.3).
+    @Published private(set) var wingContentHidden = false
+    /// 펼칠 때만 3pt에서 0pt로 걷히는 초점 모션 블러 반경 (v2.3 — 접힘은 항상 0pt).
+    @Published private(set) var expandBlur: CGFloat = 0
 
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
@@ -42,6 +46,13 @@ final class NotchController: ObservableObject {
     private var auxRevealWork: DispatchWorkItem?
     private var auxSettleWork: DispatchWorkItem?
 
+    // 펼침 시퀀스 (날개 집어넣기 → 펼침 → 큰 카드 날개 드러내기 → 초점 블러 걷기)
+    private var expandWork: DispatchWorkItem?
+    private var wingRevealWork: DispatchWorkItem?
+    private var blurWork: DispatchWorkItem?
+    /// 첫 등장을 기다리는 동안 도착한 최신 보조 알약 내용 (음량/밝기 연타 레이스 방지)
+    private var pendingAux: PillAux?
+
     // 잠금 화면 SkyLight 위임 상태
     private var skyLightDelegated = false
     private var lockReassertWork: DispatchWorkItem?
@@ -54,6 +65,8 @@ final class NotchController: ObservableObject {
     private var login: LaunchAtLoginManager?
     private var keyboardClean: KeyboardCleanController?
     private var spectrum: SpectrumEngine?
+    /// 엣지 라이트가 켜져 있으면 노치 알약 바로 뒤에 랩 글로우를 그린다 (v2.3 — 노치 패널 레벨 유지).
+    weak var edgeGlow: EdgeGlowController?
 
     var lyricBarVisible: Bool {
         guard let settings = settings, let engine = engine else { return false }
@@ -116,6 +129,7 @@ final class NotchController: ObservableObject {
         auxRevealWork = nil
         auxSettleWork?.cancel()
         auxSettleWork = nil
+        cancelExpandSequence()
         lockReassertWork?.cancel()
         lockReassertWork = nil
         if let m = clickGlobalMonitor { NSEvent.removeMonitor(m); clickGlobalMonitor = nil }
@@ -236,9 +250,12 @@ final class NotchController: ObservableObject {
             //   창을 새로 만들거나 프레임을 바꾸지 않고, 알약 내용이 컴팩트 노치로 모핑한다.
             let enteringLock = (windowMode != .lock)
             if expanded {
+                cancelExpandSequence()
                 withAnimation(NotchMotion.collapse) { expanded = false }
                 pinned = false
             }
+            if wingContentHidden { wingContentHidden = false }
+            expandBlur = 0
             lyricExtraInPanel = false
             clearAuxState()
             windowMode = .lock
@@ -293,10 +310,13 @@ final class NotchController: ObservableObject {
     }
 
     private func hidePanel() {
+        cancelExpandSequence()
         if expanded {
             expanded = false
             pinned = false
         }
+        if wingContentHidden { wingContentHidden = false }
+        expandBlur = 0
         clearAuxState()
         if let p = panel { undelegateLockSpace(p) }
         lockReassertAttempts = 0
@@ -366,9 +386,24 @@ final class NotchController: ObservableObject {
 
     // MARK: - 펼치기 / 접기
 
+    /// 진행 중인 펼침 시퀀스(지연 작업)를 모두 취소하고 날개·블러를 제자리로 돌린다.
+    private func cancelExpandSequence() {
+        expandWork?.cancel()
+        expandWork = nil
+        wingRevealWork?.cancel()
+        wingRevealWork = nil
+        blurWork?.cancel()
+        blurWork = nil
+    }
+
     func expand(pinned pin: Bool = false) {
         guard windowMode == .normal, let panel = panel else { return }
         if expanded {
+            if pin { self.pinned = true }
+            return
+        }
+        // 이미 펼침 시퀀스(날개 집어넣기 0.075초)가 진행 중이면 중복 시작하지 않는다.
+        if expandWork != nil {
             if pin { self.pinned = true }
             return
         }
@@ -384,22 +419,92 @@ final class NotchController: ObservableObject {
         if !auxRevealed { auxRevealed = true }
         settleWork?.cancel()
         settleWork = nil
-        let extra = lyricBarVisible
-        lyricExtraInPanel = extra
-        // 창을 먼저 펼친 영역(+그림자 여백)으로 키우고, 검은 모양은 스프링 애니메이션으로 자라게 한다.
-        panel.setFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), display: true)
-        pinned = pin
-        lastInsideExpanded = Date()
-        withAnimation(NotchMotion.expand) {
-            expanded = true
+
+        // 1단계: 펼침이 시작되자마자 접힌 날개의 작은 앨범 아트·스펙트럼을 먼저 쏙 집어넣는다.
+        // (다이나믹 노치가 아주 잠깐 비는 듯한 느낌 — 그 다음 알약이 커지며 큰 카드가 드러난다)
+        if !wingContentHidden {
+            withAnimation(NotchMotion.wingRecede) {
+                wingContentHidden = true
+            }
         }
-        panel.orderFrontRegardless()
+        if pin { pinned = true }
+
+        // 2단계: 아주 짧게 기다렸다가 창을 펼친 영역으로 키우고 알약을 스프링으로 자라게 한다.
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.expandWork = nil
+                guard self.windowMode == .normal, !self.expanded, let panel = self.panel else {
+                    self.revealWingContent()
+                    return
+                }
+                let extra = self.lyricBarVisible
+                self.lyricExtraInPanel = extra
+                panel.setFrame(NotchGeometry.expandedWindowFrame(self.metrics, lyricExtra: extra), display: true)
+                self.lastInsideExpanded = Date()
+                // 펼침 첫 순간에만 3pt 모션 블러를 넣고, 0.14초 ease-out으로 0pt까지 걷어 초점이 맞는다.
+                self.expandBlur = NotchMotion.expandBlurRadius
+                withAnimation(NotchMotion.expand) {
+                    self.expanded = true
+                }
+                panel.orderFrontRegardless()
+                let blur = DispatchWorkItem { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        self.blurWork = nil
+                        guard self.expanded else { return }
+                        withAnimation(NotchMotion.expandFocusBlur) {
+                            self.expandBlur = 0
+                        }
+                    }
+                }
+                self.blurWork?.cancel()
+                self.blurWork = blur
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.015, execute: blur)
+
+                // 3단계: 펼침 스프링이 자리를 잡을 무렵 큰 카드 안의 아트·스펙트럼이 드러난다.
+                let reveal = DispatchWorkItem { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        self.wingRevealWork = nil
+                        self.revealWingContent()
+                    }
+                }
+                self.wingRevealWork?.cancel()
+                self.wingRevealWork = reveal
+                DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingRevealDelay, execute: reveal)
+            }
+        }
+        expandWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingRecedeDelay, execute: work)
+    }
+
+    private func revealWingContent() {
+        guard wingContentHidden else { return }
+        withAnimation(NotchMotion.expand) {
+            wingContentHidden = false
+        }
     }
 
     func collapse() {
+        // 펼침 대기 중에 접어 달라고 하면 펼치지 않고 날개만 되돌린다.
+        if expandWork != nil {
+            cancelExpandSequence()
+            if !expanded {
+                revealWingContent()
+                pinned = false
+                return
+            }
+        }
+        wingRevealWork?.cancel()
+        wingRevealWork = nil
+        blurWork?.cancel()
+        blurWork = nil
         guard expanded else { return }
         settleWork?.cancel()
         pinned = false
+        // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
+        expandBlur = 0
         let m = metrics
         let barVisible = lyricBarVisible
         let work = DispatchWorkItem { [weak self] in
@@ -462,61 +567,88 @@ final class NotchController: ObservableObject {
 
     private func presentAux(_ newAux: PillAux, duration: TimeInterval) {
         guard auxAllowed else { return }
+        // 진행 중인 접힘 정착 작업은 새 내용이 도착했으니 취소한다.
         auxSettleWork?.cancel()
         auxSettleWork = nil
 
-        // 이미 보조 알약이 떠 있으면(음량을 계속 조절하는 중 등) 내용만 갱신하고 숨김 타이머만 연장한다.
-        if aux != nil {
-            auxRevealWork?.cancel()
-            auxRevealWork = nil
-            let growing = NotchGeometry.auxPillWidth(metrics, aux: newAux) >= NotchGeometry.auxPillWidth(metrics, aux: aux)
-            if auxRevealed {
-                withAnimation(growing ? NotchMotion.expand : NotchMotion.collapse) { aux = newAux }
-            } else {
-                aux = newAux
-            }
-            if let panel = panel, windowMode == .normal, !expanded {
-                applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
-                panel.orderFrontRegardless()
+        // 1) 이미 보조 알약이 떠 있거나 첫 등장(reveal)을 기다리는 중이면:
+        //    숨김 타이머만 연장하고 내용을 최신 값으로 바꾼다 (빠른 음량/밝기 연타에서도 끊김 없음).
+        if aux != nil || auxRevealWork != nil {
+            auxHideWork?.cancel()
+            auxHideWork = nil
+            pendingAux = newAux
+            if let current = aux {
+                let oldWidth = NotchGeometry.auxPillWidth(metrics, aux: current)
+                let newWidth = NotchGeometry.auxPillWidth(metrics, aux: newAux)
+                if auxRevealed {
+                    if oldWidth != newWidth {
+                        withAnimation(newWidth >= oldWidth ? NotchMotion.expand : NotchMotion.collapse) { aux = newAux }
+                    } else {
+                        // 폭이 같으면 알약을 흔들지 않고 내용만 조용히 교체 (음량 ↔ 밝기 전환)
+                        withAnimation(NotchMotion.hudContentSwap) { aux = newAux }
+                    }
+                } else {
+                    // 접히는 중에 새 값이 도착 → 바로 최신 내용으로 되살린다.
+                    aux = newAux
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.aux != nil, self.windowMode == .normal, !self.expanded else { return }
+                        withAnimation(NotchMotion.expand) { self.auxRevealed = true }
+                    }
+                }
+                if let panel = panel, windowMode == .normal, !expanded {
+                    applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
+                    panel.orderFrontRegardless()
+                }
             }
             scheduleAuxHide(after: duration)
             return
         }
 
+        // 2) 새로 등장: 먼저 접힌 날개의 작은 앨범 아트·스펙트럼을 쏙 집어넣는다 (겹침·고스팅 없음).
         auxHideWork?.cancel()
         auxHideWork = nil
-        auxRevealWork?.cancel()
-        auxRevealWork = nil
+        pendingAux = newAux
+        withAnimation(NotchMotion.wingRecede) { auxRevealed = false }
 
-        // 1단계: 지금 떠 있는 접힌 음악 내용(앨범 아트·스펙트럼)을 먼저 접어 넣는다 (접힘 스프링).
-        withAnimation(NotchMotion.collapse) { auxRevealed = false }
-
-        // 2단계: 그 다음 알약을 넓히며 새 HUD/알림 내용을 드러낸다.
+        // 3) 그 다음 알약을 넓히며 새 HUD/알림 내용을 드러낸다.
         let reveal = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.auxRevealWork = nil
                 guard self.windowMode == .normal, !self.expanded else {
+                    self.pendingAux = nil
                     if !self.auxRevealed { self.auxRevealed = true }
                     return
                 }
-                withAnimation(NotchMotion.expand) {
-                    self.aux = newAux
-                }
-                if let panel = self.panel {
-                    self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: newAux), force: false)
-                    panel.orderFrontRegardless()
-                }
-                // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.aux != nil else { return }
-                    withAnimation(NotchMotion.expand) { self.auxRevealed = true }
+                let target = self.pendingAux ?? newAux
+                self.pendingAux = nil
+                if self.aux == nil {
+                    withAnimation(NotchMotion.expand) {
+                        self.aux = target
+                    }
+                    if let panel = self.panel {
+                        self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: target), force: false)
+                        panel.orderFrontRegardless()
+                    }
+                    // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.aux != nil else { return }
+                        withAnimation(NotchMotion.expand) { self.auxRevealed = true }
+                    }
+                } else {
+                    // 그 사이 다른 경로로 이미 떠 있으면 내용만 갱신
+                    withAnimation(NotchMotion.hudContentSwap) { self.aux = target }
+                    if let panel = self.panel {
+                        self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: target), force: false)
+                        panel.orderFrontRegardless()
+                    }
+                    self.auxRevealed = true
                 }
                 self.scheduleAuxHide(after: duration)
             }
         }
         auxRevealWork = reveal
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: reveal)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: reveal)
     }
 
     private func scheduleAuxHide(after delay: TimeInterval) {
@@ -541,6 +673,7 @@ final class NotchController: ObservableObject {
 
         let dismissedAux = aux
         let barVisible = lyricBarVisible
+        pendingAux = nil
 
         // 1단계: 보조 HUD 내용을 먼저 접어 넣는다 (접힘 스프링).
         withAnimation(NotchMotion.collapse) { auxRevealed = false }
@@ -555,17 +688,18 @@ final class NotchController: ObservableObject {
                     if !self.auxRevealed { self.auxRevealed = true }
                     return
                 }
-                let wideWidth = NotchGeometry.auxWindowFrame(self.metrics, aux: dismissedAux).width
                 withAnimation(NotchMotion.collapse) {
                     self.aux = nil
                 }
-                // 알약이 줄어드는 동안에도 가사 알약이 잘리지 않도록, 세로는 최종 높이로 미리 맞춘 중간 창을 쓴다.
+                // 알약이 줄어드는 동안에도 가사 알약·HUD 높이가 잘리지 않도록, 세로는 최종 높이 이상의 중간 창을 쓴다.
                 let finalFrame = NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: barVisible)
-                let interimWidth = max(wideWidth, finalFrame.width)
+                let dismissedFrame = NotchGeometry.auxWindowFrame(self.metrics, aux: dismissedAux)
+                let interimWidth = max(dismissedFrame.width, finalFrame.width)
+                let interimHeight = max(dismissedFrame.height, finalFrame.height)
                 let interim = CGRect(x: finalFrame.midX - interimWidth / 2,
-                                     y: finalFrame.maxY - finalFrame.height,
+                                     y: finalFrame.maxY - interimHeight,
                                      width: interimWidth,
-                                     height: finalFrame.height)
+                                     height: interimHeight)
                 self.applyFrame(interim, force: true)
                 panel.orderFrontRegardless()
                 DispatchQueue.main.async { [weak self] in
@@ -601,6 +735,7 @@ final class NotchController: ObservableObject {
         auxRevealWork = nil
         auxSettleWork?.cancel()
         auxSettleWork = nil
+        pendingAux = nil
         if aux != nil { aux = nil }
         if !auxRevealed { auxRevealed = true }
     }

@@ -31,8 +31,11 @@ struct LockScreenNotchView: View {
     @State private var flashDismissed = false
 
     private var contentOpacity: Double {
-        guard stage == .flash else { return 1 }
-        return flashDismissed ? 0 : 1
+        switch stage {
+        case .flash: return flashDismissed ? 0 : 1
+        case .postUnlockClosed: return 0
+        case .locked, .unlocking: return 1
+        }
     }
 
     private var contentScale: CGFloat {
@@ -40,6 +43,7 @@ struct LockScreenNotchView: View {
         case .locked: return 1.0
         case .unlocking: return 1.04
         case .flash: return flashDismissed ? 0.80 : 1.0
+        case .postUnlockClosed: return 0.80
         }
     }
 
@@ -47,13 +51,10 @@ struct LockScreenNotchView: View {
         let m = metrics
         ZStack(alignment: .top) {
             HStack(spacing: 0) {
-                // 왼쪽: 잠금 아이콘 (white)
+                // 왼쪽 (v2.3): Apple 풍 백터 자물쇠 — 해제 시 고리가 위로 들어 올려지며 오른쪽으로 스프링 스윙.
                 ZStack {
-                    Image(systemName: stage == .locked ? "lock.fill" : "lock.open.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(stage == .locked ? 0.94 : 1.0))
-                        .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(.bounce, value: stage)
+                    ApplePadlockView(stage: stage)
+                        .frame(width: 22, height: 22)
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
 
@@ -97,6 +98,137 @@ struct LockScreenNotchView: View {
                 flashDismissed = false
             }
         }
+    }
+}
+
+// MARK: - Apple 풍 백터 자물쇠 (v2.3 — 고리가 위로 들리고 오른쪽으로 스윙)
+
+/// iOS 잠금 화면 자물쇠 해제 리듬을 따른 백터 자물쇠:
+/// 1) 잠김: 순백의 둥근 몸통 + U자 고리가 몸통 안에 꼭 끼어 있다.
+/// 2) `.unlocking`: 고리가 **위로 들리며**(스프링 오버슈트) 몸통이 살짝 아래로 퀵-딥-리바운드,
+///    1박자(0.14초) 뒤 고리가 **오른쪽 다리를 축으로 오른쪽으로 스윙**하며 열린다.
+/// 3) `.flash`: 열린 모습 그대로 흰 체크로 자리를 내준다. 색은 항상 순수 흰색(초록 없음).
+/// 고리는 `PadlockShackleShape`(정확한 반원 + 두 다리)로 그려 크로스페이드 없이 100% 연속으로 움직인다.
+struct ApplePadlockView: View {
+    let stage: LockScreenManager.LockPresentation.Stage
+
+    @State private var lift: CGFloat = 0      // 0...1 고리가 위로 들린 정도
+    @State private var swing: CGFloat = 0     // 0...1 오른쪽 다리를 축으로 열린 각도
+    @State private var dip: CGFloat = 0       // 0...1 몸통이 살짝 내려앉는 딥
+    /// 빠른 잠금/해제 반복 시 지연된 스윙이 새 잠금 상태에 적용되지 않도록 하는 토큰
+    @State private var unlockToken: Int = 0
+
+    private static let liftDistance: CGFloat = 3.0
+    private static let maxSwingDegrees: Double = 68
+    /// 오른쪽 다리가 몸통에 닿는 지점을 회전 축으로 삼는다 (22×22 좌표).
+    private static let pivot = UnitPoint(x: 14.9 / 22.0, y: 10.6 / 22.0)
+
+    var body: some View {
+        ZStack {
+            // 고리를 먼저 그려 몸통 뒤로 다리가 감기게 한다.
+            PadlockShackleShape()
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.05, lineCap: .round, lineJoin: .round))
+                .frame(width: 22, height: 22)
+                .offset(y: -Self.liftDistance * lift)
+                .rotationEffect(.degrees(Self.maxSwingDegrees * Double(swing)), anchor: Self.pivot)
+
+            // 몸통: 몸통이 쓸려 내려가는 딥은 offset으로 준다.
+            ZStack {
+                RoundedRectangle(cornerRadius: 2.9, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: 14.2, height: 9.4)
+                    .position(x: 11, y: 14.8)
+                // 열쇠구멍 — 검은 알약 배경이 그대로 비치는 컷아웃 느낌
+                Circle()
+                    .fill(Color.black)
+                    .frame(width: 2.0, height: 2.0)
+                    .position(x: 11, y: 13.6)
+                Capsule(style: .continuous)
+                    .fill(Color.black)
+                    .frame(width: 1.2, height: 2.2)
+                    .position(x: 11, y: 15.3)
+            }
+            .frame(width: 22, height: 22)
+            .offset(y: 1.2 * dip)
+        }
+        .frame(width: 22, height: 22)
+        .onAppear { reset(animated: false) }
+        .onChange(of: stage) { _, newStage in
+            switch newStage {
+            case .unlocking:
+                unlockToken += 1
+                let token = unlockToken
+                // 1박자: 고리가 스프링 오버슈트로 쑥 들리고 몸통이 살짝 내려앉는다.
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.48)) {
+                    lift = 1
+                    dip = 1
+                }
+                // 2박자: 오른쪽 다리를 축으로 고리가 오른쪽으로 열린다 (한 번에 열리지 않고 살짝 늦게).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    guard token == unlockToken else { return }
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.46)) {
+                        swing = 1
+                    }
+                }
+                // 3박자: 몸통이 스프링으로 제자리로 리바운드.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                    guard token == unlockToken else { return }
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.52)) {
+                        dip = 0
+                    }
+                }
+            case .locked:
+                unlockToken += 1
+                reset(animated: false)
+            case .flash, .postUnlockClosed:
+                // 열린 고리 모습을 유지한 채 흰 체크로 자리를 내준다.
+                break
+            }
+        }
+    }
+
+    private func reset(animated: Bool) {
+        if animated {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) { lift = 0; swing = 0; dip = 0 }
+        } else {
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { lift = 0; swing = 0; dip = 0 }
+        }
+    }
+}
+
+/// 자물쇠 고리: 왼쪽 다리 → 정확한 반원(두 개의 3차 베지어) → 오른쪽 다리. (22×22 기준)
+struct PadlockShackleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side = min(rect.width, rect.height)
+        let s = side / 22.0
+        let ox = rect.minX + (rect.width - side) / 2
+        let oy = rect.minY + (rect.height - side) / 2
+        func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+
+        let centerX: CGFloat = 11.0
+        let radius: CGFloat = 3.9
+        let leftX = centerX - radius
+        let rightX = centerX + radius
+        let arcY: CGFloat = 7.1
+        let legBottomY: CGFloat = 10.6
+        // 90도 원호의 베지어 제어점 비율
+        let k: CGFloat = 0.5522847498
+
+        var p = Path()
+        p.move(to: P(leftX, legBottomY))
+        p.addLine(to: P(leftX, arcY))
+        // 왼쪽 위에서 꼭대기로
+        p.addCurve(to: P(centerX, arcY - radius),
+                   control1: P(leftX, arcY - k * radius),
+                   control2: P(centerX - k * radius, arcY - radius))
+        // 꼭대기에서 오른쪽 위로
+        p.addCurve(to: P(rightX, arcY),
+                   control1: P(centerX + k * radius, arcY - radius),
+                   control2: P(rightX, arcY - k * radius))
+        p.addLine(to: P(rightX, legBottomY))
+        return p
     }
 }
 

@@ -51,6 +51,18 @@ enum NotchMotion {
     static let collapse = Animation.spring(response: 0.32, dampingFraction: 0.96)
     /// 잠금 해제 → 컴팩트 노치: 접힘과 같은 스프링으로 끊김 없이 이어진다.
     static let seamless = Animation.spring(response: 0.32, dampingFraction: 0.96)
+    /// 펼침 시작 직전, 접힌 날개의 작은 앨범 아트·스펙트럼을 순식간에 집어넣는 ease-in (v2.3)
+    static let wingRecede = Animation.easeIn(duration: 0.075)
+    /// 펼칠 때만 3pt → 0pt로 걷히는 초점 모션 블러 (v2.3 · 0.14초 ease-out)
+    static let expandFocusBlur = Animation.easeOut(duration: 0.14)
+    /// 펼침 시작 후 날개 내용이 다시 드러나기까지의 짧은 지연(초)
+    static let wingRecedeDelay: Double = 0.075
+    /// 펼친 카드가 자리를 잡을 무렵 아트·스펙트럼이 드러나기까지의 지연(초)
+    static let wingRevealDelay: Double = 0.12
+    /// 펼침 시작 순간의 모션 블러 반경(pt) — 접힐 때는 항상 0pt
+    static let expandBlurRadius: CGFloat = 3
+    /// HUD 내용 교체(음량 ↔ 밝기) — 알약 폭을 흔들지 않고 아이콘·숫자만 조용히 바꾸는 전환 (v2.3)
+    static let hudContentSwap = Animation.easeOut(duration: 0.14)
 }
 
 // MARK: - 모양

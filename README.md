@@ -26,6 +26,27 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🆕 v2.3 하이라이트 (원클릭 업데이트 · Apple Music 원본 가사 · 새 HUD/모션)
+
+1. **인앱 원클릭 업데이트** (`UpdateManager`)
+   - 앱을 켤 때 GitHub Releases(`chojab0/SyncNotch`)의 `releases/latest`를 조용히 한 번 확인해요(설정 → 일반에서 끌 수 있음). 새 버전이 있고 `SyncNotch.zip` 에셋이 있으면 **설정 → 일반 → 앱 업데이트**에 배너(태그·릴리스 노트·크기)가 뜨고 사이드바 아래에 민트 점이 생겨요.
+   - **지금 업데이트**를 누르면 `~/Library/Caches/SyncNotch/updates/`에 진행률과 함께 내려받고 → `/usr/bin/ditto -xk`로 풀어 `SyncNotch.app`을 확인 → 앱이 종료된 뒤 현재 앱 번들 경로(예: `/Applications/SyncNotch.app`)를 새 번들로 바꾸고 `xattr -cr` 후 `/usr/bin/open`으로 다시 여는 작은 `/bin/sh` 스크립트를 `nohup`으로 띄운 뒤 스스로 종료해요. 실패(네트워크·에셋 없음·쓰기 불가 등)는 숨기지 않고 그대로 알려 줘요.
+   - GitHub Actions는 이제 `project.yml`의 `MARKETING_VERSION`을 읽어 **`v<버전>` 릴리스**를 만들고 `SyncNotch.zip`을 에셋으로 첨부해요 — `releases/latest`가 항상 최신 빌드를 가리켜요.
+2. **Apple Music 원본 음절별 가사(TTML)** (`AppleMusicLyrics.swift`)
+   - 설정 → 음악 & 가사 → **가사 소스**: `LRCLIB / NetEase (기본, 로그인 불필요)` 또는 `Apple Music 원본 (음절별, 1회 로그인)`.
+   - `Apple Music 로그인…`을 누르면 `music.apple.com`이 열린 `WKWebView` 창이 뜨고, 로그인 후 페이지가 심는 **세션 토큰(`media-user-token` 쿠키)만** 읽어 `~/.syncnotch/AppleMusic/session`(폴더 700 · 파일 600)에 보관하고 창을 닫아요. **Apple 계정 비밀번호는 읽거나 저장하지 않아요.** `로그아웃 · 토큰 삭제`는 토큰과 웹 로그인 세션(쿠키)을 함께 지워요.
+   - 동작 방식은 `adrielakak/GravityNotch`와 같아요: music.apple.com 스크립트의 공개 웹 토큰(`AMPWebPlay` JWT) + 세션 토큰으로 `/v1/catalog/{storefront}/songs/{id}/syllable-lyrics` → `/lyrics`를 요청해 TTML의 `<p begin end>`·`<span begin end>` 음절/단어 타임스탬프를 SyncNotch의 단어 모델에 넣어요. 노치 펼친 카드의 단어 강조와 라이브 가사 바탕화면의 `KaraokeLineText`가 **음절 단위로** 차오르며, 결과는 소스별 캐시(`(apple)`)로 보관돼요.
+   - 정직한 안내: Apple Music 구독이 필요하고 Apple Music 웹 플레이어(amp-api)를 비공식으로 이용해요. 로그인 전이거나 토큰이 만료(401/403)되거나 곡이 카탈로그에 없거나 Apple이 방식을 바꾸면 **조용히 LRCLIB → NetEase → iTunes 영문 폴백**으로 넘어가요.
+3. **초슬림 대칭 볼륨·밝기 HUD** — 총폭 `notchWidth + 96pt`(날개 48pt씩)로 메뉴 막대 아이콘을 절대 침범하지 않아요. 왼쪽 날개는 음량/밝기에 따라 바뀌는 SF Symbol(`speaker.slash/wave.1/2/3`·`sun.min/max`), 오른쪽 날개는 고정폭(tabular) %, 하드웨어 노치 바로 아래에는 좌우 16pt 여백의 슬림 캡슐 진행 막대가 가로지려요. 빠르게 음량/밝기 키를 연타해도 숨김 타이머가 서로 경쟁하지 않고, 음량 ↔ 밝기 전환은 알약 폭 변화 없이 내용만 부드럽게 바뀌어요.
+4. **펼침 전용 모션 블러 (3pt → 0pt)** — 펼쳐질 때만 0.14초 ease-out으로 초점이 맞춰지듯 블러가 걷히고, 접힐 때는 항상 0pt예요.
+5. **접힌 날개 먼저 집어넣고 펼치기** — 펼침이 시작되면 작은 앨범 아트·스펙트럼이 0.075초 ease-in으로 먼저 사라진 뒤 알약이 스프링(`expand 0.35/0.72`)으로 자라며 큰 카드를 보여 주고, 잠시 뒤 큰 카드의 아트·스펙트럼이 드러나요.
+6. **잠금 해제 후 완전히 닫혔다가 다시 열기** — 해제 체크 플래시(.flash) 뒤 **맨 하드웨어 노치**(`postUnlockClosed`, 약 0.20초)로 날개를 비운 채 완전히 닫혔다가, 살아 있는 라이브 액티비티(음악 아트·스펙트럼)가 다시 스프링으로 열려요.
+7. **왼쪽 자물쇠 벡터 애니메이션** — iOS 잠금 화면 리듬을 따라 해제(`.unlocking`) 때 고리가 스프링 오버슈트로 위로 들리고(몸통 살짝 딥 → 리바운드) 0.14초 뒤 오른쪽 다리를 축으로 오른쪽으로 스윙해 열려요. 전부 순백(초록 없음).
+8. **라이브 가사 바탕화면 레이아웃·성능** — 활성 줄이 뷰포트 높이의 **40% 초점 앵커**에 오도록 고치고(큰 리스트가 프레임 가운데 정렬돼 위로 밀리던 버그 수정), 긴 한국어 가사는 30–34pt로 **두 줄까지 자연스럽게 줄바꿈**되어 말줄임(…)이 생기지 않아요. 가사가 없는 곡이 확정되면 앨범·제목이 화면 가운데로 스프링(0.55s) 이동해 `♪ 가사가 없는 곡이에요`를 보이고, 불러오는 중에는 이전 가사를 지우지 않아 깜박임이 없어요. 고재생 빈도(`LiveLyricPlayhead`)는 활성 줄 하나만 구독하고, 블러 배경은 곡당 한 번만 렌더해요.
+9. **엣지 라이트** — 기본이 더 밝고 선명해졌고(두께 20pt · 강도 1.0x · 번짐 20pt, 5겹 스트로크 블룸) 설정 슬라이더로 두께(4–48pt) · 강도(0.2–1.5x) · 번짐(6–48pt)을 조절해요. 화면 네 변 글로우는 **배경화면 레벨(`desktopWindow + 2`)**의 클릭 통과 창으로 내려가 앱 창 뒤·배경화면 위에 자연스럽게 살고, 노치 알약 둘레 랩 글로우는 노치 패널 안에 남아요. SwiftUI `.blur` 필터를 없애고 `.drawingGroup()`(Metal)으로 합성해 배경화면 프레임 드랍을 없앴어요.
+
+---
+
 ## 🖥 동작 & 기능
 
 ### 1. 다이나믹 아일랜드 노치
@@ -146,6 +167,9 @@ sync-notch-mac/
    ├─ LaunchAtLoginManager.swift                   SMAppService + LaunchAgent 폴백
    ├─ KeyboardCleanController.swift                오버레이 + KeyCapture + CGEvent 탭 + Esc/버튼 길게
    ├─ WallpaperSyncController.swift                앨범 아트 앰비언트 배경화면 + 원본 복원
+   ├─ AppleMusicLyrics.swift                        v2.3 Apple Music TTML 음절별 가사 · 1회 로그인 창 · 서버 세션 토큰(0600)
+   ├─ UpdateManager.swift                           v2.3 인앱 원클릭 업데이터 (GitHub Releases · ditto · sh 스크립트)
+   ├─ EdgeGlowController.swift · SystemAudio…       v2.3 엣지 라이트(배경화면 레벨 · Metal 5겹 블룸 · 슬라이더)
    ├─ SettingsStore.swift · SettingsWindowController.swift · SettingsRootView.swift · SettingsSections.swift
    ├─ StatusBarController.swift                    선택형 메뉴 막대 아이콘
    ├─ Constants.swift · Models.swift · Logger.swift
@@ -173,7 +197,7 @@ sync-notch-mac/
 
 ## 🧪 빌드
 
-- GitHub Actions: `main`에 푸시하면 `Build SyncNotch (macOS ad-hoc app)` 워크플로가 `SyncNotch.app`을 빌드 → `codesign --force --deep --sign -` → `SyncNotch-mac.zip` 아티팩트 업로드.
+- GitHub Actions: `main`에 푸시하면 `Build SyncNotch (macOS ad-hoc app)` 워크플로가 `SyncNotch.app`을 빌드 → `codesign --force --deep --sign -` → `SyncNotch-mac.zip` 아티팩트 업로드 + `project.yml`의 버전으로 **`v<버전>` GitHub Release**(`SyncNotch.zip` 에셋) 생성/갱신.
 - 로컬(Mac + Xcode 26.6 + XcodeGen):
   ```bash
   brew install xcodegen

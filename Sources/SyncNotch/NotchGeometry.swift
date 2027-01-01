@@ -122,15 +122,28 @@ enum NotchGeometry {
 
     // MARK: - 노치 알약 보조 모드(HUD · 기기 연결 · 충전) 치수
 
-    /// 음량·밝기 HUD: 노치 좌우 날개에 아이콘과 막대+%를 담는다.
-    /// 오른쪽은 100%(세 자리+%)까지도 둥근 모서리 안쪽 18pt 여백을 두고 넉넉히 들어가도록 108pt.
-    static let hudWingWidth: CGFloat = 108
+    /// 음량·밝기 HUD (v2.3 초슬림 대칭 알약):
+    /// - 날개 폭 48pt씩 — `notchWidth + 96pt` 총폭으로 메뉴 막대 아이콘 영역까지 절대 넓어지지 않는다.
+    ///   왼쪽 날개 = 동적 SF Symbol, 오른쪽 날개 = 고정폭 숫자 %.
+    /// - 하드웨어 노치 바로 아래 `hudExtraHeight` 만큼 알약이 내려오고, 그 안에 좌우 16pt 여백의
+    ///   슬림 캡슐 진행 막대가 노치를 가로지른다.
+    static let hudWingWidth: CGFloat = 48
+    static let hudExtraHeight: CGFloat = 15
+    static let hudCornerRadius: CGFloat = 16
+    /// HUD 진행 막대 캡슐 두개.
+    static let hudBarHeight: CGFloat = 4.5
+    static let hudBarSidePadding: CGFloat = 16
     /// 기기 연결 알림: 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름+"연결됨".
     static let deviceLeftWingWidth: CGFloat = 78
     static let deviceRightWingWidth: CGFloat = 148
     /// 충전 알림: 왼쪽 "충전 중", 오른쪽 %+미니 충전 링.
     static let chargingLeftWingWidth: CGFloat = 88
     static let chargingRightWingWidth: CGFloat = 108
+
+    static func auxIsHUD(_ aux: PillAux?) -> Bool {
+        if case .hud = aux { return true }
+        return false
+    }
 
     static func auxPillWidth(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
         guard let aux = aux else { return m.compactWidth }
@@ -144,8 +157,21 @@ enum NotchGeometry {
         }
     }
 
-    /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 높이, 좌우로만 넓어짐 — 좌우 40pt 여유 포함).
+    /// 보조 알약의 높이 — HUD만 하드웨어 노치 아래로 15pt 더 내려와 진행 막대를 담는다.
+    static func auxPillHeight(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
+        if auxIsHUD(aux) { return m.notchHeight + hudExtraHeight }
+        return m.notchHeight
+    }
+
+    /// 보조 알약의 아래 모서리 반경 (노치 기기: HUD 16pt · 나머지 12pt / 노치 없는 기기: 완전 캡슐).
+    static func auxCornerRadius(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
+        let height = auxPillHeight(m, aux: aux)
+        if m.hasNotch { return auxIsHUD(aux) ? hudCornerRadius : 12 }
+        return height / 2
+    }
+
+    /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 윗면에 고정, 좌우 40pt 여유 포함).
     static func auxWindowFrame(_ m: NotchMetrics, aux: PillAux?) -> CGRect {
-        panelFrame(m, pillWidth: auxPillWidth(m, aux: aux), pillHeight: m.notchHeight)
+        panelFrame(m, pillWidth: auxPillWidth(m, aux: aux), pillHeight: auxPillHeight(m, aux: aux))
     }
 }

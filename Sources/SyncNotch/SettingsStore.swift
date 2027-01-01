@@ -27,6 +27,16 @@ final class SettingsStore: ObservableObject {
     @Published var edgeGlowEnabled: Bool { didSet { defaults.set(edgeGlowEnabled, forKey: SettingsKey.edgeGlowEnabled) } }
     /// 엣지 라이트 색상 모드 — 앨범 표지 색 자동 / 직접 지정.
     @Published var edgeGlowColorMode: SpectrumColorMode { didSet { defaults.set(edgeGlowColorMode.rawValue, forKey: SettingsKey.edgeGlowColorMode) } }
+    /// 가사 소스 — LRCLIB/NetEase(기본) 또는 Apple Music 원본 TTML(1회 로그인).
+    @Published var lyricsSource: LyricsSource { didSet { defaults.set(lyricsSource.rawValue, forKey: SettingsKey.lyricsSource) } }
+    /// 앱을 켤 때 새 버전을 조용히 한 번 확인할지 (기본 켬).
+    @Published var autoCheckUpdates: Bool { didSet { defaults.set(autoCheckUpdates, forKey: SettingsKey.autoCheckUpdates) } }
+    /// 엣지 라이트 두께 (4…48pt, 기본 20pt — 선명하게 보이는 두께).
+    @Published var edgeGlowThickness: Double { didSet { defaults.set(edgeGlowThickness, forKey: SettingsKey.edgeGlowThickness) } }
+    /// 엣지 라이트 강도/밝기 (0.2…1.5, 기본 1.0).
+    @Published var edgeGlowIntensity: Double { didSet { defaults.set(edgeGlowIntensity, forKey: SettingsKey.edgeGlowIntensity) } }
+    /// 엣지 라이트 번짐 블러 (6…48pt, 기본 20pt).
+    @Published var edgeGlowBlur: Double { didSet { defaults.set(edgeGlowBlur, forKey: SettingsKey.edgeGlowBlur) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -47,6 +57,11 @@ final class SettingsStore: ObservableObject {
         lyricsOffsetSeconds = max(-3.0, min(3.0, defaults.object(forKey: SettingsKey.lyricsOffsetSeconds) as? Double ?? 0.0))
         edgeGlowEnabled = defaults.object(forKey: SettingsKey.edgeGlowEnabled) as? Bool ?? false
         edgeGlowColorMode = SpectrumColorMode(rawValue: defaults.string(forKey: SettingsKey.edgeGlowColorMode) ?? "") ?? .album
+        lyricsSource = LyricsSource(rawValue: defaults.string(forKey: SettingsKey.lyricsSource) ?? "") ?? .lrclib
+        autoCheckUpdates = defaults.object(forKey: SettingsKey.autoCheckUpdates) as? Bool ?? true
+        edgeGlowThickness = min(48, max(4, defaults.object(forKey: SettingsKey.edgeGlowThickness) as? Double ?? 20.0))
+        edgeGlowIntensity = min(1.5, max(0.2, defaults.object(forKey: SettingsKey.edgeGlowIntensity) as? Double ?? 1.0))
+        edgeGlowBlur = min(48, max(6, defaults.object(forKey: SettingsKey.edgeGlowBlur) as? Double ?? 20.0))
     }
 
     var customColor: Color {

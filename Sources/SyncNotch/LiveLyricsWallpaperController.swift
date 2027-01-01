@@ -22,6 +22,10 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var lines: [LyricLine] = []
     @Published var activeIndex: Int? = nil
+    /// 현재 곡에 가사가 정말 없다고 확정된 상태 (v2.3 — 아트·제목을 화면 가운데로 옮기고 안내 문구를 보여 준다).
+    @Published var hasNoLyrics: Bool = false
+    /// 지금 새 가사를 불러오는 중인지 (이 동안에는 이전 가사를 지우지 않아 깜박임이 없다).
+    @Published var isLoadingLyrics: Bool = false
     @Published var artworkImage: NSImage? = nil
     @Published var ambientImage: NSImage? = nil
     var trackKey: String = ""
@@ -59,18 +63,19 @@ final class LiveLyricsWallpaperController: ObservableObject {
         guard self.engine == nil else { return }
         self.engine = engine
 
-        engine.$lyrics.receive(on: RunLoop.main).sink { [weak self] lines in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                // 빈/공백 가사 줄은 표시 목록에서 제외한다. (♪ 간주 줄은 LyricDisplayList가 진짜 긴 간주에만 넣어 준다)
-                let cleaned = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                if self.model.lines != cleaned { self.model.lines = cleaned }
-            }
+        engine.$lyrics.receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.syncLyricsState() }
+        }.store(in: &cancellables)
+
+        engine.$lyricsLoading.receive(on: RunLoop.main).sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.syncLyricsState() }
         }.store(in: &cancellables)
 
         engine.$currentLineIndex.receive(on: RunLoop.main).sink { [weak self] idx in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
+                // 새 가사를 불러오는 동안 잠시 nil이 와도 활성 줄을 0으로 튀게 두지 않는다.
+                if idx == nil && self.model.isLoadingLyrics { return }
                 if self.model.activeIndex != idx { self.model.activeIndex = idx }
             }
         }.store(in: &cancellables)
@@ -123,7 +128,39 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.hasTrack != snap.isActive { model.hasTrack = snap.isActive }
         let playing = snap.state == .playing
         if model.isPlaying != playing { model.isPlaying = playing }
+        syncLyricsState()
         scheduleAmbientIfNeeded()
+    }
+
+    /// 가사 표시 상태 동기화 (v2.3):
+    /// - 빈/공백 가사 줄은 표시 목록에서 제외한다.
+    /// - **불러오는 중에는 기존 가사를 지우지 않는다** — 곡 전환·가사 소스 변경·재동기화 중에
+    ///   가사가 잠깐 사라졌다가 나타나는 깜박임(벽지에서 가사가 사라지는 현상)을 막는다.
+    /// - 불러오기가 끝났는데도 가사가 비어 있으면 그때 자동으로 `hasNoLyrics = true`가 되어
+    ///   아트·제목이 화면 가운데로 스프링 이동하며 "♪ 가사가 없는 곡이에요"를 보여 준다.
+    private func syncLyricsState() {
+        guard let engine = engine else { return }
+        let cleaned = engine.lyrics.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if model.isLoadingLyrics != engine.lyricsLoading { model.isLoadingLyrics = engine.lyricsLoading }
+
+        if !engine.hasTrack {
+            if !model.lines.isEmpty { model.lines = [] }
+            if model.hasNoLyrics { model.hasNoLyrics = false }
+            return
+        }
+        if !cleaned.isEmpty {
+            if model.lines != cleaned { model.lines = cleaned }
+            if model.hasNoLyrics { model.hasNoLyrics = false }
+            return
+        }
+        // 지금은 가사 배열이 비어 있다.
+        if engine.lyricsLoading {
+            // 불러오는 중 — 기존 가사를 그대로 둔다 (깜박임 방지).
+            return
+        }
+        // 불러오기 종료 후에도 비어 있음 → 진짜로 가사가 없는 곡으로 확정.
+        if !model.lines.isEmpty { model.lines = [] }
+        if !model.hasNoLyrics { model.hasNoLyrics = true }
     }
 
     private func applyArtwork(_ art: NSImage?) {
@@ -275,11 +312,14 @@ struct LiveLyricsWallpaperView: View {
         GeometryReader { geo in
             let size = geo.size
             let padX = size.width * 0.06
+            // 오른쪽은 macOS 데스크톱 아이콘 영역(약 96–110pt)을 침범하지 않도록 여백을 더 넉넉히 둔다 (v2.3)
+            let rightPad = max(108, size.width * 0.07)
             let spacing = size.width * 0.05
             let leftW = size.width * 0.40
-            let rightW = max(200, size.width - padX * 2 - spacing - leftW)
+            let rightW = max(220, size.width - padX - rightPad - spacing - leftW)
             let artSide = min(leftW, size.height * 0.52)
-            let activeSize = min(44, max(26, size.width * 0.028))
+            // 30–34pt — 두 줄까지 자연스럽게 감싸도록 조금 작게 (v2.3)
+            let activeSize = min(34, max(28, size.width * 0.023))
 
             ZStack {
                 // 1) 꽉 찬 블러 앨범 아트 배경 (이미 만들어 둔 앰비언트 이미지 — 정적)
@@ -310,26 +350,32 @@ struct LiveLyricsWallpaperView: View {
                 )
 
                 // 3) 왼쪽 앨범 표지 + 곡 정보 / 오른쪽 실시간 가사
-                HStack(alignment: .center, spacing: spacing) {
-                    leftColumn(artSide: artSide)
-                        .frame(width: leftW, alignment: .leading)
+                //    v2.3: 가사가 없는 곡(확정)이면 앨범·제목·아티스트가 왼쪽에서 **화면 정중앙**으로
+                //    스프링(response 0.55s) 이동하고 아래에 “♪ 가사가 없는 곡이에요”를 보여 준다.
+                //    가사가 있는 곡으로 바뀌면 다시 왼쪽으로 미끄러져 돌아오면서 가사 칼럼이 페이드 인.
+                let columnsHeight = max(200, size.height - size.height * 0.16)
+                leftColumn(artSide: artSide, centered: model.hasNoLyrics)
+                    .frame(width: leftW, alignment: model.hasNoLyrics ? .center : .leading)
+                    .position(x: model.hasNoLyrics ? size.width / 2 : padX + leftW / 2,
+                              y: size.height / 2)
 
+                if !model.hasNoLyrics {
                     lyricsColumn(activeSize: activeSize)
-                        .frame(width: rightW, height: max(200, size.height - size.height * 0.16), alignment: .leading)
+                        .frame(width: rightW, height: columnsHeight, alignment: .leading)
+                        .position(x: padX + leftW + spacing + rightW / 2, y: size.height / 2)
+                        .transition(.opacity)
                 }
-                .padding(.horizontal, padX)
-                .padding(.vertical, size.height * 0.08)
-                .frame(width: size.width, height: size.height)
             }
             .frame(width: size.width, height: size.height)
+            .animation(.spring(response: 0.55, dampingFraction: 0.86), value: model.hasNoLyrics)
         }
         .ignoresSafeArea()
     }
 
     // MARK: 왼쪽
 
-    private func leftColumn(artSide: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 26) {
+    private func leftColumn(artSide: CGFloat, centered: Bool) -> some View {
+        VStack(alignment: centered ? .center : .leading, spacing: 26) {
             ZStack {
                 if let art = model.artworkImage {
                     Image(nsImage: art)
@@ -352,74 +398,138 @@ struct LiveLyricsWallpaperView: View {
             .frame(width: artSide, height: artSide)
             .shadow(color: Color.black.opacity(0.55), radius: 42, x: 0, y: 26)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: centered ? .center : .leading, spacing: 8) {
                 Text(model.title.isEmpty ? "재생 중인 곡이 없어요" : model.title)
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
+                    .multilineTextAlignment(centered ? .center : .leading)
                     .truncationMode(.tail)
                 Text(model.artist.isEmpty ? (model.hasTrack ? "Apple Music" : "Apple Music에서 노래를 재생해 보세요") : model.artist)
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
+                    .multilineTextAlignment(centered ? .center : .leading)
                     .truncationMode(.tail)
+                if centered {
+                    Text("♪ 가사가 없는 곡이에요")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .lineLimit(1)
+                        .padding(.top, 6)
+                }
             }
         }
     }
 
-    // MARK: 오른쪽 실시간 가사 (Apple Music 풀스크린 스타일 · v2.2)
+    // MARK: 오른쪽 실시간 가사 (Apple Music 풀스크린 스타일 · v2.3)
+
+    /// 가사 한 줄의 레이아웃 계산 (v2.3):
+    /// - 폰트 크기는 30–34pt 범위에서 시작해, 가장 긴 줄도 2줄 안에 들어오도록 필요하면 조금 줄인다.
+    /// - 한 줄/두 줄 여부를 실제 폰트 폭으로 재어 행마다 다른 높이를 미리 구한다.
+    ///   그래서 두 줄짜리 긴 가사가 잘리지 않고 자연스럽게 감기며, 스크롤 오프셋도 정확하다.
+    private struct LyricsLayout {
+        var fontSize: CGFloat
+        var lineHeight: CGFloat
+        var rowHeights: [CGFloat]
+        var rowTops: [CGFloat]
+        var columnWidth: CGFloat
+
+        func centerY(of index: Int) -> CGFloat {
+            guard index >= 0, index < rowHeights.count else { return 0 }
+            return rowTops[index] + rowHeights[index] / 2
+        }
+    }
+
+    private func makeLayout(lines: [LyricLine], fontSize baseSize: CGFloat, columnWidth: CGFloat) -> LyricsLayout {
+        let width = max(80, columnWidth)
+        func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
+        func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: nsFont(size)]).width
+        }
+        let cleaned = lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // 가장 긴 줄도 두 줄 안에 들어오도록 전체 폰트 크기를 조금 낮춘다 (최소 24pt).
+        var fontSize = baseSize
+        if let longest = cleaned.map({ singleLineWidth($0, baseSize) }).max(), longest > width * 1.9 {
+            fontSize = max(24, floor(baseSize * width * 1.9 / longest))
+        }
+        let font = nsFont(fontSize)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let rowGap = fontSize * 0.62
+        var heights: [CGFloat] = []
+        var tops: [CGFloat] = []
+        var cursor: CGFloat = 0
+        for text in cleaned {
+            let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap
+            tops.append(cursor)
+            heights.append(h)
+            cursor += h
+        }
+        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights, rowTops: tops, columnWidth: width)
+    }
 
     /// Apple Music 풀스크린 가사처럼:
-    /// - 모든 줄을 한 흐름(VStack)으로 두고, 활성 줄이 초점 슬롯(세로 중앙)에 오도록 각 줄을 스프링으로 스크롤한다.
-    /// - 활성 줄이 넘어갈 때 **바로 아래 줄부터 맨 끝 줄까지 `rel × 0.038초`씩 늦게 출발**해
-    ///   가사 블록이 물결(캐스케이드)처럼 차례로 따라 올라온다 — 줄이 순간이동하거나 잘리지 않는다.
-    /// - 활성 줄: 흰색 100% · scale 1.0 / 한 줄 아래: 38% · 0.96 / 그 아래: 16% · 0.94
-    /// - Enhanced LRC의 실제 단어 타임스탬프가 있는 활성 줄은 노래방처럼 왼쪽→오른쪽으로 흰색이 차오른다.
-    ///   단어 타임스탬프가 없는 일반 LRC 활성 줄은 은은한 글로우 강조만 한다(가짜 단어 점프 없음).
+    /// - 모든 줄을 한 흐름(VStack)으로 두고, 활성 줄이 **세로 40% 초점 앵커**에 오도록 각 줄을 스프링으로 스크롤한다.
+    ///   (v2.3: 예전에는 넘쳐나는 ZStack이 프레임 안에서 세로 가운데 정렬되어 리스트가 위로 밀리고
+    ///    활성 줄이 맨 위 가장자리에 붙었다. 이제 topLeading 정렬 + 행별 실제 높이로 정확히 앵커에 맞춘다)
+    /// - 활성 줄 위에는 이전 2–3줄이 은은하게 보이고 위쪽 그라데이션 마스크로 부드럽게 사라진다.
+    /// - 활성 줄이 넘어갈 때 바로 아래 줄부터 맨 끝 줄까지 rel × 0.038초씩 늦게 출발해 물결처럼 따라 올라온다.
+    /// - Enhanced LRC·Apple Music TTML의 실제 음절/단어 타임스탬프가 있는 활성 줄은 노래방처럼 흰색이 차오른다.
+    ///   두 줄로 감긴 긴 줄도 `lineLimit(2)` + `minimumScaleFactor`로 절대 말줄임(…)이 생기지 않는다.
     private func lyricsColumn(activeSize: CGFloat) -> some View {
         GeometryReader { lgeo in
-            let centerY = lgeo.size.height * 0.5
-            let lineStep = activeSize * 1.80
-            let current = model.activeIndex ?? 0
             let count = model.lines.count
+            let width = lgeo.size.width
+            let height = lgeo.size.height
+            // 활성 줄이 놓이는 세로 초점 — 뷰포트 높이의 40% (앨범 아트 윗중앙과 나란한 위치)
+            let anchorY = height * 0.40
+            let layout = makeLayout(lines: model.lines, fontSize: activeSize, columnWidth: width)
+            let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
+            let scrollCenter = count > 0 ? layout.centerY(of: current) : 0
+            let rowYOffset = anchorY - scrollCenter
+
             ZStack(alignment: .topLeading) {
                 if count == 0 {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(model.hasTrack ? "가사가 없어요" : "Apple Music에서 노래를 재생해 보세요")
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.78))
-                        if model.hasTrack {
-                            Text(model.isPlaying ? "이 곡의 가사를 찾지 못했어요" : "일시정지됨")
-                                .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.42))
+                        if !(model.hasTrack && model.isLoadingLyrics) {
+                            Text(model.hasTrack ? "가사가 없어요" : "Apple Music에서 노래를 재생해 보세요")
+                                .font(.system(size: 34, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.78))
+                            if model.hasTrack {
+                                Text(model.isPlaying ? "이 곡의 가사를 찾지 못했어요" : "일시정지됨")
+                                    .font(.system(size: 22, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.42))
+                            }
                         }
                     }
-                    .frame(width: lgeo.size.width, height: lgeo.size.height, alignment: .leading)
+                    .frame(width: width, height: height, alignment: .leading)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(0..<count, id: \.self) { i in
                             let rel = i - current
-                            let distance = abs(rel)
                             let isActive = rel == 0
+                            let distance = abs(rel)
                             let delay = Double(max(0, rel)) * 0.038
+                            let rowOpacity: Double = isActive ? 1.0 : (rel < 0 ? (distance == 1 ? 0.42 : (distance == 2 ? 0.24 : 0.13)) : (distance == 1 ? 0.38 : 0.16))
                             lyricRow(index: i,
                                      isActive: isActive,
-                                     rowOpacity: isActive ? 1.0 : (distance == 1 ? 0.38 : 0.16),
+                                     rowOpacity: rowOpacity,
                                      rowScale: isActive ? 1.0 : (distance == 1 ? 0.96 : 0.94),
-                                     fontSize: activeSize,
-                                     lineStep: lineStep,
-                                     width: lgeo.size.width,
+                                     fontSize: layout.fontSize,
+                                     rowHeight: layout.rowHeights[i],
+                                     width: width,
                                      nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
-                                .offset(y: -CGFloat(current) * lineStep)
+                                .offset(y: rowYOffset)
                                 .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
                         }
                     }
-                    .frame(width: lgeo.size.width, alignment: .leading)
-                    .offset(y: centerY - lineStep / 2)
+                    .frame(width: width, alignment: .leading)
                     .id(model.trackKey)
                 }
             }
-            .frame(width: lgeo.size.width, height: lgeo.size.height)
+            // v2.3: ZStack을 topLeading으로 고정해야 큰 VStack이 프레임 안에서 가운데 정렬돼 위로 밀리지 않는다.
+            .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
             .mask {
                 LinearGradient(stops: [
@@ -434,12 +544,12 @@ struct LiveLyricsWallpaperView: View {
 
     @ViewBuilder
     private func lyricRow(index i: Int, isActive: Bool, rowOpacity: Double, rowScale: CGFloat,
-                          fontSize: CGFloat, lineStep: CGFloat, width: CGFloat, nextTime: Double) -> some View {
+                          fontSize: CGFloat, rowHeight: CGFloat, width: CGFloat, nextTime: Double) -> some View {
         let line = model.lines[i]
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         Group {
             if isActive, let words = line.words, !words.isEmpty {
-                // 실제 단어 타임스탬프(Enhanced LRC)가 있는 활성 줄 — 노래방 와이프
+                // 실제 음절/단어 타임스탬프가 있는 활성 줄 — 노래방 와이프
                 KaraokeLineText(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
                                 playhead: model.playhead)
             } else {
@@ -447,21 +557,26 @@ struct LiveLyricsWallpaperView: View {
                 Text(raw)
                     .font(.system(size: fontSize, weight: .bold))
                     .foregroundStyle(Color.white)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .lineSpacing(fontSize * 0.06)
+                    .multilineTextAlignment(.leading)
+                    .minimumScaleFactor(0.82)
                     .truncationMode(.tail)
                     .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
                             radius: isActive ? 9 : 0)
             }
         }
-        .frame(width: width, height: lineStep, alignment: .leading)
+        .frame(width: width, alignment: .leading)
+        .frame(height: rowHeight, alignment: .center)
         .scaleEffect(rowScale, anchor: .leading)
         .opacity(rowOpacity)
     }
 }
 
-/// Enhanced LRC의 실제 단어 타임스탬프가 있는 활성 줄 — Apple Music 노래방 가사처럼
+/// Enhanced LRC·Apple Music TTML의 실제 음절/단어 타임스탬프가 있는 활성 줄 — Apple Music 노래방 가사처럼
 /// 왼쪽에서 오른쪽으로 흰색이 부드럽게 차오른다(채워진 부분 white · 남은 부분 white 35%).
 /// 단어 타임스탬프가 없으면 이 뷰를 쓰지 않는다 — 가짜 동일 간격 단어 점프를 만들지 않는다.
+/// v2.3: 두 줄까지 자연스럽게 감기며(긴 줄도 말줄임 없음) 줄 간격·줄바꿈을 일반 가사 줄과 똑같이 맞춘다.
 private struct KaraokeLineText: View {
     let text: String
     let fontSize: CGFloat
@@ -491,29 +606,36 @@ private struct KaraokeLineText: View {
         let p = progress
         let soft = min(0.985, max(0.0, p - 0.02))
         let edge = min(1.0, max(soft + 0.02, p + 0.02))
-        return Text(text)
-            .font(.system(size: fontSize, weight: .bold))
-            .foregroundStyle(Color.white.opacity(0.35))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .overlay {
-                GeometryReader { geo in
-                    Text(text)
-                        .font(.system(size: fontSize, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
-                        .mask {
-                            LinearGradient(stops: [
-                                .init(color: Color.white, location: 0.0),
-                                .init(color: Color.white, location: CGFloat(soft)),
-                                .init(color: Color.white.opacity(0.0), location: CGFloat(edge)),
-                                .init(color: Color.white.opacity(0.0), location: 1.0)
-                            ], startPoint: .leading, endPoint: .trailing)
-                        }
+        return ZStack(alignment: .topLeading) {
+            Text(text)
+                .font(.system(size: fontSize, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .lineLimit(2)
+                .lineSpacing(fontSize * 0.06)
+                .multilineTextAlignment(.leading)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(text)
+                .font(.system(size: fontSize, weight: .bold))
+                .foregroundStyle(Color.white)
+                .lineLimit(2)
+                .lineSpacing(fontSize * 0.06)
+                .multilineTextAlignment(.leading)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    GeometryReader { geo in
+                        LinearGradient(stops: [
+                            .init(color: Color.white, location: 0.0),
+                            .init(color: Color.white, location: CGFloat(soft)),
+                            .init(color: Color.white.opacity(0.0), location: CGFloat(edge)),
+                            .init(color: Color.white.opacity(0.0), location: 1.0)
+                        ], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
                 }
-            }
-            .shadow(color: Color.white.opacity(0.22), radius: 8)
+        }
+        .shadow(color: Color.white.opacity(0.22), radius: 8)
     }
 }
