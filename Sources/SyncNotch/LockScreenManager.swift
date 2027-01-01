@@ -191,7 +191,8 @@ final class LockScreenManager: ObservableObject {
             p.stage = .flash
             self.presentation = p
         }
-        schedule(after: 0.55 + 0.40, generation: gen) { [weak self] in
+        // 체크 플래시는 스케일 스프링이 정확히 1.0으로 정착할 시간(0.50초)을 풀으로 남겨 두고 닫는다.
+        schedule(after: 0.55 + 0.50, generation: gen) { [weak self] in
             guard let self = self else { return }
             self.presentation = nil
         }

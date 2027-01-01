@@ -20,7 +20,7 @@ struct HomeSectionView: View {
             nowPlayingCard
             statusCard
             previewCard
-            SettingsNoteText("미리보기는 약 2.5초간 잠금 상태를 보여 준 뒤 lock.open 아이콘·글로우 링·민트 체크 플래시와 함께 다이나믹 아일랜드처럼 해제되는 모습을 재생해요. 실제 잠금 화면에서의 표시는 macOS 보안 정책에 따라 달라질 수 있어요.")
+            SettingsNoteText("미리보기는 약 2.5초간 잠금 상태를 보여 준 뒤 lock.open 아이콘·흰 체크 플래시와 함께 다이나믹 아일랜드처럼 해제되는 모습을 재생해요. 실제 잠금 화면에서의 표시는 macOS 보안 정책에 따라 달라질 수 있어요.")
         }
     }
 
@@ -286,17 +286,21 @@ struct AudioSectionView: View {
     @ObservedObject var notch: NotchController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let volumeSymbol = SystemSymbol.volume(volume: system.volume, isMuted: system.isMuted)
+        let brightnessSymbol = SystemSymbol.brightness(system.brightness)
+        return VStack(alignment: .leading, spacing: 14) {
             SettingsCard {
                 SettingsCardTitle(title: "시스템 음량", systemImage: "speaker.wave.2.fill")
                 HStack(spacing: 12) {
                     Button {
                         system.toggleMute()
                     } label: {
-                        Image(systemName: system.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        Image(systemName: volumeSymbol)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(system.isMuted ? Color.orange : Color.white.opacity(0.9))
+                            .contentTransition(.symbolEffect(.replace))
                             .frame(width: 26, height: 26)
+                            .animation(.easeOut(duration: 0.18), value: volumeSymbol)
                     }
                     .buttonStyle(.plain)
                     NotchSlider(
@@ -320,10 +324,12 @@ struct AudioSectionView: View {
                 SettingsCardTitle(title: "디스플레이 밝기", systemImage: "sun.max.fill")
                 if system.brightnessAvailable {
                     HStack(spacing: 12) {
-                        Image(systemName: "sun.max.fill")
+                        Image(systemName: brightnessSymbol)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(hexValue: 0xFFD60A))
+                            .contentTransition(.symbolEffect(.replace))
                             .frame(width: 26, height: 26)
+                            .animation(.easeOut(duration: 0.18), value: brightnessSymbol)
                         NotchSlider(
                             value: system.brightness,
                             range: 0...100,
@@ -346,7 +352,7 @@ struct AudioSectionView: View {
 
             SettingsCard {
                 SettingsCardTitle(title: "노치 HUD", systemImage: "capsule.fill")
-                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 별도 팝업 없이 노치 알약 자체가 좌우로 넓어져 슬림 HUD(왼쪽 아이콘 · 오른쪽 막대+%)로 보여 주고, 1.5초 뒤 원래 노치로 접혀요.", isOn: $settings.hudEnabled)
+                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 멈춰 있던 노치 내용이 먼저 쏙 접힌 뒤, 노치 알약이 좌우로 넓어지며 슬림 HUD(왼쪽 아이콘 · 오른쪽 막대+%)를 보여 주고, 1.5초 뒤 다시 원래 노치로 돌아와요.", isOn: $settings.hudEnabled)
                 HStack(spacing: 8) {
                     SettingsButton(title: "음량 HUD 미리보기", systemImage: "speaker.wave.2.fill") {
                         system.previewHUD(.volume, value: 55)

@@ -19,7 +19,6 @@ struct NotchExpandedView: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: metrics.hasNotch ? metrics.notchHeight : 8)
             NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
-                                 showSpectrum: settings.spectrumEnabled,
                                  showLyric: settings.showLyricBar && !engine.barText.isEmpty)
                 .frame(height: max(60, panelContentHeight - 14))
                 .padding(.horizontal, 20)
@@ -34,19 +33,12 @@ struct NowPlayingIslandView: View {
     @ObservedObject var engine: PlayerEngine
     @ObservedObject var spectrum: SpectrumEngine
     let palette: NotchPalette
-    let showSpectrum: Bool
     let showLyric: Bool
 
     @State private var dragValue: Double? = nil
     @State private var starPulse = false
     @State private var prevNudge = false
     @State private var nextNudge = false
-    // 3D 앨범 아트 플립 (곡이 바뀌면 Y축으로 0°→90° 회전 → 이미지 교체 → -90°→0°)
-    @State private var displayedArt: NSImage? = nil
-    @State private var displayedKey: String = ""
-    @State private var flipAngle: Double = 0
-    @State private var flipInProgress = false
-    @State private var artworkTask: Task<Void, Never>? = nil
 
     private var duration: Double { max(engine.snapshot.duration, 0.01) }
     private var displayPos: Double { min(max(dragValue ?? engine.position, 0), duration) }
@@ -63,78 +55,14 @@ struct NowPlayingIslandView: View {
                 lyricRow.padding(.top, 8)
             }
         }
-        .onAppear {
-            displayedArt = engine.artwork
-            displayedKey = engine.snapshot.trackKey
-        }
-        .onReceive(engine.$artwork.receive(on: RunLoop.main)) { _ in syncArtwork() }
-        .onReceive(engine.$snapshot.receive(on: RunLoop.main)) { _ in syncArtwork() }
     }
 
-    /// 곡(트랙 키)이 바뀌면 앨범 아트를 3D로 뒤집으며 교체한다.
-    private func syncArtwork() {
-        guard !flipInProgress else { return }
-        let key = engine.snapshot.trackKey
-        if key.isEmpty {
-            artworkTask?.cancel()
-            artworkTask = nil
-            displayedKey = ""
-            displayedArt = nil
-            flipAngle = 0
-            return
-        }
-        if key == displayedKey {
-            // 같은 곡 안에서 앨범 아트가 늦게 도착/교체된 경우는 뒤집기 없이 바로 반영
-            if let art = engine.artwork, displayedArt !== art { displayedArt = art }
-            return
-        }
-        if let art = engine.artwork {
-            artworkTask?.cancel()
-            artworkTask = nil
-            performFlip(to: art, key: key)
-        } else if artworkTask == nil {
-            // 새 곡의 앨범 아트를 불러오는 동안 잠시 기다렷다가, 그래도 없으면 빈 커버로 뒤집는다.
-            artworkTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                guard !Task.isCancelled else { return }
-                artworkTask = nil
-                if engine.snapshot.trackKey == key, engine.artwork == nil, displayedKey != key {
-                    performFlip(to: nil, key: key)
-                }
-            }
-        }
-    }
-
-    private func performFlip(to art: NSImage?, key: String) {
-        guard !flipInProgress else { return }
-        flipInProgress = true
-        artworkTask?.cancel()
-        artworkTask = nil
-        withAnimation(.easeIn(duration: 0.15)) {
-            flipAngle = 90
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            // 90°로 완전히 선 시점에 이미지를 바꿔서, 뒷면(거울상)이 보이지 않게 한다.
-            displayedArt = art
-            displayedKey = key
-            flipAngle = -90
-            DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
-                    flipAngle = 0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    flipInProgress = false
-                    syncArtwork()
-                }
-            }
-        }
-    }
-
-    // MARK: - Top row: 앨범 아트 + 제목/아티스트 + 6캡슐 스펙트럼
+    // MARK: - Top row: (모핑 아트·스펙트럼 자리) + 제목/아티스트
 
     private var topRow: some View {
         HStack(alignment: .center, spacing: 12) {
-            artwork
+            // 앨범 아트는 MorphArtworkView가 이 자리(56×56)로 직접 모핑해 온다 — 여기서는 레이아웃 자리만 잡는다.
+            Color.clear.frame(width: 56, height: 56)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(engine.displayTitle)
@@ -150,41 +78,10 @@ struct NowPlayingIslandView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Group {
-                if showSpectrum {
-                    SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 2, spacing: 4, maxHeight: 32, minHeight: 5)
-                        .opacity(engine.hasTrack ? 1.0 : 0.4)
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: 36, height: 32)
+            // 6바 스펙트럼은 MorphSpectrumView가 이 자리(36×32 슬롯)로 직접 모핑해 온다.
+            Color.clear.frame(width: 36, height: 32)
         }
         .frame(height: 56)
-    }
-
-    private var artwork: some View {
-        ZStack {
-            if let img = displayedArt {
-                Image(nsImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.07)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Image(systemName: "music.note")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.45))
-                    )
-            }
-        }
-        .frame(width: 56, height: 56)
-        .rotation3DEffect(.degrees(flipAngle), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
     }
 
     // MARK: - Middle row: 경과 · 두꺼운 캡슐 진행 막대 · 남은 시간

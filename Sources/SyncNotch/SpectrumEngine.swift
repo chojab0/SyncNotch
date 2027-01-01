@@ -9,9 +9,7 @@ import Combine
 final class SpectrumEngine: ObservableObject {
 
     static let restBars: [Double] = [0.10, 0.14, 0.18, 0.18, 0.14, 0.10]
-    /// 밴드별 기본 높이와 진폭 — 왼쪽(저음)은 둥직하게, 오른쪽(고음)은 잔잔하고 섬세하게.
-    private static let simBase: [Double] = [0.16, 0.20, 0.15, 0.17, 0.12, 0.10]
-    private static let simGain: [Double] = [0.50, 0.60, 0.46, 0.50, 0.40, 0.34]
+    private static let simFPS: Double = 30.0
 
     @Published private(set) var bars: [Double] = SpectrumEngine.restBars
     @Published private(set) var isRealCapturing = false
@@ -65,7 +63,7 @@ final class SpectrumEngine: ObservableObject {
 
     private func startSimTimer() {
         if simTimer != nil { return }
-        let t = Timer(timeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / Self.simFPS, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.simTick()
             }
@@ -80,7 +78,7 @@ final class SpectrumEngine: ObservableObject {
     }
 
     private func simTick() {
-        simTime += 1.0 / 24.0
+        simTime += 1.0 / Self.simFPS
         var next: [Double] = []
         var settled = true
 
@@ -92,11 +90,13 @@ final class SpectrumEngine: ObservableObject {
                 target = Self.restBars[i]
             }
             let current = bars[i]
+            // 실제 오디오 모드와 같은 비대칭 스무딩: 재생 중엔 어택 0.84 / 릴리즈 0.30으로 격렬하게,
+            // 일시정지하면 빠르게 잔잔한 휴지 상태로 가라앉는다.
             let factor: Double
             if target > current {
-                factor = playing ? 0.55 : 0.2
+                factor = playing ? 0.84 : 0.25
             } else {
-                factor = playing ? 0.16 : 0.12
+                factor = playing ? 0.30 : 0.16
             }
             var value = current + (target - current) * factor
             if !playing && abs(value - Self.restBars[i]) < 0.015 {
@@ -114,28 +114,32 @@ final class SpectrumEngine: ObservableObject {
         }
     }
 
-    /// 권한 없이 도는 기본 반응 모드도 왼쪽=저음 / 가운데=보컬 / 오른쪽=고음 특성을 살린다.
+    /// 권한 없이 도는 기본 반응 모드 — 왼쪽=저음 / 가운데=보컬 / 오른쪽=고음 특성을 살리면서
+    /// 날카로운 킥 트랜지언트와 통통 튀는 피크로 실제 스펙트럼처럼 격렬하게 움직인다.
     private static func simTarget(index i: Int, time t: Double) -> Double {
-        let base = simBase[i]
-        let gain = simGain[i]
+        let twoPi = 2.0 * Double.pi
         switch i {
         case 0, 1:
-            // 저음: 느리고 묵직한 파동 + 둥근 킥 펄스
-            let slow = 0.5 + 0.5 * sin(t * (1.25 + Double(i) * 0.22) + Double(i) * 0.6)
-            let kick = pow(max(0.0, sin(t * 3.6 + Double(i) * 0.35)), 4.0)
-            return min(0.86, base + gain * (0.62 * slow + 0.38 * kick))
+            // 저음(킥·베이스): 0.5초 주기(120BPM)의 날카로운 킥 트랜지언트 + 둥근 베이스 그루브
+            let beat = twoPi * t / 0.5 + Double(i) * 0.16
+            let kick = pow(max(0.0, sin(beat)), 6.0)
+            let accent = 0.72 + 0.28 * sin(twoPi * t / 1.0 + Double(i) * 0.4)
+            let groove = 0.5 + 0.5 * sin(t * (1.5 + Double(i) * 0.32) + Double(i) * 0.9)
+            let value = 0.08 + 0.80 * kick * accent + 0.16 * groove
+            return min(0.95, max(0.08, value))
         case 2, 3:
-            // 중음(보컬): 말하듯 리드미컬하게 오르내림
-            let syllable = 0.5 + 0.5 * sin(t * 3.2 + Double(i) * 1.1)
-            let phrase = 0.55 + 0.45 * sin(t * 0.9 + Double(i) * 0.7)
-            let value = base + gain * (0.45 + 0.55 * syllable) * phrase
-            return min(0.82, max(0.08, value))
+            // 중음(보컬): 음절 리듬의 통통 튀는 피크 + 프레이즈 강약
+            let syl = pow(0.5 + 0.5 * sin(twoPi * t * 3.1 + Double(i) * 1.2), 2.4)
+            let phrase = 0.42 + 0.58 * (0.5 + 0.5 * sin(twoPi * t * 0.43 + Double(i) * 0.8))
+            let value = 0.08 + 0.82 * syl * phrase + 0.10 * phrase
+            return min(0.93, max(0.08, value))
         default:
-            // 고음(존재감·공기): 빠르고 잔잔한 반짝임
-            let sparkle = abs(sin(t * (5.6 + Double(i) * 0.9) + Double(i) * 1.3) * sin(t * 2.3 + Double(i) * 0.5))
-            let airy = 0.5 + 0.5 * sin(t * 0.7 + Double(i) * 2.1)
-            let value = base + gain * pow(sparkle, 1.4) * (0.55 + 0.45 * airy)
-            return min(0.72, max(0.06, value))
+            // 고음(존재감·공기): 빠른 스파클 버스트 + 숨쉬는 강약
+            let spark = abs(sin(t * (6.6 + Double(i) * 0.9) + Double(i) * 1.3)
+                            * sin(t * 2.7 + Double(i) * 0.5))
+            let air = 0.5 + 0.5 * sin(twoPi * t * 0.72 + Double(i) * 2.1)
+            let value = 0.08 + 0.74 * pow(spark, 1.25) * (0.42 + 0.58 * air) + 0.10 * air
+            return min(0.90, max(0.08, value))
         }
     }
 

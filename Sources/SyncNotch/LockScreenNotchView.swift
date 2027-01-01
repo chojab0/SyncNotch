@@ -4,27 +4,29 @@ import SwiftUI
 /// 왼쪽: lock.fill → (해제) lock.open.fill
 /// 오른쪽: Touch ID 지문 스캔(Gemini/Apple Face ID 등록 스타일의 분절 아크 다이얼이 touchid 심볼 주위를 돌며 물결처럼 빛난다)
 ///          또는 Touch ID가 없으면 비밀번호 글리프가 한 칸씩 순서대로 나타난다.
-/// 해제 순간: 흰 글로우 링 + 다이나믹 아일랜드식 스케일 바운스 + 흰 체크 플래시.
+/// 해제 순간: 다이나믹 아일랜드식 스케일 바운스 + 흰 체크 플래시 (바깥 테두리·글로우 링 없음).
 struct LockScreenNotchView: View {
     let presentation: LockScreenManager.LockPresentation
     let metrics: NotchMetrics
     let palette: NotchPalette
 
     private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
-    /// 순수 흰색만 사용 — 해제 순간에도 초록/민트로 변하지 않는다.
-    private var tint: Color { .white }
+
+    /// 해제 순간의 스케일 바운스. `.flash`에서는 곧바로 1.0으로 크리티컬 정착시켜
+    /// 마지막 프레임이 뷰 제거(창 모드 전환)와 동시에 떨리지 않고 정확히 100%에서 끝나게 한다.
+    private var contentScale: CGFloat {
+        switch stage {
+        case .locked: return 1.0
+        case .unlocking: return 1.05
+        case .flash: return 1.0
+        }
+    }
 
     var body: some View {
         let m = metrics
         let shape = CompactNotchShape(bottomRadius: m.hasNotch ? 12 : m.notchHeight / 2, roundTop: !m.hasNotch)
         ZStack(alignment: .top) {
-            // 해제 순간 퍼지는 흰 글로우 링
-            shape
-                .stroke(tint, lineWidth: 2)
-                .frame(width: m.compactWidth, height: m.notchHeight)
-                .scaleEffect(1.0 + ringProgress * 0.10)
-                .opacity(ringOpacity)
-
+            // 순수 #000000 검은 알약 — 바깥 테두리·스트로크·글로우 없음.
             shape
                 .fill(Color.black)
                 .frame(width: m.compactWidth, height: m.notchHeight)
@@ -59,36 +61,16 @@ struct LockScreenNotchView: View {
                     }
                 }
                 .frame(width: m.wingWidth + 4, height: m.notchHeight)
-                .animation(.spring(response: 0.32, dampingFraction: 0.62), value: stage)
+                .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
             }
             .frame(width: m.compactWidth, height: m.notchHeight)
         }
         .frame(width: m.compactWidth, height: m.notchHeight, alignment: .top)
-        .scaleEffect(stage == .unlocking ? 1.05 : (stage == .flash ? 1.03 : 1.0), anchor: .top)
-        .animation(.spring(response: 0.36, dampingFraction: 0.55), value: stage)
-        .onAppear {
-            if stage == .unlocking { startRing() }
-        }
-        .onChange(of: stage) { _, newValue in
-            if newValue == .unlocking {
-                startRing()
-            } else if newValue == .locked {
-                ringProgress = 1.0
-                ringOpacity = 0.0
-            }
-        }
-    }
-
-    @State private var ringProgress: CGFloat = 1.0
-    @State private var ringOpacity: Double = 0.0
-
-    private func startRing() {
-        ringProgress = 0.0
-        ringOpacity = 0.95
-        withAnimation(.easeOut(duration: 0.70)) {
-            ringProgress = 1.0
-            ringOpacity = 0.0
-        }
+        .scaleEffect(contentScale, anchor: .top)
+        .animation(stage == .unlocking
+                   ? .spring(response: 0.36, dampingFraction: 0.56)
+                   : .spring(response: 0.30, dampingFraction: 1.0),
+                   value: stage)
     }
 }
 

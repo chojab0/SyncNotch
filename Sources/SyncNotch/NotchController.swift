@@ -24,6 +24,8 @@ final class NotchController: ObservableObject {
     @Published private(set) var lyricExtraInPanel = false
     /// 노치 알약에 잠깐 떠 있는 보조 상태 (음량·밝기 HUD / 기기 연결 / 충전).
     @Published private(set) var aux: PillAux?
+    /// 보조 알약의 내용이 지금 보이는지 — HUD 전환 시 기존 내용을 먼저 쏙 접고 새 내용을 드러내기 위한 단계 상태.
+    @Published private(set) var auxRevealed = true
 
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
@@ -37,6 +39,7 @@ final class NotchController: ObservableObject {
 
     // 보조 알약 자동 접힘 · 접힘 애니메이션 후 창 크기 정리
     private var auxHideWork: DispatchWorkItem?
+    private var auxRevealWork: DispatchWorkItem?
     private var auxSettleWork: DispatchWorkItem?
 
     // 잠금 화면 SkyLight 위임 상태
@@ -109,6 +112,8 @@ final class NotchController: ObservableObject {
         settleWork = nil
         auxHideWork?.cancel()
         auxHideWork = nil
+        auxRevealWork?.cancel()
+        auxRevealWork = nil
         auxSettleWork?.cancel()
         auxSettleWork = nil
         lockReassertWork?.cancel()
@@ -275,7 +280,10 @@ final class NotchController: ObservableObject {
             applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: currentAux), force: !wasNormal)
             panel.orderFrontRegardless()
         } else {
-            applyFrame(NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
+            // 보조 알약이 접히는 중(중간 창 유지 중)에는 창을 아직 줄이지 않는다 — 다 접힌 뒤 scheduleAuxSettle이 줄인다.
+            if auxSettleWork == nil {
+                applyFrame(NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
+            }
             panel.orderFrontRegardless()
         }
     }
@@ -363,8 +371,13 @@ final class NotchController: ObservableObject {
         if aux != nil {
             auxHideWork?.cancel()
             auxHideWork = nil
+            auxRevealWork?.cancel()
+            auxRevealWork = nil
+            auxSettleWork?.cancel()
+            auxSettleWork = nil
             aux = nil
         }
+        if !auxRevealed { auxRevealed = true }
         settleWork?.cancel()
         settleWork = nil
         let extra = lyricBarVisible
@@ -373,7 +386,7 @@ final class NotchController: ObservableObject {
         panel.setFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), display: true)
         pinned = pin
         lastInsideExpanded = Date()
-        withAnimation(.spring(response: 0.40, dampingFraction: 0.80)) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
             expanded = true
         }
         panel.orderFrontRegardless()
@@ -397,11 +410,12 @@ final class NotchController: ObservableObject {
             }
         }
         settleWork = work
-        // 접힘은 크리티컬 댐핑(damping 1.0) — 언더슈트로 알약이 실제 노치보다 좁아지지 않는다.
-        withAnimation(.spring(response: 0.32, dampingFraction: 1.0)) {
+        // 접힘은 실제 하드웨어 노치보다 좁아지지 않도록 오버슈트 없는 스프링(response 0.32 · damping 0.96).
+        // 창 크기는 스프링이 마지막 픽셀까지 완전히 정착한 뒤에 줄인다(여유 0.62초).
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
             expanded = false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62, execute: work)
     }
 
     /// 메뉴/설정에서 노치 미리보기 등을 열 때: 잠금 상태가 아니면 펼쳐서 고정.
@@ -446,9 +460,61 @@ final class NotchController: ObservableObject {
         guard auxAllowed else { return }
         auxSettleWork?.cancel()
         auxSettleWork = nil
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-            aux = newAux
+
+        // 이미 보조 알약이 떠 있으면(음량을 계속 조절하는 중 등) 내용만 갱신하고 숨김 타이머만 연장한다.
+        if aux != nil {
+            auxRevealWork?.cancel()
+            auxRevealWork = nil
+            if auxRevealed {
+                withAnimation(.easeOut(duration: 0.16)) { aux = newAux }
+            } else {
+                aux = newAux
+            }
+            if let panel = panel, windowMode == .normal, !expanded {
+                applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
+                panel.orderFrontRegardless()
+            }
+            scheduleAuxHide(after: duration)
+            return
         }
+
+        auxHideWork?.cancel()
+        auxHideWork = nil
+        auxRevealWork?.cancel()
+        auxRevealWork = nil
+
+        // 1단계: 지금 떠 있는 접힌 음악 내용(앨범 아트·스펙트럼)을 먼저 쏙 접어 넣는다.
+        withAnimation(.easeIn(duration: 0.12)) { auxRevealed = false }
+
+        // 2단계: 그 다음 알약을 넓히며 새 HUD/알림 내용을 드러낸다.
+        let reveal = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.auxRevealWork = nil
+                guard self.windowMode == .normal, !self.expanded else {
+                    if !self.auxRevealed { self.auxRevealed = true }
+                    return
+                }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
+                    self.aux = newAux
+                }
+                if let panel = self.panel {
+                    self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: newAux), force: false)
+                    panel.orderFrontRegardless()
+                }
+                // 새 내용 뷰가 opacity 0 상태로 먼저 붙은 뒤 다음 틱에 부드럽게 드러나게 한다.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.aux != nil else { return }
+                    withAnimation(.easeOut(duration: 0.16)) { self.auxRevealed = true }
+                }
+                self.scheduleAuxHide(after: duration)
+            }
+        }
+        auxRevealWork = reveal
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: reveal)
+    }
+
+    private func scheduleAuxHide(after delay: TimeInterval) {
         auxHideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
@@ -456,42 +522,82 @@ final class NotchController: ObservableObject {
             }
         }
         auxHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
-        if let panel = panel, windowMode == .normal, !expanded {
-            applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
-            panel.orderFrontRegardless()
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func dismissAux() {
         guard aux != nil else { return }
         auxHideWork?.cancel()
         auxHideWork = nil
-        // 보조 알약이 접힐 때도 오버슈트 없이 제자리(실제 노치 너비 이상)로 돌아온다.
-        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
-            aux = nil
-        }
-        // 창 프레임은 알약이 다 접힌 뒤에 줄여야 애니메이션 중 넓은 알약이 창 밖으로 잘리지 않는다.
+        auxRevealWork?.cancel()
+        auxRevealWork = nil
+        auxSettleWork?.cancel()
+        auxSettleWork = nil
+
+        let dismissedAux = aux
+        let barVisible = lyricBarVisible
+
+        // 1단계: 보조 HUD 내용을 먼저 쏙 접어 넣는다.
+        withAnimation(.easeIn(duration: 0.12)) { auxRevealed = false }
         guard windowMode == .normal, !expanded, let panel = panel else { return }
-        panel.orderFrontRegardless()
+
+        // 2단계: 그 다음 알약을 원래 노치 폭으로 접으면서 접힌 음악 내용을 다시 드러낸다.
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.auxSettleWork = nil
+                guard self.windowMode == .normal, !self.expanded else {
+                    if !self.auxRevealed { self.auxRevealed = true }
+                    return
+                }
+                let wideWidth = NotchGeometry.auxPillWidth(self.metrics, aux: dismissedAux)
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
+                    self.aux = nil
+                }
+                // 알약이 줄어드는 동안에도 가사 알약이 잘리지 않도록, 세로는 최종 높이로 미리 맞춘 중간 창을 쓴다.
+                let finalFrame = NotchGeometry.compactWindowFrame(self.metrics, lyricBarVisible: barVisible)
+                let interimWidth = max(wideWidth, finalFrame.width)
+                let interim = CGRect(x: finalFrame.midX - interimWidth / 2,
+                                     y: finalFrame.maxY - finalFrame.height,
+                                     width: interimWidth,
+                                     height: finalFrame.height)
+                self.applyFrame(interim, force: true)
+                panel.orderFrontRegardless()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.aux == nil, !self.expanded else { return }
+                    withAnimation(.easeOut(duration: 0.18)) { self.auxRevealed = true }
+                }
+                self.scheduleAuxSettle(after: 0.62)
+            }
+        }
+        auxSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: work)
+    }
+
+    /// 보조 알약이 완전히 접힌 뒤(스프링 정착 + 여유)에 NSWindow를 최종 컴팩트 프레임으로 줄인다.
+    private func scheduleAuxSettle(after delay: TimeInterval) {
         auxSettleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded else { return }
+                self.auxSettleWork = nil
                 self.applyFrame(NotchGeometry.compactWindowFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
                 self.panel?.orderFrontRegardless()
             }
         }
         auxSettleWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func clearAuxState() {
         auxHideWork?.cancel()
         auxHideWork = nil
+        auxRevealWork?.cancel()
+        auxRevealWork = nil
         auxSettleWork?.cancel()
         auxSettleWork = nil
         if aux != nil { aux = nil }
+        if !auxRevealed { auxRevealed = true }
     }
 
     // MARK: - 호버 / 클릭 감시

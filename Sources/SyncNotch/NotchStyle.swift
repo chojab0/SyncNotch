@@ -193,13 +193,13 @@ struct SpectrumView: View {
     var maxHeight: CGFloat = 32
     var minHeight: CGFloat = 5
 
-    private let weights: [Double] = [0.50, 0.76, 0.95, 0.95, 0.76, 0.50]
+    private let weights: [Double] = [0.88, 0.96, 1.0, 1.0, 0.96, 0.88]
 
     var body: some View {
         HStack(alignment: .center, spacing: spacing) {
             ForEach(0..<6, id: \.self) { i in
                 let v = i < bars.count ? bars[i] : 0.1
-                let frac = min(1.0, max(0.0, v * weights[i] + 0.06))
+                let frac = min(1.0, max(0.0, v * weights[i] + 0.05))
                 let h = minHeight + CGFloat(frac) * (maxHeight - minHeight)
                 Capsule(style: .continuous)
                     .fill(
@@ -211,6 +211,7 @@ struct SpectrumView: View {
             }
         }
         .frame(height: maxHeight)
-        .animation(.easeOut(duration: 0.09), value: bars)
+        // 바 높이는 30fps로 갱신되므로 전환을 짧게(0.055s) 유지해 박자에 즉각 반응하게 한다.
+        .animation(.easeOut(duration: 0.055), value: bars)
     }
 }

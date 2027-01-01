@@ -44,33 +44,47 @@ struct NotchRootView: View {
         let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch)
         let layout = PillLayout(width: width, height: height, radius: radius)
         let showLyric = !expanded && aux == nil && controller.lyricBarVisible
+        let revealed = controller.auxRevealed
+        let musicVisible = aux == nil && revealed
 
         return ZStack(alignment: .top) {
             // 검은 알약 + 내용: 같은 마스크 모양으로 잘려서 순수 기하학(width·height·radius)으로만 모핑한다.
             // (페이드/블러 전환 없음 — 내용은 즉시 보이고 알약 껍데기가 자라며 드러난다)
-            ZStack(alignment: .top) {
+            ZStack(alignment: .topLeading) {
                 shape
                     .fill(Color.black)
                     .frame(width: width, height: height)
                     .shadow(color: expanded ? Color.black.opacity(0.55) : Color.clear,
                             radius: expanded ? 26 : 0, x: 0, y: expanded ? 14 : 0)
 
-                if expanded {
-                    NotchExpandedView(controller: controller, settings: settings, engine: engine,
-                                      spectrum: spectrum, palette: palette, metrics: m)
-                        .frame(width: m.expandedWidth, height: height, alignment: .top)
-                        .transition(.asymmetric(insertion: .scale(scale: 0.96, anchor: .top), removal: .identity))
-                } else if let aux = aux {
+                // 펼친 카드 내용은 항상 마운트한 채 알약 마스크로만 드러낸다.
+                // (if expanded로 뷰를 갈아 끼우지 않아 접힐 때 내용이 뚝 끊기지 않는다)
+                NotchExpandedView(controller: controller, settings: settings, engine: engine,
+                                  spectrum: spectrum, palette: palette, metrics: m)
+                    .frame(width: m.expandedWidth, height: height, alignment: .top)
+                    .allowsHitTesting(expanded)
+
+                // 앨범 아트·스펙트럼: 접힘 ↔ 펼침에서 같은 지속 뷰가 실제로 이동·확대/축소된다.
+                // HUD(보조 알약) 전환 시에는 opacity/scale로 먼저 쏙 접혔다가 다시 드러난다.
+                MorphingTopRowView(engine: engine, settings: settings, spectrum: spectrum,
+                                   palette: palette, metrics: m, expanded: expanded)
+                    .opacity(musicVisible ? 1 : 0)
+                    .scaleEffect(musicVisible ? 1 : 0.86)
+                    .allowsHitTesting(false)
+                    .animation(musicVisible ? .easeOut(duration: 0.18) : .easeIn(duration: 0.12),
+                               value: musicVisible)
+
+                if let aux = aux {
                     AuxNotchView(aux: aux, metrics: m)
                         .frame(width: width, height: height, alignment: .top)
-                        .transition(.identity)
-                } else {
-                    CompactBarView(engine: engine, settings: settings, spectrum: spectrum, palette: palette, metrics: m)
-                        .frame(width: m.compactWidth, height: m.notchHeight, alignment: .top)
-                        .transition(.identity)
+                        .opacity(revealed ? 1 : 0)
+                        .scaleEffect(revealed ? 1 : 0.92)
+                        .allowsHitTesting(false)
+                        .animation(revealed ? .easeOut(duration: 0.16) : .easeIn(duration: 0.12),
+                                   value: revealed)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(width: width, height: height, alignment: .topLeading)
             .mask(alignment: .top) {
                 shape
                     .fill(Color.white)
@@ -84,9 +98,11 @@ struct NotchRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // 펼칠 때만 살짝 탄성 스프링, 접힐 때는 오버슈트 없는 크리티컬 댐핑(실제 노치가 드러나지 않게).
-        .animation(expanded ? .spring(response: 0.40, dampingFraction: 0.80)
-                            : .spring(response: 0.32, dampingFraction: 1.0),
+        // 애플 다이나믹 아일랜드 실제 스프링 커브:
+        // 펼침은 살짝 탄성 오버슈트(response 0.35 · damping 0.72),
+        // 접힘은 실제 노치보다 좁아지지 않도록 오버슈트 없이 빠르게 정착(response 0.32 · damping 0.96).
+        .animation(expanded ? .spring(response: 0.35, dampingFraction: 0.72)
+                            : .spring(response: 0.32, dampingFraction: 0.96),
                    value: layout)
     }
 }
@@ -95,57 +111,6 @@ private struct PillLayout: Equatable {
     var width: CGFloat
     var height: CGFloat
     var radius: CGFloat
-}
-
-// MARK: - 접힌 노치
-
-/// 접힌 노치의 왼쪽(앨범 아트 썸네일) + 오른쪽(작은 스펙트럼).
-struct CompactBarView: View {
-    @ObservedObject var engine: PlayerEngine
-    @ObservedObject var settings: SettingsStore
-    @ObservedObject var spectrum: SpectrumEngine
-    let palette: NotchPalette
-    let metrics: NotchMetrics
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ZStack {
-                if let art = engine.artwork {
-                    Image(nsImage: art)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 22, height: 22)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                } else if engine.hasTrack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [palette.topColor.opacity(0.6), palette.bottomColor.opacity(0.4)],
-                                             startPoint: .top, endPoint: .bottom))
-                        .frame(width: 22, height: 22)
-                        .overlay(
-                            Image(systemName: "music.note")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.85))
-                        )
-                } else {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.30))
-                }
-            }
-            .frame(width: metrics.wingWidth, height: metrics.notchHeight)
-
-            Spacer(minLength: 0)
-
-            ZStack {
-                if engine.hasTrack && settings.spectrumEnabled {
-                    SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 1.5, spacing: 2.5, maxHeight: 16, minHeight: 2.5)
-                        .opacity(engine.isPlaying ? 1.0 : 0.45)
-                }
-            }
-            .frame(width: metrics.wingWidth, height: metrics.notchHeight)
-        }
-        .frame(width: metrics.compactWidth, height: metrics.notchHeight)
-    }
 }
 
 // MARK: - 보조 알약 (HUD · 기기 연결 · 충전)
@@ -181,17 +146,18 @@ struct HudNotchView: View {
 
     private var iconName: String {
         switch toast.kind {
-        case .volume: return "speaker.wave.2.fill"
-        case .muted: return "speaker.slash.fill"
-        case .brightness: return "sun.max.fill"
+        case .volume: return SystemSymbol.volume(volume: toast.value, isMuted: false)
+        case .muted: return SystemSymbol.volume(volume: 0, isMuted: true)
+        case .brightness: return SystemSymbol.brightness(toast.value)
         }
     }
 
     var body: some View {
         HStack(spacing: 0) {
             Image(systemName: iconName)
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.95))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: NotchGeometry.hudWingWidth, height: metrics.notchHeight)
 
             Spacer(minLength: 0)
@@ -208,14 +174,19 @@ struct HudNotchView: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .center)
                 }
-                .frame(width: 46, height: 12)
+                .frame(width: 42, height: 12)
 
+                // 세 자리 + % ("100%")도 잘리지 않는 고정 폭 + 말줄임 없음
                 Text("\(Int(toast.value.rounded()))%")
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.78))
-                    .frame(width: 30, alignment: .trailing)
+                    .foregroundStyle(.white.opacity(0.80))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(width: 34, alignment: .trailing)
             }
-            .frame(width: NotchGeometry.hudWingWidth, height: metrics.notchHeight)
+            // 둥근 오른쪽 모서리와 겹치지 않도록 알약 끝에서 18pt 안쪽에 둔다.
+            .padding(.trailing, 18)
+            .frame(height: metrics.notchHeight)
         }
         .frame(width: width, height: metrics.notchHeight)
         .animation(.easeOut(duration: 0.12), value: toast.value)

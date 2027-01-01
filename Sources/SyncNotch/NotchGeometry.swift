@@ -101,7 +101,8 @@ enum NotchGeometry {
     // MARK: - 노치 알약 보조 모드(HUD · 기기 연결 · 충전) 치수
 
     /// 음량·밝기 HUD: 노치 좌우 날개에 아이콘과 막대+%를 담는다.
-    static let hudWingWidth: CGFloat = 86
+    /// 오른쪽은 100%(세 자리+%)까지도 둥근 모서리 안쪽 18pt 여백을 두고 넉넉히 들어가도록 108pt.
+    static let hudWingWidth: CGFloat = 108
     /// 기기 연결 알림: 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름+"연결됨".
     static let deviceLeftWingWidth: CGFloat = 78
     static let deviceRightWingWidth: CGFloat = 148

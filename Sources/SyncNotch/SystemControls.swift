@@ -211,6 +211,24 @@ final class DisplayBrightness {
     }
 }
 
+/// 음량·밝기 레벨에 맞는 SF Symbol 이름 (노치 HUD · 설정 슬라이더 공용).
+enum SystemSymbol {
+    /// 0(음소거) → speaker.slash.fill, 낮음 → wave.1, 중간 → wave.2, 높음 → wave.3
+    static func volume(volume: Double, isMuted: Bool) -> String {
+        let level = max(0, min(100, volume)) / 100.0
+        if isMuted || level <= 0.005 { return "speaker.slash.fill" }
+        if level < 0.34 { return "speaker.wave.1.fill" }
+        if level < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    /// 50% 미만 → sun.min.fill, 이상 → sun.max.fill
+    static func brightness(_ value: Double) -> String {
+        let level = max(0, min(100, value)) / 100.0
+        return level < 0.5 ? "sun.min.fill" : "sun.max.fill"
+    }
+}
+
 /// 시스템 음량·밝기 상태 + 노치 HUD 토스트 발행.
 @MainActor
 final class SystemControls: ObservableObject {
@@ -288,7 +306,7 @@ final class SystemControls: ObservableObject {
         }
 
         if abs(v - lastVolume) >= 1.0 {
-            hudToast = HUDToast(kind: .volume, value: v)
+            hudToast = HUDToast(kind: m ? .muted : .volume, value: v)
         } else if m != lastMute {
             hudToast = HUDToast(kind: m ? .muted : .volume, value: v)
         }
