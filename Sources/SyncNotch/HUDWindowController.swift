@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import CoreGraphics
 
 final class HUDModel: ObservableObject {
     @Published var toast: HUDToast?

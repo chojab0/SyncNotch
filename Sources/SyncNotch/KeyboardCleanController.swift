@@ -1,6 +1,8 @@
 import Foundation
 import AppKit
 import SwiftUI
+import ApplicationServices
+import CoreGraphics
 
 /// 키보드 청소 잠금 모드: 전체 화면 어두운 오버레이로 키 입력을 막는다.
 /// - 권한 없이도 동작: 오버레이 창이 키 윈도우가 되어 일반 키 입력을 삼킴
@@ -56,7 +58,7 @@ final class KeyboardCleanController: ObservableObject {
         window = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.async {
+        Task { @MainActor in
             if let capture = KeyCaptureNSView.current {
                 capture.window?.makeFirstResponder(capture)
             }
@@ -169,7 +171,7 @@ final class KeyCaptureNSView: NSView {
         super.viewDidMoveToWindow()
         if window != nil {
             KeyCaptureNSView.current = self
-            DispatchQueue.main.async { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.window?.makeFirstResponder(self)
             }

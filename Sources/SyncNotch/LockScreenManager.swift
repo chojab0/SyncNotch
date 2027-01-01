@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import LocalAuthentication
+import CoreGraphics
 
 /// 잠금 화면 이벤트(분산 알림 + 세션 상태)를 감시하고
 /// 잠금화면 노치 연출(잠금 → 다이나믹 아일랜드식 해제 → 접힘)과 미리보기를 관리한다.

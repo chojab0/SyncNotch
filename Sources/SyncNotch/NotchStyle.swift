@@ -28,6 +28,7 @@ extension NotchPalette {
 }
 
 /// 설정(색상 모드)에 따라 최종 팔레트를 고른다.
+@MainActor
 func resolvedPalette(settings: SettingsStore, engine: PlayerEngine) -> NotchPalette {
     if settings.colorMode == .custom {
         return NotchPalette.from(hexString: settings.customColorHex)

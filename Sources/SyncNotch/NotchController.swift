@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import Combine
+import CoreGraphics
 
 /// 다이나믹 아일랜드 패널 창을 관리한다.
 /// - 접힘/펼침 프레임 계산, 호버 감지, 바깥 클릭으로 닫기

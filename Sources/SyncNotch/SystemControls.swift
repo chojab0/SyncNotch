@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreAudio
+import CoreGraphics
 
 /// 기본 출력 장치 볼륨·음소거 (CoreAudio HAL, 별도 권한 불필요).
 final class CoreAudioOutput {

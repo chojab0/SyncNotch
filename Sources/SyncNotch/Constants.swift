@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {

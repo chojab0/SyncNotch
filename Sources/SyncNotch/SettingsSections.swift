@@ -503,9 +503,6 @@ struct GeneralSectionView: View {
                     SettingsButton(title: "상태 새로고침", systemImage: "arrow.clockwise") {
                         login.refresh()
                     }
-                    SettingsButton(title: "로그인 항목 설정 열기", systemImage: "gearshape") {
-                        login.openLoginItemsSettings()
-                    }
                     Spacer()
                 }
                 SettingsNoteText("SMAppService.mainApp(macOS 13+)으로 시스템 로그인 항목 등록을 먼저 시도하고, 서명 없는 ad-hoc 빌드에서 macOS가 거부하거나 승인 대기로 끝나면 ~/Library/LaunchAgents/com.chojab.syncnotch.plist 방식으로 자동 등록해요. 앱을 /Applications 폴더에 두면 가장 안정적이에요.")
