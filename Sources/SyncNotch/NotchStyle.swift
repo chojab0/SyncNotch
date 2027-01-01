@@ -49,6 +49,12 @@ struct CompactNotchShape: Shape {
     var bottomRadius: CGFloat = 12
     var roundTop: Bool = false
 
+    /// 아래 모서리 반지름도 애니메이션 보간한다 (접힘 12 ↔ 펼침 32·26).
+    var animatableData: CGFloat {
+        get { bottomRadius }
+        set { bottomRadius = newValue }
+    }
+
     func path(in rect: CGRect) -> Path {
         let r = min(bottomRadius, min(rect.width, rect.height) / 2)
         if roundTop {
@@ -89,13 +95,6 @@ struct ExpandedNotchShape: Shape {
                        control: CGPoint(x: rect.minX, y: rect.maxY))
         p.closeSubpath()
         return p
-    }
-}
-
-struct BlurTransitionModifier: ViewModifier {
-    let radius: CGFloat
-    func body(content: Content) -> some View {
-        content.blur(radius: radius)
     }
 }
 

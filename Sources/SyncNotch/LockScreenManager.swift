@@ -62,19 +62,61 @@ final class LockScreenManager: ObservableObject {
             Task { @MainActor [weak self] in self?.displayAsleep = true }
         })
         workspaceTokens.append(wc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.displayAsleep = false }
+            Task { @MainActor [weak self] in
+                self?.displayAsleep = false
+                self?.scheduleReconcile()
+            }
+        })
+        // 잠자기/화면 꺼짐 사이에 잠금 알림이 누락될 수 있어 wake 후 실제 세션 상태로 다시 맞춘다.
+        workspaceTokens.append(wc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.displayAsleep = false
+                self?.scheduleReconcile()
+            }
         })
 
         // 앱이 잠금 상태에서 시작된 경우
-        if let raw = CGSessionCopyCurrentDictionary(), let dict = raw as? [String: Any] {
-            let locked = (dict["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
-            if locked {
-                handleScreenLocked()
-            }
+        if Self.screenIsActuallyLocked() {
+            handleScreenLocked()
+        } else {
+            scheduleReconcile()
+        }
+    }
+
+    /// CoreGraphics 세션 서버 기준의 “실제 잠금” 상태 (분산 알림은 위조·누락 가능).
+    nonisolated static func screenIsActuallyLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let number = dict["CGSSessionScreenIsLocked"] as? NSNumber { return number.boolValue }
+        if let flag = dict["CGSSessionScreenIsLocked"] as? Bool { return flag }
+        return false
+    }
+
+    private var reconcileWork: DispatchWorkItem?
+
+    private func scheduleReconcile() {
+        reconcileWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in self?.reconcileWithSystem() }
+        }
+        reconcileWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    /// 알림이 놓쳤거나 순서가 어긋났을 때 실제 잠금 상태에 맞춰 isLocked/presentation을 맞춘다.
+    private func reconcileWithSystem() {
+        let actuallyLocked = Self.screenIsActuallyLocked()
+        if actuallyLocked && !isLocked {
+            handleScreenLocked()
+            AppLogger.shared.log("잠금 상태 재확인 → 실제 잠금 감지")
+        } else if !actuallyLocked && isLocked {
+            handleScreenUnlocked()
+            AppLogger.shared.log("잠금 상태 재확인 → 실제 해제 감지")
         }
     }
 
     func stop() {
+        reconcileWork?.cancel()
+        reconcileWork = nil
         generation += 1
         let dnc = DistributedNotificationCenter.default()
         for token in distributedTokens { dnc.removeObserver(token) }

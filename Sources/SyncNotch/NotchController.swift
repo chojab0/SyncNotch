@@ -5,8 +5,9 @@ import Combine
 import CoreGraphics
 
 /// 다이나믹 아일랜드 패널 창을 관리한다.
-/// - 접힘/펼침 프레임 계산, 호버 감지, 바깥 클릭으로 닫기
-/// - 잠금 화면 모드(높은 창 레벨), Glance 양보 숨김, 화면 잠자기 숨김
+/// - 접힘/펼침/보조 알약(HUD·연결·충전) 프레임 계산, 호버 감지, 바깥 클릭으로 닫기
+/// - 잠금 화면 모드: 화면 잠금 중에는 비공개 SkyLight space(알림 센터 레벨 400)에 창을 붙여
+///   실제 macOS 잠금 화면 위에 노치 UI가 보이게 하고, 해제 즉시 space에서 분리한다.
 @MainActor
 final class NotchController: ObservableObject {
 
@@ -21,15 +22,27 @@ final class NotchController: ObservableObject {
     @Published private(set) var pinned = false
     @Published private(set) var windowMode: WindowMode = .hidden
     @Published private(set) var lyricExtraInPanel = false
+    /// 노치 알약에 잠깐 떠 있는 보조 상태 (음량·밝기 HUD / 기기 연결 / 충전).
+    @Published private(set) var aux: PillAux?
 
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
     private var hoverTimer: Timer?
     private var lastInsideExpanded: Date = .distantPast
     private var screenObserver: NSObjectProtocol?
+    private var workspaceTokens: [NSObjectProtocol] = []
     private var clickGlobalMonitor: Any?
     private var clickLocalMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
+
+    // 보조 알약 자동 접힘 · 접힘 애니메이션 후 창 크기 정리
+    private var auxHideWork: DispatchWorkItem?
+    private var auxSettleWork: DispatchWorkItem?
+
+    // 잠금 화면 SkyLight 위임 상태
+    private var skyLightDelegated = false
+    private var lockReassertWork: DispatchWorkItem?
+    private var lockReassertAttempts = 0
 
     private var settings: SettingsStore?
     private var engine: PlayerEngine?
@@ -75,16 +88,41 @@ final class NotchController: ObservableObject {
                 self?.recomputeMetrics()
             }
         }
+        let wc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            workspaceTokens.append(wc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    // 잠금 상태가 wake 직후 잠깐 늦게 반영될 수 있어 조금 기다렸다가 다시 확인한다.
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    self?.recomputeMetrics()
+                    self?.reassertLockVisibility()
+                }
+            })
+        }
         refreshPresentation()
     }
 
     func shutdown() {
         hoverTimer?.invalidate()
         hoverTimer = nil
+        settleWork?.cancel()
+        settleWork = nil
+        auxHideWork?.cancel()
+        auxHideWork = nil
+        auxSettleWork?.cancel()
+        auxSettleWork = nil
+        lockReassertWork?.cancel()
+        lockReassertWork = nil
         if let m = clickGlobalMonitor { NSEvent.removeMonitor(m); clickGlobalMonitor = nil }
         if let m = clickLocalMonitor { NSEvent.removeMonitor(m); clickLocalMonitor = nil }
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
-        panel?.orderOut(nil)
+        let wc = NSWorkspace.shared.notificationCenter
+        for token in workspaceTokens { wc.removeObserver(token) }
+        workspaceTokens.removeAll()
+        if let p = panel {
+            undelegateLockSpace(p)
+            p.orderOut(nil)
+        }
     }
 
     private func setupPanel() {
@@ -99,6 +137,8 @@ final class NotchController: ObservableObject {
         p.backgroundColor = .clear
         p.hasShadow = false
         p.ignoresMouseEvents = false
+        p.animationBehavior = .none
+        p.isExcludedFromWindowsMenu = true
         p.level = Self.normalLevel
         p.collectionBehavior = Self.behavior
         let root = NotchRootView(controller: self, settings: settings, engine: engine, locks: locks,
@@ -112,12 +152,22 @@ final class NotchController: ObservableObject {
         NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
     }
 
+    /// 잠금 화면 위 최상위 공개 레벨(shield). 여기에 SkyLight space 위임을 더해 잠금 화면 위에 그린다.
     private static var lockLevel: NSWindow.Level {
-        NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
+        NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
     }
 
+    /// `.transient` — Mission Control(스페이스 개요)에서 선택 가능한 미니어처 창으로 나타나지 않는다.
     private static var behavior: NSWindow.CollectionBehavior {
-        [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle, .transient]
+    }
+
+    /// CoreGraphics 세션 서버가 알려 주는 "실제로 잠김" 상태 (분산 알림은 위조·누락 가능).
+    static func isScreenActuallyLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let number = dict["CGSSessionScreenIsLocked"] as? NSNumber { return number.boolValue }
+        if let flag = dict["CGSSessionScreenIsLocked"] as? Bool { return flag }
+        return false
     }
 
     // MARK: - 상태 구독
@@ -133,6 +183,24 @@ final class NotchController: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.locks?.syncWithMode()
                 self?.refreshPresentation()
+            }
+        }.store(in: &cancellables)
+        settings.$hudEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !on, let current = self.aux, case .hud = current { self.dismissAux() }
+            }
+        }.store(in: &cancellables)
+        settings.$deviceNoticeEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !on, let current = self.aux, case .device = current { self.dismissAux() }
+            }
+        }.store(in: &cancellables)
+        settings.$chargingNoticeEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !on, let current = self.aux, case .charging = current { self.dismissAux() }
             }
         }.store(in: &cancellables)
         engine.$barText.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
@@ -164,11 +232,24 @@ final class NotchController: ObservableObject {
                 pinned = false
             }
             lyricExtraInPanel = false
+            clearAuxState()
             windowMode = .lock
             panel.level = Self.lockLevel
             panel.collectionBehavior = Self.behavior
             applyFrame(NotchGeometry.lockWindowFrame(metrics), force: true)
             panel.orderFrontRegardless()
+            if locks.isLocked {
+                if Self.isScreenActuallyLocked() {
+                    delegateLockSpace(panel)
+                } else {
+                    // 잠금 알림 직후에는 세션 서버 상태가 아직 false일 수 있어 잠시 뒤 다시 확인한다.
+                    scheduleLockReassert()
+                }
+            } else {
+                // 미리보기이거나 해제 애니메이션 중 → 실제 잠금이 아니므로 SkyLight space에서 분리.
+                undelegateLockSpace(panel)
+                lockReassertAttempts = 0
+            }
             return
         }
 
@@ -176,6 +257,9 @@ final class NotchController: ObservableObject {
             hidePanel()
             return
         }
+
+        undelegateLockSpace(panel)
+        lockReassertAttempts = 0
 
         let wasNormal = (windowMode == .normal)
         windowMode = .normal
@@ -186,6 +270,9 @@ final class NotchController: ObservableObject {
 
         if expanded {
             applyFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), force: true)
+            panel.orderFrontRegardless()
+        } else if let currentAux = aux {
+            applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: currentAux), force: !wasNormal)
             panel.orderFrontRegardless()
         } else {
             applyFrame(NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
@@ -198,6 +285,9 @@ final class NotchController: ObservableObject {
             expanded = false
             pinned = false
         }
+        clearAuxState()
+        if let p = panel { undelegateLockSpace(p) }
+        lockReassertAttempts = 0
         windowMode = .hidden
         panel?.orderOut(nil)
     }
@@ -210,6 +300,58 @@ final class NotchController: ObservableObject {
         panel.setFrame(frame, display: true)
     }
 
+    // MARK: - 잠금 화면 SkyLight 위임
+
+    private func delegateLockSpace(_ panel: NSPanel) {
+        guard let sky = NotchSkyLight.shared else { return }
+        sky.delegate(panel)
+        if !skyLightDelegated {
+            AppLogger.shared.log("잠금 화면 SkyLight space에 노치 창 연결 (window \(panel.windowNumber))")
+        }
+        skyLightDelegated = true
+        lockReassertWork?.cancel()
+        lockReassertWork = nil
+        lockReassertAttempts = 0
+    }
+
+    private func undelegateLockSpace(_ panel: NSPanel) {
+        lockReassertWork?.cancel()
+        lockReassertWork = nil
+        guard skyLightDelegated else { return }
+        NotchSkyLight.shared?.undelegate(panel)
+        skyLightDelegated = false
+        AppLogger.shared.log("잠금 화면 SkyLight space에서 노치 창 분리")
+    }
+
+    private func scheduleLockReassert() {
+        guard lockReassertWork == nil, lockReassertAttempts < 5 else { return }
+        lockReassertAttempts += 1
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.lockReassertWork = nil
+                self?.reassertLockVisibility()
+            }
+        }
+        lockReassertWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+    }
+
+    /// 잠금 상태가 확인되면 노치 창을 다시 맨 앞으로 올리고 SkyLight space에 붙인다.
+    private func reassertLockVisibility() {
+        guard windowMode == .lock, let panel = panel, let locks = locks else { return }
+        guard locks.isLocked, locks.presentation != nil else { return }
+        guard !locks.displayAsleep else { return }
+        panel.level = Self.lockLevel
+        panel.collectionBehavior = Self.behavior
+        applyFrame(NotchGeometry.lockWindowFrame(metrics), force: true)
+        panel.orderFrontRegardless()
+        if Self.isScreenActuallyLocked() {
+            delegateLockSpace(panel)
+        } else {
+            scheduleLockReassert()
+        }
+    }
+
     // MARK: - 펼치기 / 접기
 
     func expand(pinned pin: Bool = false) {
@@ -217,6 +359,11 @@ final class NotchController: ObservableObject {
         if expanded {
             if pin { self.pinned = true }
             return
+        }
+        if aux != nil {
+            auxHideWork?.cancel()
+            auxHideWork = nil
+            aux = nil
         }
         settleWork?.cancel()
         settleWork = nil
@@ -226,7 +373,7 @@ final class NotchController: ObservableObject {
         panel.setFrame(NotchGeometry.expandedWindowFrame(metrics, lyricExtra: extra), display: true)
         pinned = pin
         lastInsideExpanded = Date()
-        withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) {
+        withAnimation(.spring(response: 0.40, dampingFraction: 0.80)) {
             expanded = true
         }
         panel.orderFrontRegardless()
@@ -241,12 +388,17 @@ final class NotchController: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, !self.expanded, self.windowMode == .normal else { return }
-                self.applyFrame(NotchGeometry.compactWindowFrame(m, lyricBarVisible: barVisible), force: true)
+                if let currentAux = self.aux {
+                    self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: currentAux), force: true)
+                } else {
+                    self.applyFrame(NotchGeometry.compactWindowFrame(m, lyricBarVisible: barVisible), force: true)
+                }
                 self.panel?.orderFrontRegardless()
             }
         }
         settleWork = work
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+        // 접힘은 크리티컬 댐핑(damping 1.0) — 언더슈트로 알약이 실제 노치보다 좁아지지 않는다.
+        withAnimation(.spring(response: 0.32, dampingFraction: 1.0)) {
             expanded = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
@@ -256,6 +408,90 @@ final class NotchController: ObservableObject {
     func expandPinned() {
         guard windowMode == .normal else { return }
         expand(pinned: true)
+    }
+
+    // MARK: - 노치 보조 알약 (HUD · 기기 연결 · 충전)
+
+    /// 보조 알약이 지금 떠도 되는지 (노치가 정상 표시 중이고 펼쳐지지 않았을 때).
+    var auxAllowed: Bool {
+        windowMode == .normal && !expanded && !(keyboardClean?.isActive ?? false)
+    }
+
+    var hudAllowed: Bool { auxAllowed }
+
+    func showHUD(_ toast: HUDToast) {
+        guard let settings = settings, settings.hudEnabled else { return }
+        presentAux(.hud(toast), duration: Constants.hudDuration)
+    }
+
+    func showDeviceConnect(_ notice: DeviceConnectNotice) {
+        guard let settings = settings, settings.deviceNoticeEnabled else { return }
+        presentAux(.device(notice), duration: Constants.deviceNoticeDuration)
+    }
+
+    func showCharging(_ notice: ChargingNotice) {
+        guard let settings = settings, settings.chargingNoticeEnabled else { return }
+        presentAux(.charging(notice), duration: Constants.chargingNoticeDuration)
+    }
+
+    /// 충전 중 배터리 %가 바뀌면 떠 있는 충전 알약만 조용히 갱신한다.
+    func updateCharging(_ notice: ChargingNotice) {
+        guard case .charging = aux else { return }
+        withAnimation(.easeOut(duration: 0.20)) {
+            aux = .charging(notice)
+        }
+    }
+
+    private func presentAux(_ newAux: PillAux, duration: TimeInterval) {
+        guard auxAllowed else { return }
+        auxSettleWork?.cancel()
+        auxSettleWork = nil
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+            aux = newAux
+        }
+        auxHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.dismissAux()
+            }
+        }
+        auxHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+        if let panel = panel, windowMode == .normal, !expanded {
+            applyFrame(NotchGeometry.auxWindowFrame(metrics, aux: newAux), force: false)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func dismissAux() {
+        guard aux != nil else { return }
+        auxHideWork?.cancel()
+        auxHideWork = nil
+        // 보조 알약이 접힐 때도 오버슈트 없이 제자리(실제 노치 너비 이상)로 돌아온다.
+        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+            aux = nil
+        }
+        // 창 프레임은 알약이 다 접힌 뒤에 줄여야 애니메이션 중 넓은 알약이 창 밖으로 잘리지 않는다.
+        guard windowMode == .normal, !expanded, let panel = panel else { return }
+        panel.orderFrontRegardless()
+        auxSettleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded else { return }
+                self.applyFrame(NotchGeometry.compactWindowFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
+                self.panel?.orderFrontRegardless()
+            }
+        }
+        auxSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+    }
+
+    private func clearAuxState() {
+        auxHideWork?.cancel()
+        auxHideWork = nil
+        auxSettleWork?.cancel()
+        auxSettleWork = nil
+        if aux != nil { aux = nil }
     }
 
     // MARK: - 호버 / 클릭 감시
@@ -272,7 +508,7 @@ final class NotchController: ObservableObject {
 
     private func pollHover() {
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
-        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive else { return }
+        guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil else { return }
         let mouse = NSEvent.mouseLocation
         let now = Date()
 
@@ -314,7 +550,7 @@ final class NotchController: ObservableObject {
     }
 
     private func handleLocalClick() {
-        guard windowMode == .normal else { return }
+        guard windowMode == .normal, aux == nil else { return }
         let mouse = NSEvent.mouseLocation
         if !expanded {
             let rect = NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
@@ -327,11 +563,6 @@ final class NotchController: ObservableObject {
                 collapse()
             }
         }
-    }
-
-    /// HUD가 지금 떠도 되는지 (노치가 정상 표시 중이고 펼쳐지지 않았을 때).
-    var hudAllowed: Bool {
-        windowMode == .normal && !expanded && !(keyboardClean?.isActive ?? false)
     }
 }
 

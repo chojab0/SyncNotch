@@ -21,8 +21,14 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
     private var fftSetup: FFTSetup?
     private var window: [Float] = []
     private var pending: [Float] = []
-    private var runningMax: [Double] = [0.12, 0.12, 0.12, 0.12, 0.12, 0.12]
-    private let bandEdgesHz: [Double] = [45, 110, 260, 620, 1500, 3600, 9000]
+    /// 밴드별 비대칭 스무딩 상태 (attack 0.55 / release 0.16).
+    private var smoothed: [Double] = [0.08, 0.08, 0.08, 0.08, 0.08, 0.08]
+    /// 왼쪽(저음) → 오른쪽(고음) 로그 밴드 경계 (48kHz, FFT 2048 기준).
+    /// Bar 0 sub-bass 40–100 · 1 bass/kick 100–250 · 2 low-mid 250–700 ·
+    /// 3 mid/vocal 700–2200 · 4 presence 2200–6000 · 5 treble/air 6000–14000 Hz
+    private let bandEdgesHz: [Double] = [40, 100, 250, 700, 2200, 6000, 14000]
+    /// 저역이 자연히 크고 고역이 작아지는 스펙트럼 기울기를 완만하게 보정하는 dB 오프셋.
+    private let bandTiltDb: [Double] = [-6.0, -3.5, -0.5, 2.0, 4.5, 7.0]
 
     override init() {
         super.init()
@@ -152,23 +158,28 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
 
         let sampleRate = 48000.0
         let binHz = sampleRate / Double(fftSize)
-        var bands: [Double] = []
+        let half = fftSize / 2
+        var bands: [Double] = [0.08, 0.08, 0.08, 0.08, 0.08, 0.08]
         for i in 0..<6 {
-            let lo = max(1, Int(bandEdgesHz[i] / binHz))
-            let hi = min(fftSize / 2 - 1, Int(bandEdgesHz[i + 1] / binHz))
-            var sum: Float = 0
+            let lo = max(1, Int((bandEdgesHz[i] / binHz).rounded(.up)))
+            let hi = min(half - 1, Int((bandEdgesHz[i + 1] / binHz).rounded(.down)))
+            var power: Double = 0
             if hi >= lo {
+                var sum: Float = 0
                 for b in lo...hi { sum += mags[b] }
-                sum /= Float(hi - lo + 1)
+                power = Double(sum / Float(hi - lo + 1))
             }
-            let amp = sqrt(Double(sum)) / Double(fftSize)
-            let db = 20.0 * log10(amp + 1e-7)
-            let raw = max(0.0, min(1.0, (db + 70.0) / 58.0))
-            // 자동 게인: 최근 최댓값에 맞춰 조용한 구간에서도 반응하게
-            runningMax[i] = max(raw, runningMax[i] * 0.992)
-            let normalized = min(1.0, raw / max(runningMax[i], 0.18))
-            let shaped = 0.06 + 0.94 * pow(normalized, 0.85)
-            bands.append(max(0.03, min(1.0, shaped)))
+            let amp = sqrt(power) / Double(fftSize)
+            // dB 스케일(-55 … -6 dB)을 0.10 … 0.95로 매핑 + 밴드별 기울기 보정
+            let db = 20.0 * log10(amp + 1e-9) + bandTiltDb[i]
+            let norm = max(0.0, min(1.0, (db + 55.0) / 49.0))
+            let target = db < -56.0 ? 0.08 : (0.10 + 0.85 * norm)
+            // 비대칭 어택/릴리즈: 빠르게 올라가고(0.55) 천천히 내려간다(0.16)
+            let prev = smoothed[i]
+            let factor = target > prev ? 0.55 : 0.16
+            let next = prev + (target - prev) * factor
+            smoothed[i] = max(0.04, min(0.95, next))
+            bands[i] = smoothed[i]
         }
         return bands
     }

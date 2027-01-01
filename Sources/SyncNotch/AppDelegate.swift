@@ -14,8 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let keyboardClean = KeyboardCleanController()
     let spectrum = SpectrumEngine()
     let wallpaper = WallpaperSyncController()
+    let liveWallpaper = LiveLyricsWallpaperController()
     let notch = NotchController()
-    let hud = HUDWindowController()
+    let deviceMonitor = DeviceConnectionMonitor.shared
+    let powerMonitor = PowerSourceMonitor.shared
 
     private var statusBar: StatusBarController?
     private var settingsWindow: SettingsWindowController?
@@ -25,16 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         buildMainMenu()
 
-        // 1) 노치 패널 + HUD
+        // 1) 노치 패널 (음량·밝기 HUD · 기기 연결 · 충전 알림은 모두 노치 알약 안에 그린다)
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum)
-        hud.configure(
-            metricsProvider: { [weak self] in self?.notch.metrics ?? NotchMetrics() },
-            suppressProvider: { [weak self] in
-                guard let self = self else { return true }
-                return !self.settings.hudEnabled || !self.notch.hudAllowed
-            }
-        )
+        liveWallpaper.configure(engine: engine)
 
         // 2) 잠금 화면 감시
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
@@ -53,6 +49,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             spectrum.setRealAudio(enabled: true)
         }
 
+        // 3-1) 에어팟·블루투스 오디오 연결 / 전원 연결(충전) 감지 → 노치 알약 애니메이션
+        deviceMonitor.onConnect = { [weak self] notice in
+            self?.notch.showDeviceConnect(notice)
+        }
+        deviceMonitor.start()
+        powerMonitor.onChargingStart = { [weak self] notice in
+            self?.notch.showCharging(notice)
+        }
+        powerMonitor.onChargingUpdate = { [weak self] notice in
+            self?.notch.updateCharging(notice)
+        }
+        powerMonitor.start()
+
         // 4) 컨트롤 & 설정 창
         let actions = SettingsActions(
             previewLock: { [weak self] biometric in self?.locks.startPreview(biometric: biometric) },
@@ -64,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let root = SettingsRootView(
             settings: settings, engine: engine, system: system, locks: locks,
             login: login, keyboardClean: keyboardClean, spectrum: spectrum,
-            wallpaper: wallpaper, notch: notch, actions: actions
+            wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
 
@@ -82,12 +91,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func bind() {
-        // 음량·밝기 HUD 토스트
+        // 음량·밝기 HUD → 별도 팝업 창이 아니라 노치 알약 자체가 넓어지며 보여 준다.
         system.$hudToast.receive(on: RunLoop.main).sink { [weak self] toast in
             Task { @MainActor [weak self] in
                 guard let self = self, let toast = toast else { return }
                 if self.settings.hudEnabled && self.notch.hudAllowed {
-                    self.hud.show(toast)
+                    self.notch.showHUD(toast)
                 }
             }
         }.store(in: &cancellables)
@@ -121,6 +130,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             .store(in: &cancellables)
+
+        // 라이브 가사 바탕화면 (기본 OFF · 잠금/화면 잠자기 중에는 숨김)
+        Publishers.CombineLatest3(settings.$liveLyricsWallpaper, locks.$isLocked, locks.$displayAsleep)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] combo in
+                Task { @MainActor [weak self] in
+                    self?.liveWallpaper.setEnabled(combo.0, suspended: combo.1 || combo.2)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - 앱 수명
@@ -136,12 +155,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         wallpaper.shutdown()
+        liveWallpaper.shutdown()
         keyboardClean.deactivate()
+        deviceMonitor.stop()
+        powerMonitor.stop()
         engine.stop()
         system.stop()
         locks.stop()
         notch.shutdown()
-        hud.shutdown()
         statusBar?.setVisible(false)
     }
 

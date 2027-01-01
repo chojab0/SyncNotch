@@ -61,10 +61,22 @@ final class MusicController {
     }
 
     func setLoved(_ loved: Bool) async {
+        let flag = loved ? "true" : "false"
+        // macOS 14(Sonoma)+ Apple Music은 loved 대신 favorited를 쓴다.
+        // favorited를 먼저 시도하고, 그 속성이 없는 구버전/오류일 때만 loved로 폴백한다.
+        let result = await run("""
+        tell application "Music"
+            try
+                set favorited of current track to \(flag)
+                return "ok"
+            end try
+        end tell
+        """)
+        if result == "ok" { return }
         await run("""
         tell application "Music"
             try
-                set loved of current track to \(loved ? "true" : "false")
+                set loved of current track to \(flag)
             end try
         end tell
         """)

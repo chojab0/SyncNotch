@@ -68,6 +68,7 @@ struct SettingsRootView: View {
     @ObservedObject var keyboardClean: KeyboardCleanController
     @ObservedObject var spectrum: SpectrumEngine
     @ObservedObject var wallpaper: WallpaperSyncController
+    @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
     @ObservedObject var notch: NotchController
     let actions: SettingsActions
 
@@ -190,11 +191,11 @@ struct SettingsRootView: View {
         case .spectrum:
             SpectrumSectionView(settings: settings, engine: engine, spectrum: spectrum)
         case .audio:
-            AudioSectionView(settings: settings, system: system)
+            AudioSectionView(settings: settings, system: system, notch: notch)
         case .lock:
             LockSectionView(settings: settings, locks: locks, actions: actions)
         case .wallpaper:
-            WallpaperSectionView(settings: settings, wallpaper: wallpaper)
+            WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper)
         case .general:
             GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, actions: actions)
         }

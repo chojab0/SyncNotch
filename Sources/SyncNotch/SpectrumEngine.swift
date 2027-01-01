@@ -9,7 +9,9 @@ import Combine
 final class SpectrumEngine: ObservableObject {
 
     static let restBars: [Double] = [0.10, 0.14, 0.18, 0.18, 0.14, 0.10]
-    private static let shapeWeights: [Double] = [0.56, 0.80, 1.0, 1.0, 0.80, 0.56]
+    /// 밴드별 기본 높이와 진폭 — 왼쪽(저음)은 둥직하게, 오른쪽(고음)은 잔잔하고 섬세하게.
+    private static let simBase: [Double] = [0.16, 0.20, 0.15, 0.17, 0.12, 0.10]
+    private static let simGain: [Double] = [0.50, 0.60, 0.46, 0.50, 0.40, 0.34]
 
     @Published private(set) var bars: [Double] = SpectrumEngine.restBars
     @Published private(set) var isRealCapturing = false
@@ -83,15 +85,9 @@ final class SpectrumEngine: ObservableObject {
         var settled = true
 
         for i in 0..<6 {
-            let weight = Self.shapeWeights[i]
             let target: Double
             if playing {
-                let speedA = 2.3 + Double(i) * 0.41
-                let speedB = 1.1 + Double(i) * 0.27
-                let wave = abs(sin(simTime * speedA + Double(i) * 0.9))
-                let swell = abs(sin(simTime * speedB + Double(i) * 1.7))
-                let pulse = 0.55 + 0.45 * swell
-                target = min(1.0, max(0.08, weight * wave * pulse + 0.12))
+                target = Self.simTarget(index: i, time: simTime)
             } else {
                 target = Self.restBars[i]
             }
@@ -100,7 +96,7 @@ final class SpectrumEngine: ObservableObject {
             if target > current {
                 factor = playing ? 0.55 : 0.2
             } else {
-                factor = playing ? 0.22 : 0.12
+                factor = playing ? 0.16 : 0.12
             }
             var value = current + (target - current) * factor
             if !playing && abs(value - Self.restBars[i]) < 0.015 {
@@ -115,6 +111,31 @@ final class SpectrumEngine: ObservableObject {
         if !playing && settled && !realRequested {
             stopSimTimer()
             simTime = 0
+        }
+    }
+
+    /// 권한 없이 도는 기본 반응 모드도 왼쪽=저음 / 가운데=보컬 / 오른쪽=고음 특성을 살린다.
+    private static func simTarget(index i: Int, time t: Double) -> Double {
+        let base = simBase[i]
+        let gain = simGain[i]
+        switch i {
+        case 0, 1:
+            // 저음: 느리고 묵직한 파동 + 둥근 킥 펄스
+            let slow = 0.5 + 0.5 * sin(t * (1.25 + Double(i) * 0.22) + Double(i) * 0.6)
+            let kick = pow(max(0.0, sin(t * 3.6 + Double(i) * 0.35)), 4.0)
+            return min(0.86, base + gain * (0.62 * slow + 0.38 * kick))
+        case 2, 3:
+            // 중음(보컬): 말하듯 리드미컬하게 오르내림
+            let syllable = 0.5 + 0.5 * sin(t * 3.2 + Double(i) * 1.1)
+            let phrase = 0.55 + 0.45 * sin(t * 0.9 + Double(i) * 0.7)
+            let value = base + gain * (0.45 + 0.55 * syllable) * phrase
+            return min(0.82, max(0.08, value))
+        default:
+            // 고음(존재감·공기): 빠르고 잔잔한 반짝임
+            let sparkle = abs(sin(t * (5.6 + Double(i) * 0.9) + Double(i) * 1.3) * sin(t * 2.3 + Double(i) * 0.5))
+            let airy = 0.5 + 0.5 * sin(t * 0.7 + Double(i) * 2.1)
+            let value = base + gain * pow(sparkle, 1.4) * (0.55 + 0.45 * airy)
+            return min(0.72, max(0.06, value))
         }
     }
 

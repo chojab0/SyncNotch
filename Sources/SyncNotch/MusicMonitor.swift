@@ -40,8 +40,14 @@ final class MusicMonitor {
             try
                 set pos to (player position) as string
             end try
+            -- macOS 14(Sonoma)+ / macOS 27: Apple Music은 '좋아요'를 favorited에 저장한다.
+            -- (loved는 예전 속성이라 스트리밍 곡에서 false로 읽히곤 한다). favorited 우선, 실패 시 loved 폴백.
             try
-                if loved of t then set lv to "1"
+                if favorited of t then set lv to "1"
+            on error
+                try
+                    if loved of t then set lv to "1"
+                end try
             end try
             return ps & sep & n & sep & a & sep & al & sep & d & sep & pos & sep & lv
         on error errMsg number errNum

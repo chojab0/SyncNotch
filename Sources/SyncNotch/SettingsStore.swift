@@ -18,6 +18,9 @@ final class SettingsStore: ObservableObject {
     @Published var customColorHex: String { didSet { defaults.set(customColorHex, forKey: SettingsKey.customColorHex) } }
     @Published var wallpaperSync: Bool { didSet { defaults.set(wallpaperSync, forKey: SettingsKey.wallpaperSync) } }
     @Published var menuBarIcon: Bool { didSet { defaults.set(menuBarIcon, forKey: SettingsKey.menuBarIcon) } }
+    @Published var deviceNoticeEnabled: Bool { didSet { defaults.set(deviceNoticeEnabled, forKey: SettingsKey.deviceNoticeEnabled) } }
+    @Published var chargingNoticeEnabled: Bool { didSet { defaults.set(chargingNoticeEnabled, forKey: SettingsKey.chargingNoticeEnabled) } }
+    @Published var liveLyricsWallpaper: Bool { didSet { defaults.set(liveLyricsWallpaper, forKey: SettingsKey.liveLyricsWallpaper) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -32,6 +35,9 @@ final class SettingsStore: ObservableObject {
         customColorHex = defaults.string(forKey: SettingsKey.customColorHex) ?? "34F5A5"
         wallpaperSync = defaults.object(forKey: SettingsKey.wallpaperSync) as? Bool ?? false
         menuBarIcon = defaults.object(forKey: SettingsKey.menuBarIcon) as? Bool ?? false
+        deviceNoticeEnabled = defaults.object(forKey: SettingsKey.deviceNoticeEnabled) as? Bool ?? true
+        chargingNoticeEnabled = defaults.object(forKey: SettingsKey.chargingNoticeEnabled) as? Bool ?? true
+        liveLyricsWallpaper = defaults.object(forKey: SettingsKey.liveLyricsWallpaper) as? Bool ?? false
     }
 
     var customColor: Color {

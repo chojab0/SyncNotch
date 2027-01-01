@@ -159,6 +159,26 @@ struct HUDToast: Equatable {
     var id = UUID()
 }
 
+/// 기기 연결(에어팟·블루투스 오디오) 알림.
+struct DeviceConnectNotice: Equatable {
+    var deviceName: String
+    var symbol: String   // SF Symbol 이름 (airpodspro, airpodsmax, airpods, headphones, hifispeaker.fill …)
+}
+
+/// 충전 시작 알림.
+struct ChargingNotice: Equatable {
+    var percent: Int        // 0...100
+    var isCharging: Bool
+    var onAC: Bool
+}
+
+/// 노치 알약에 잠깐 나타나는 보조 모드 (음량·밝기 HUD / 기기 연결 / 충전).
+enum PillAux: Equatable {
+    case hud(HUDToast)
+    case device(DeviceConnectNotice)
+    case charging(ChargingNotice)
+}
+
 /// 노치 패널 안에서 보여 주는 페이지.
 enum PanelPage: Equatable {
     case nowPlaying

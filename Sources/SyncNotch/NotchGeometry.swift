@@ -33,13 +33,15 @@ enum NotchGeometry {
             m.notchWidth = width
             m.notchHeight = topInset
             m.topOffset = 0
-            m.compactWidth = width + m.wingWidth * 2
+            // 접힌 알약은 항상 실제 하드웨어 노치보다 좌우로 최소 10pt 이상 넓어야 한다
+            // (접힐 때 스프링이 줄어들어 실제 노치 모서리가 드러나는 현상 방지).
+            m.compactWidth = max(width + m.wingWidth * 2, width + 10)
         } else {
             m.hasNotch = false
             m.notchWidth = 176
             m.notchHeight = 30
             m.topOffset = max(0, screen.frame.maxY - screen.visibleFrame.maxY) + 8
-            m.compactWidth = m.notchWidth + 36 * 2
+            m.compactWidth = max(m.notchWidth + 36 * 2, m.notchWidth + 10)
         }
         return m
     }
@@ -96,11 +98,34 @@ enum NotchGeometry {
                       height: m.notchHeight + bottomMargin)
     }
 
-    static func hudWindowFrame(_ m: NotchMetrics) -> CGRect {
-        let size = CGSize(width: 264, height: 46)
-        let top = m.screenFrame.maxY - m.topOffset - m.notchHeight - 12
-        return CGRect(x: m.screenFrame.midX - size.width / 2,
-                      y: top - size.height,
-                      width: size.width, height: size.height)
+    // MARK: - 노치 알약 보조 모드(HUD · 기기 연결 · 충전) 치수
+
+    /// 음량·밝기 HUD: 노치 좌우 날개에 아이콘과 막대+%를 담는다.
+    static let hudWingWidth: CGFloat = 86
+    /// 기기 연결 알림: 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름+"연결됨".
+    static let deviceLeftWingWidth: CGFloat = 78
+    static let deviceRightWingWidth: CGFloat = 148
+    /// 충전 알림: 왼쪽 "충전 중", 오른쪽 %+미니 충전 링.
+    static let chargingLeftWingWidth: CGFloat = 88
+    static let chargingRightWingWidth: CGFloat = 108
+
+    static func auxPillWidth(_ m: NotchMetrics, aux: PillAux?) -> CGFloat {
+        guard let aux = aux else { return m.compactWidth }
+        switch aux {
+        case .hud:
+            return max(m.compactWidth, m.notchWidth + hudWingWidth * 2)
+        case .device:
+            return max(m.compactWidth, m.notchWidth + deviceLeftWingWidth + deviceRightWingWidth)
+        case .charging:
+            return max(m.compactWidth, m.notchWidth + chargingLeftWingWidth + chargingRightWingWidth)
+        }
+    }
+
+    /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 높이, 좌우로만 넓어짐).
+    static func auxWindowFrame(_ m: NotchMetrics, aux: PillAux?) -> CGRect {
+        let w = auxPillWidth(m, aux: aux)
+        return CGRect(x: m.screenFrame.midX - w / 2,
+                      y: m.screenFrame.maxY - m.topOffset - m.notchHeight,
+                      width: w, height: m.notchHeight)
     }
 }

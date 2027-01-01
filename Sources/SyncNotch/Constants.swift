@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "1.0.0"
+    static let appVersion = "2.0.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (LyricLine.words 확장 포함).
@@ -23,6 +23,11 @@ enum Constants {
     static let panelLyricExtra: CGFloat = 28
     static let lyricBarHeight: CGFloat = 34   // 간격 6 + 알약 28
     static let shadowMargin: CGFloat = 28
+
+    // MARK: - 노치 보조 알림 표시 시간(초)
+    static let hudDuration: Double = 1.5
+    static let deviceNoticeDuration: Double = 2.6
+    static let chargingNoticeDuration: Double = 2.5
 
     // MARK: - 데이터 폴더 (~/.syncnotch)
     static let dataDirectory: URL = {
@@ -82,4 +87,7 @@ enum SettingsKey {
     static let customColorHex = "spectrumCustomColorHex"
     static let wallpaperSync = "wallpaperSyncEnabled"
     static let menuBarIcon = "menuBarIconEnabled"
+    static let deviceNoticeEnabled = "deviceNoticeEnabled"
+    static let chargingNoticeEnabled = "chargingNoticeEnabled"
+    static let liveLyricsWallpaper = "liveLyricsWallpaperEnabled"
 }

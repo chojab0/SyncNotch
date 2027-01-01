@@ -80,7 +80,7 @@ struct NowPlayingIslandView: View {
 
             Group {
                 if showSpectrum {
-                    SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 3, spacing: 3, maxHeight: 32, minHeight: 5)
+                    SpectrumView(bars: spectrum.bars, palette: palette, barWidth: 2, spacing: 4, maxHeight: 32, minHeight: 5)
                         .opacity(engine.hasTrack ? 1.0 : 0.4)
                 } else {
                     Color.clear

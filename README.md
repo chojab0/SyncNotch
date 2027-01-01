@@ -37,11 +37,12 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
   - 오른쪽 **6캡슐 스펙트럼** (가장자리 낮고 가운데 높은 대칭, 3pt 캡슐, 앨범 표지 색 그라데이션)
   - 가운데 줄: `0:19` · **두꺼운 캡슐 진행 막대**(호버/드래그하면 6.5pt → 9pt로 살짝 두꺼워짐, 드래그 탐색 가능) · `-3:44`
   - 아래 줄: `star` · `backward.fill` · `pause.fill/play.fill` · `forward.fill` · `airplayaudio` — 5개가 균등 배치
-  - `star` → Apple Music 좋아요(loved) 토글, `airplayaudio` → 사운드 출력 설정 열기
+  - `star` → Apple Music 즐겨찾기(`favorited`, 구버전은 `loved` 폴백) 토글, `airplayaudio` → 사운드 출력 설정 열기
   - 설정에서 가사 한 줄이 켜져 있으면 카드 맨 아래에 조용히 한 줄 더 붙는다.
 - **Apple 풍 모션**:
-  - 펼침 `.spring(response: 0.44, dampingFraction: 0.78)` / 접힘 `.spring(response: 0.34, dampingFraction: 0.86)` — 살짝 탄성 있는 다이나믹 아일랜드 느낌
-  - 내용은 `0.94` 스케일 + 블러 + 페이드로 스태거드 등장
+  - 펼침 `.spring(response: 0.40, dampingFraction: 0.80)` — 살짝 탄성 있는 다이나믹 아일랜드 느낌 / 접힘은 크리티컬 댐핑(`damping 1.0`)이라 실제 하드웨어 노치보다 좁아지지 않는다
+  - **페이드·블러 전환 없음**: 검은 알약 껍데기의 width·height·bottomRadius만 기하학적으로 모핑하고 내용은 같은 모양 마스크 안에 즉시 표시(+미세한 스케일 0.96)된다
+  - 6캡슐 스펙트럼은 가늘게(접힘 1.5pt · 펼침 2pt) 여백 있게
   - 모든 버튼에 `AppleBounceButtonStyle`(누르면 0.84 스케일 + 흰색 14% 원형 하이라이트, 떼면 스프링 바운스)
   - Play↔Pause · Star 토글은 `.contentTransition(.symbolEffect(.replace))`, 이전/다음 곡은 ±3pt 넛지, 별은 누를 때 팝
 
@@ -58,7 +59,7 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 - **색상 모드** (설정 → 스펙트럼 & 색상):
   - **앨범 표지 색 자동**: 600×600 표지를 28×28로 다운샘플링해 12개 색상(hue) 구간을 채도·밝기 가중으로 집계 — 어둡고 칙칙한 검정·회색은 제외하고 선명한 두 색을 뽑아 위→아래 그라데이션으로 쓴다. 표지가 바뀌면 색도 바로 바뀐다.
   - **직접 지정**: 화이트 · 민트(`#34F5A5`) · 블루 · 인디고 · 핑크 · 오렌지 프리셋 스와치 + 네이티브 `ColorPicker`
-- **실시간 시스템 오디오 반응** (기본 OFF):
+- **실시간 시스템 오디오 반응** (기본 OFF): 왼쪽부터 40–100 / 100–250 / 250–700 / 700–2200 / 2200–6000 / 6000–14000 Hz 로그 밴드, dB 스케일(-55…-6 dB → 0.10…0.95) + 기울기 보정 + 비대칭 어택/릴리즈(0.55/0.16). 기본 반응 모드도 왼쪽 저음·가운데 보컬·오른쪽 고음 특성을 살린다.
   - 켜면 **ScreenCaptureKit 오디오 전용 `SCStream`** 으로 시스템 소리를 받아 **Accelerate vDSP FFT(2048)** → 6개 로그 밴드(45Hz~9kHz)로 분석한다. 이때 macOS가 "시스템 오디오 녹음" 권한을 물어본다.
   - 권한이 없거나 실패하면 **Apple Music 재생 상태에 맞춘 부드러운 재생 반응 애니메이션**으로 자동 대체된다: 재생 중일 때만 유기적으로 움직이고, 일시정지하면 조용히 가라앉는다.
   - 정직하게: 이 기능은 *시스템 오디오 캡처* 권한이 필요하고, 켜지 않아도 스펙트럼은 항상 재생 반응으로 살아 있다.
@@ -69,15 +70,18 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
   - **잠금화면 노치 UI** (기본): 잠금 중 노치에 연출을 띄운다.
     - 왼쪽: `lock.fill` → 해제 시 `lock.open.fill` (SF Symbols replace + bounce)
     - 오른쪽: **Touch ID 사용 가능 기기**(`LAContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics)`)면 Apple Duo에서 영감을 받은 **지문 스캔 동심원 펄스**(`touchid` 심볼), Touch ID가 없으면 **`@ # $ % ^ & ! *` 비밀번호 마스크 글리프**가 슬롯을 하나씩 번갈아 페이드 인/아웃
-    - 해제(`screenIsUnlocked`) 순간: 글로우 링이 퍼지고, 다이나믹 아일랜드식 스케일 바운스(1.05 → 1.03 → 1.0), 민트 `checkmark.circle.fill` 체크 플래시 → 부드럽게 접혀 평소 노치로 복귀
+    - 해제(`screenIsUnlocked`) 순간: 글로우 링이 퍼지고, 다이나믹 아일랜드식 스케일 바운스(1.05 → 1.03 → 1.0), **순수 흰색** `checkmark.circle.fill` 체크 플래시 → 부드럽게 접혀 평소 노치로 복귀 (잠금 화면의 모든 색은 흰색만 사용)
+    - Touch ID 우측 연출은 Apple Face ID 등록 스타일의 **분절 아크 다이얼**(바깥 4개·안쪽 4개 둥근 아크가 천천히 회전하며 물결처럼 밝아짐 + 가운데 공식 `touchid` SF Symbol), 해제 순간 하나의 밝은 흰 링으로 완성
+    - 비밀번호 모드에서는 `@ # $ % ^ & ! *` 글리프가 4칸에 **한 글자씩 순서대로** 부드럽게 나타났다 지워지길 반복
   - **설정 창 / (선택) 메뉴 막대에 미리보기 버튼 2개**: `잠금화면 Touch ID 미리보기`, `잠금화면 비밀번호 미리보기` — 약 2.5초 잠금 상태 → 해제 애니메이션 → 접힘.
-  - **솔직한 한계**: 실제 잠금 화면에서 SyncNotch는 창 레벨을 `screenSaver + 1`로 올리고 `[.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`로 띄우려 시도하지만, macOS가 잠금 화면 보안 창을 더 위에 가리면 보이지 않을 수 있다. 실제 표시는 맥북에서 직접 확인이 필요하다 — 미리보기로 연출은 언제든 확인 가능.
+  - **실제 잠금 화면 표시**: `jonnyoo/glance`와 같은 비공개 SkyLight(WindowServer) 방식 — `dlopen`/`dlsym`으로 `SLSMainConnectionID` · `SLSSpaceCreate(conn, 1, 0)` · `SLSSpaceSetAbsoluteLevel(conn, space, 400)` · `SLSShowSpaces` · `SLSSpaceAddWindowsAndRemoveFromSpaces` · `SLSRemoveWindowsFromSpaces`를 불러 알림 센터 잠금 화면 레벨의 전용 space에 노치 창을 붙인다. 실제로 잠긴 동안(`CGSSessionScreenIsLocked`)에만 붙이고 해제 즉시 분리하며, 로드 실패 시 조용히 일반 창으로 폴백한다. 잠금/해제 알림이 누락되면 wake 후 세션 상태로 다시 맞춘다.
 
 ### 5. 음량 · 밝기 + 노치 HUD
 - **음량**: CoreAudio HAL (`kAudioHardwareServiceDeviceProperty_VirtualMainVolume`, 실패 시 `kAudioDevicePropertyVolumeScalar`/Mute 폴백) — 별도 권한 없음. 음소거 토글 포함.
 - **밝기**: `DisplayServices.framework`를 `dlopen`/`dlsym`으로 동적 로드(`DisplayServicesGetBrightness`/`SetBrightness`) — 프레임워크 링크 없음, 내장 Apple Silicon 디스플레이에서 동작, 외부 모니터면 슬라이더가 안내 문구로 바뀐다.
 - 설정 창의 **음량 & 밝기** 섹션에 라이브 슬라이더.
-- **노치 음량·밝기 HUD** (기본 ON): 시스템 음량·음소거·밝기가 바뀌면(키보드 밝기/음량 키 포함) 노치 아래에 슬림한 캡슐 HUD가 1.6초간 나타났다 스르륵 사라진다. 노치가 펼쳐져 있거나 잠금/숨김 상태면 방해하지 않도록 뜨지 않는다.
+- **노치 음량·밝기 HUD** (기본 ON): 별도 팝업 창이 아니라 **노치 알약 자체가 좌우로 넓어지는 슬림 HUD 모드**로 표시된다 — 왼쪽에 스피커/해/음소거 SF Symbol, 오른쪽에 매끄러운 캡슐 막대 + 숫자 %, 1.5초 뒤 원래 노치로 접힌다. 노치가 펼쳐져 있거나 잠금/숨김 상태면 방해하지 않는다.
+- **기기 연결 · 충전 노치 알림** (기본 ON): CoreAudio HAL(기본 출력 변경)로 에어팟·블루투스 헤드폰/스피커 연결을 감지해 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름+“연결됨”을 2.6초간 보여 주고, IOKit.ps로 배터리→AC/충전 전환을 감지해 왼쪽 “충전 중”, 오른쪽 배터리 %+미니 충전 링을 2.5초간 보여 준다. 설정의 미리보기 버튼으로 바로 확인 가능.
 - 정직하게: macOS 기본 시스템 HUD를 끄거나 가리지 않는다. 미디어 키를 가로채는 데 손쉬운 사용 권한이 필요하고 macOS 정책상 막히는 경우가 있어, 대신 바뀐 값을 감지해 노치 HUD로 보여 준다.
 
 ### 6. 키보드 청소 잠금 (`KeyboardCleanTool` 대체)
@@ -97,11 +101,9 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 - "로그인 항목 설정 열기" 버튼으로 `시스템 설정 → 일반 → 로그인 항목`을 바로 열 수 있다.
 - 앱을 `/Applications`에 두는 게 가장 안정적이다.
 
-### 8. 앨범 아트 배경화면 (기본 OFF)
-- 설정 → 배경화면의 **"앨범 아트 앰비언트 배경화면"** 을 켜면, 곡이 바뀔 때마다 앨범 표지로 **화면 해상도의 흐릿한 배경화면 PNG**를 만든다: CoreImage로 화면을 채우게 확대 → 대형 가우시안 블러 → 채도/밝기 보정 → 비네트. 앨범 아트가 없으면 팔레트 그라데이션으로 대체.
-- 파일은 `~/Library/Caches/SyncNotch/wallpapers/`에만 쓰고, 새 곡이 오면 이전 파일을 지운다.
-- **원래 배경화면은 화면별로 저장**해 두고, 토글을 끄거나 앱을 종료하면 그대로 복원한다.
-- **잠금화면 배경화면**: macOS는 보통 바탕화면 이미지를 잠금화면에도 그대로 따라 보여 준다(시스템 설정에서 공간 사진·동영상 등으로 따로 덮지 않은 경우). 잠금화면 위 실시간 가사·잠금화면 전용 배경 교체는 macOS 보안 정책상 일반 앱이 할 수 없어서, 비공개 해킹 없이 공개 API만 사용한다.
+### 8. 앨범 아트 배경화면 & 라이브 가사 바탕화면 (둘 다 기본 OFF)
+- **정적 앨범 아트 앰비언트 배경화면**: 곡이 바뀌면 앨범 표지를 화면에 100% 꽉 차게 aspect-fill하고 `.clampedToExtent()` → `CIGaussianBlur`(화면 너비의 5.5%) → `.cropped(to: fullRect)` → `CIColorControls`(채도 1.35 · 대비 1.08 · 밝기 −0.08) → 어두운 세로 스크림(위 0.30 → 가운데 0.22 → 아래 0.40) + 가장자리 비네트로 렌더링한다. 밝은 표지도 무드 있게 가라앉고 검은 테두리·밀키한 회색 안개가 생기지 않는다. 원래 배경화면 URL은 화면별 디스플레이 UUID로 기억해 두고, 끄거나 앱을 종료하면 그대로 복원한다.
+- **라이브 가사 바탕화면**: 배경화면 바로 위·데스크톱 아이콘 바로 아래 레벨(`desktopWindow + 1`, 클릭 통과)의 테두리 없는 전체 화면 창. 왼쪽(~40%) 큰 라운드 앨범 표지 + 곡 제목·아티스트, 오른쪽(~43%) Apple Music 풀스크린 스타일 실시간 싱크 가사(활성 줄 흰색 볼드 + 주변 줄 반투명, 부드러운 세로 스크롤). 배경은 같은 앨범 아트를 블러한 앰비언트 이미지. 가사 줄·트랙이 바뀔 때만 다시 그려 CPU를 적게 쓰고, 잠금 중·화면 잠자기 중에는 숨긴다. 정적 배경화면과 따로 켜고 끌 수 있으며 끄면 창만 닫히고 바탕화면 설정은 그대로다.
 
 ### 9. 선택형 메뉴 막대 아이콘 (기본 OFF)
 - 설정 → 일반 → **"메뉴 막대 아이콘 표시"** 를 켜면 메뉴 막대에서 노치 표시/가사 한 줄/HUD/잠금 화면 모드/미리보기/키보드 청소/로그인 시 자동 실행을 빠르게 켜고 끌 수 있다.
@@ -124,7 +126,10 @@ sync-notch-mac/
    ├─ NotchRootView.swift                          루트 + 접힌 노치(아트/스펙트럼) + 가사 알약
    ├─ NotchExpandedView.swift · NotchStyle.swift   다이나믹 아일랜드 카드 · 모양/버튼/슬라이더/스펙트럼
    ├─ LockScreenManager.swift · LockScreenNotchView.swift  잠금 이벤트 · 지문/비밀번호 연출 · 미리보기
-   ├─ HUDWindowController.swift                    노치 음량·밝기 HUD 토스트
+   ├─ NotchSkyLight.swift                         비공개 SkyLight(dlopen) 잠금 화면 space 위임
+   ├─ DeviceConnectionMonitor.swift               CoreAudio 기본 출력 변경(에어팟·블루투스) 감지
+   ├─ PowerSourceMonitor.swift                    IOKit.ps 배터리→AC/충전 감지
+   ├─ LiveLyricsWallpaperController.swift         라이브 가사 바탕화면 창(왼쪽 표지·오른쪽 싱크 가사)
    ├─ PlayerEngine.swift · MusicMonitor.swift · MusicController.swift · MediaRemoteFallback.swift
    ├─ LyricsService.swift · LrcParser.swift(Enhanced LRC) · LyricMatcher.swift · LyricTimeline.swift
    ├─ LyricsCache.swift · ITunesCatalog.swift · ArtworkLoader.swift · AlbumPalette.swift · HTTP.swift

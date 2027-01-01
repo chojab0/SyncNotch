@@ -283,6 +283,7 @@ struct SpectrumSectionView: View {
 struct AudioSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var system: SystemControls
+    @ObservedObject var notch: NotchController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -344,8 +345,8 @@ struct AudioSectionView: View {
             }
 
             SettingsCard {
-                SettingsCardTitle(title: "노치 HUD 토스트", systemImage: "capsule.fill")
-                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 노치 아래에 슬림한 HUD가 1.6초간 나타났다 스르륵 사라져요.", isOn: $settings.hudEnabled)
+                SettingsCardTitle(title: "노치 HUD", systemImage: "capsule.fill")
+                SettingsToggleRow(title: "노치 음량·밝기 HUD", subtitle: "음량이나 밝기가 바뀌면 별도 팝업 없이 노치 알약 자체가 좌우로 넓어져 슬림 HUD(왼쪽 아이콘 · 오른쪽 막대+%)로 보여 주고, 1.5초 뒤 원래 노치로 접혀요.", isOn: $settings.hudEnabled)
                 HStack(spacing: 8) {
                     SettingsButton(title: "음량 HUD 미리보기", systemImage: "speaker.wave.2.fill") {
                         system.previewHUD(.volume, value: 55)
@@ -356,6 +357,22 @@ struct AudioSectionView: View {
                     Spacer()
                 }
                 SettingsNoteText("HUD는 클릭을 가로채지 않고 노치가 접혀 있을 때만 떠요. macOS 기본 시스템 HUD를 끄거나 가리는 기능은 아니에요 — 미디어 키를 가로채는 데 손쉬운 사용 권한이 필요하고 macOS 보안 정책상 안 되는 경우가 있어서, 대신 바뀐 값에 맞춰 노치에서 조용히 보여 줘요.")
+            }
+
+            SettingsCard {
+                SettingsCardTitle(title: "연결 · 충전 노치 알림", systemImage: "airpodspro")
+                SettingsToggleRow(title: "기기 연결 알림 (에어팟 · 블루투스 오디오)", subtitle: "에어팟·헤드폰·스피커가 기본 출력으로 연결되면 노치 알약이 넓어지며 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름과 ‘연결됨’을 2.6초간 보여 줘요.", isOn: $settings.deviceNoticeEnabled)
+                SettingsToggleRow(title: "충전 알림 (전원 연결)", subtitle: "전원을 꽂아 충전을 시작하면 노치 알약에 왼쪽 ‘충전 중’, 오른쪽 배터리 %와 미니 충전 링을 2.5초간 보여 줘요.", isOn: $settings.chargingNoticeEnabled)
+                HStack(spacing: 8) {
+                    SettingsButton(title: "에어팟 연결 미리보기", systemImage: "airpodspro") {
+                        notch.showDeviceConnect(DeviceConnectNotice(deviceName: "AirPods Pro", symbol: "airpodspro"))
+                    }
+                    SettingsButton(title: "충전 시작 미리보기", systemImage: "bolt.fill") {
+                        notch.showCharging(ChargingNotice(percent: 82, isCharging: true, onAC: true))
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("CoreAudio와 IOKit.ps 공개 API만 사용해 감지해요(권한 없음). 노치가 접혀 있을 때만 나타나고 클릭을 가로채지 않아요.")
             }
         }
     }
@@ -413,7 +430,7 @@ struct LockSectionView: View {
 
             SettingsCard {
                 SettingsCardTitle(title: "솔직한 안내", systemImage: "info.circle.fill")
-                SettingsNoteText("실제 잠금 화면에서는 창 레벨을 screenSaver+1로 올리고 모든 스페이스에 붙도록 설정해 띄우려고 시도해요. 다만 macOS가 잠금 화면 보안 창을 더 위에 가리는 경우에는 보이지 않을 수 있어요 — 그때는 위의 미리보기 버튼으로 연출을 확인하고, 겹침이 싫으면 '숨김 (Glance 양보)'를 골라 주세요. 화면 잠금 이벤트는 com.apple.screenIsLocked/screenIsUnlocked 분산 알림으로 받아요.")
+                SettingsNoteText("실제 잠금 화면에서는 jonnyoo/glance와 같은 방식으로 비공개 SkyLight(WindowServer) space를 알림 센터 잠금 화면 레벨(400)로 만들어 그 위에 노치 창을 올려요(dlopen 동적 로드라 실패해도 조용히 일반 창으로 폴백). 화면 잠금 이벤트는 com.apple.screenIsLocked/screenIsUnlocked 분산 알림과 CoreGraphics 세션 상태로 확인하고, 잠금 해제 즉시 space에서 분리해요.")
             }
         }
     }
@@ -424,14 +441,15 @@ struct LockSectionView: View {
 struct WallpaperSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var wallpaper: WallpaperSyncController
+    @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsCard {
-                SettingsCardTitle(title: "앨범 아트 배경화면", systemImage: "photo.on.rectangle.angled")
+                SettingsCardTitle(title: "정적 앨범 아트 배경화면", systemImage: "photo.on.rectangle.angled")
                 SettingsToggleRow(
                     title: "앨범 아트 앰비언트 배경화면 (기본 꺼짐)",
-                    subtitle: "노래가 바뀌면 앨범 표지로 화면 해상도의 흐릿한 앰비언트 배경화면을 만들어 바탕화면에 적용해요. 처음 켤 때 원래 배경화면을 기억해 두었다가, 끄거나 앱을 종료하면 그대로 되돌려 놓아요.",
+                    subtitle: "노래가 바뀌면 앨범 표지를 화면에 꽉 차게(100% full-bleed) 블러·채도·대비 보정하고 어두운 앰비언트 스크림을 입혀 바탕화면에 적용해요. 처음 켤 때 원래 배경화면을 기억해 두었다가, 끄거나 앱을 종료하면 그대로 되돌려 놓아요.",
                     isOn: $settings.wallpaperSync
                 )
                 HStack(spacing: 8) {
@@ -452,10 +470,30 @@ struct WallpaperSectionView: View {
             }
 
             SettingsCard {
+                SettingsCardTitle(title: "라이브 가사 바탕화면", systemImage: "text.quote")
+                SettingsToggleRow(
+                    title: "라이브 가사 바탕화면 (기본 꺼짐)",
+                    subtitle: "바탕화면 바로 위에 전체 화면 창을 깔아 왼쪽엔 큰 앨범 표지·곡 정보, 오른쪽엔 Apple Music 풀스크린 스타일의 실시간 싱크 가사를 띄워요. 다른 앱 창과 데스크톱 아이콘은 그대로 위에 있어 클릭도 정상이고, 잠금 중에는 자동으로 숨겨요.",
+                    isOn: $settings.liveLyricsWallpaper
+                )
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(liveWallpaper.isActive ? Color.syncMint : Color.white.opacity(0.3))
+                        .frame(width: 7, height: 7)
+                    Text(liveWallpaper.statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Spacer()
+                }
+                SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요.")
+            }
+
+            SettingsCard {
                 SettingsCardTitle(title: "바탕화면 & 잠금화면", systemImage: "lock.display")
-                SettingsInfoRow(label: "바탕화면", value: "NSWorkspace.setDesktopImageURL로 바로 바뀌어요. 화면마다 원래 배경화면 URL을 따로 기억해 둬요.")
-                SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 다만 시스템 설정에서 공간 사진·동영상 등으로 따로 지정해 두었다면 그대로 유지돼요.")
-                SettingsNoteText("잠금화면 위에 실시간 가사를 그리고 잠금화면 전용 배경화면을 직접 바꾸는 것은 macOS 보안 정책상 일반 앱이 할 수 없어요. SyncNotch는 공개 API(바탕화면 설정)만 사용하고, 비공개 잠금화면 해킹은 하지 않아요. 생성된 이미지는 ~/Library/Caches/SyncNotch/wallpapers/에만 쓰이고 오래된 파일은 자동으로 지워요.")
+                SettingsInfoRow(label: "정적 배경화면", value: "NSWorkspace.setDesktopImageURL로 바로 바뀌어요. 화면마다 원래 배경화면 URL을 안정적인 디스플레이 UUID로 기억해 둬요.")
+                SettingsInfoRow(label: "라이브 가사 창", value: "배경화면 바로 위·데스크톱 아이콘 바로 아래 레벨의 클릭 통과 창이라 아이콘과 앱 창을 가리지 않아요. 가사 줄이 바뀔 때만 다시 그려 CPU를 적게 써요.")
+                SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 라이브 가사 창은 잠금 중·화면 잠자기 중에는 숨겨요.")
+                SettingsNoteText("생성된 이미지는 ~/Library/Caches/SyncNotch/wallpapers/에만 쓰이고 오래된 파일은 자동으로 지워요.")
             }
         }
     }
