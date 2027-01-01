@@ -24,6 +24,8 @@ struct UpdateRelease: Equatable {
 
 enum UpdateError: LocalizedError {
     case network(String)
+    /// 타임아웃·연결 끊김처럼 잠시 뒤 다시 해 보면 될 수 있는 네트워크 오류 (v2.3.3 자동 재시도 대상).
+    case transientNetwork(String)
     case http(Int)
     case badResponse
     case noAsset
@@ -36,6 +38,7 @@ enum UpdateError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .network(let message): return message
+        case .transientNetwork(let message): return message
         case .http(let code): return "서버가 HTTP \(code)로 응답했어요."
         case .badResponse: return "릴리스 정보 형식이 예상과 달라요."
         case .noAsset: return "릴리스에 .zip 업데이트 파일이 없어요."
@@ -45,6 +48,46 @@ enum UpdateError: LocalizedError {
         case .launchFailed(let message): return "업데이트 스크립트를 실행하지 못했어요: \(message)"
         case .busy: return "이미 다른 작업이 진행 중이에요."
         }
+    }
+}
+
+/// 업데이터 네트워크 타임아웃·재시도 정책 (v2.3.3).
+/// - 한국에서 GitHub CDN(`objects.githubusercontent.com`)이 느릴 때 30초 타임아웃으로 실패하던 문제를 고쳤다.
+/// - 확인(메타데이터)은 30초, zip 다운로드는 120초, 전체 리소스 한도는 600초까지 기다린다.
+/// - 타임아웃·연결 끊김 같은 **일시적** 오류는 1.5초 쉬었다가 최대 2번까지 자동으로 다시 시도한다.
+enum UpdateNetworkPolicy {
+    static let checkRequestTimeout: TimeInterval = 30
+    static let checkResourceTimeout: TimeInterval = 120
+    static let downloadRequestTimeout: TimeInterval = 120
+    static let downloadResourceTimeout: TimeInterval = 600
+    static let maxRetries = 2
+    static let retryBackoff: TimeInterval = 1.5
+
+    /// 타임아웃·연결 끊김·DNS·일시적 HTTP 오류처럼 재시도해 볼 가치가 있는 오류인지.
+    static func isTransient(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                 .dnsLookupFailed, .notConnectedToInternet, .internationalRoamingOff,
+                 .dataNotAllowed, .callIsActive, .secureConnectionFailed,
+                 .backgroundSessionWasDisconnected, .cannotLoadFromNetwork, .resourceUnavailable,
+                 .badServerResponse:
+                return true
+            default:
+                return false
+            }
+        }
+        if let updateError = error as? UpdateError {
+            switch updateError {
+            case .transientNetwork:
+                return true
+            case .http(let code):
+                return code == 408 || code == 429 || (500...599).contains(code)
+            default:
+                return false
+            }
+        }
+        return false
     }
 }
 
@@ -147,20 +190,23 @@ final class UpdateManager: ObservableObject {
         lastChecked = Date()
 
         var request = URLRequest(url: Self.releasesAPI)
-        request.timeoutInterval = 15
+        request.timeoutInterval = UpdateNetworkPolicy.checkRequestTimeout
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("SyncNotch/\(currentVersion) (macOS)", forHTTPHeaderField: "User-Agent")
 
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForRequest = UpdateNetworkPolicy.checkRequestTimeout
+        config.timeoutIntervalForResource = UpdateNetworkPolicy.checkResourceTimeout
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
 
         do {
-            let (data, response) = try await session.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else { throw UpdateError.http(status) }
+            let data: Data = try await Self.withRetry(logger: logger, label: "업데이트 확인") {
+                let (data, response) = try await session.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else { throw UpdateError.http(status) }
+                return data
+            }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw UpdateError.badResponse
             }
@@ -237,6 +283,25 @@ final class UpdateManager: ObservableObject {
 
     // MARK: - 다운로드
 
+    /// 일시적 오류(타임아웃·연결 끊김 등)면 1.5초 쉬었다가 최대 2번까지 다시 시도한다.
+    static func withRetry<T>(logger: AppLogger, label: String,
+                             operation: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await operation()
+            } catch {
+                if attempt < UpdateNetworkPolicy.maxRetries, UpdateNetworkPolicy.isTransient(error), !Task.isCancelled {
+                    attempt += 1
+                    logger.log("[Update] \(label) 일시적 오류(\(error.localizedDescription)) — \(UpdateNetworkPolicy.retryBackoff)초 뒤 재시도 \(attempt)/\(UpdateNetworkPolicy.maxRetries)")
+                    try? await Task.sleep(nanoseconds: UInt64(UpdateNetworkPolicy.retryBackoff * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
     private func download(_ release: UpdateRelease) async throws -> URL {
         guard let url = URL(string: release.zipURL) else { throw UpdateError.noAsset }
         let updatesDir = Constants.updatesDirectory
@@ -244,19 +309,35 @@ final class UpdateManager: ObservableObject {
         let destination = updatesDir.appendingPathComponent("SyncNotch-update.zip")
         try? FileManager.default.removeItem(at: destination)
 
-        let downloader = UpdateDownloader(destination: destination) { [weak self] progress in
-            Task { @MainActor [weak self] in
-                guard let self = self, case .downloading = self.phase else { return }
-                self.phase = .downloading(progress)
+        var attempt = 0
+        while true {
+            let downloader = UpdateDownloader(destination: destination) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self = self, case .downloading = self.phase else { return }
+                    self.phase = .downloading(progress)
+                }
+            }
+            activeDownloader = downloader
+            logger.log("[Update] 다운로드 시작: \(release.zipName) (\(release.zipURL))")
+            do {
+                let fileURL = try await downloader.start(from: url)
+                activeDownloader = nil
+                phase = .downloading(1.0)
+                logger.log("[Update] 다운로드 완료: \(fileURL.path)")
+                return fileURL
+            } catch {
+                activeDownloader = nil
+                if attempt < UpdateNetworkPolicy.maxRetries, UpdateNetworkPolicy.isTransient(error), !Task.isCancelled {
+                    attempt += 1
+                    phase = .downloading(0)
+                    try? FileManager.default.removeItem(at: destination)
+                    logger.log("[Update] 다운로드 일시적 오류(\(error.localizedDescription)) — \(UpdateNetworkPolicy.retryBackoff)초 뒤 재시도 \(attempt)/\(UpdateNetworkPolicy.maxRetries)")
+                    try? await Task.sleep(nanoseconds: UInt64(UpdateNetworkPolicy.retryBackoff * 1_000_000_000))
+                    continue
+                }
+                throw error
             }
         }
-        activeDownloader = downloader
-        defer { activeDownloader = nil }
-        logger.log("[Update] 다운로드 시작: \(release.zipName) (\(release.zipURL))")
-        let fileURL = try await downloader.start(from: url)
-        phase = .downloading(1.0)
-        logger.log("[Update] 다운로드 완료: \(fileURL.path)")
-        return fileURL
     }
 
     // MARK: - 압축 해제 & 설치 스크립트
@@ -446,8 +527,8 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
     func start(from url: URL) async throws -> URL {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 600
+        config.timeoutIntervalForRequest = UpdateNetworkPolicy.downloadRequestTimeout
+        config.timeoutIntervalForResource = UpdateNetworkPolicy.downloadResourceTimeout
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
@@ -459,6 +540,7 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             var request = URLRequest(url: url)
+            request.timeoutInterval = UpdateNetworkPolicy.downloadRequestTimeout
             request.setValue("SyncNotch/\(Constants.appVersion) (macOS)", forHTTPHeaderField: "User-Agent")
             session.downloadTask(with: request).resume()
         }
@@ -486,8 +568,12 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error, !finished {
-            complete(.failure(UpdateError.network("다운로드 실패: \(error.localizedDescription)")))
+        guard let error = error, !finished else { return }
+        let message = "다운로드 실패: \(error.localizedDescription)"
+        if UpdateNetworkPolicy.isTransient(error) {
+            complete(.failure(UpdateError.transientNetwork(message)))
+        } else {
+            complete(.failure(UpdateError.network(message)))
         }
     }
 

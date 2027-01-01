@@ -4,11 +4,11 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.3.2"
+    static let appVersion = "2.3.3"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
-    /// 가사 캐시 버전 (v2.3.2: 줄 종료 시각(end) 기반 간주 판정·음표-only 줄 제거 이전 캐시를 자동 폐기).
-    static let cacheVersion = 7
+    /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
+    static let cacheVersion = 8
 
     /// Apple Music 원본 가사(TTML) 캐시 파일 구분자 — LRCLIB/NetEase 캐시와 따로 저장한다.
     static let appleMusicCacheVariant = "apple"
@@ -22,8 +22,12 @@ enum Constants {
     /// 노치 레이아웃 기본값 (실제 값은 NotchGeometry가 화면에서 계산).
     static let wingWidth: CGFloat = 40
     static let expandedWidth: CGFloat = 424
-    static let panelHeightBase: CGFloat = 158
+    static let panelHeightBase: CGFloat = 142   // v2.3.3: 158 → 142, 세로 여백 16pt 압축(다이나믹 아일랜드 비례)
     static let panelLyricExtra: CGFloat = 28
+    /// 펼친 카드에서 하드웨어 노치 아래 콘텐츠가 시작하는 여백 · 카드 맨 아래 여백 (v2.3.3).
+    /// `MorphingTopRowView`의 펼침 아트·스펙트럼 좌표도 이 값을 그대로 쓴다.
+    static let expandedTopPadding: CGFloat = 2
+    static let expandedBottomPadding: CGFloat = 12
     static let lyricBarHeight: CGFloat = 34   // 간격 6 + 알약 28
     static let shadowMargin: CGFloat = 28
 
@@ -113,4 +117,6 @@ enum SettingsKey {
     static let edgeGlowThickness = "edgeGlowThickness"
     static let edgeGlowIntensity = "edgeGlowIntensity"
     static let edgeGlowBlur = "edgeGlowBlur"
+    /// 엣지 라이트를 노치 알약 둘레에도 표시할지 (기본 꺼짐 — 배경화면 위에만).
+    static let edgeGlowShowOnNotch = "edgeGlowShowOnNotch"
 }

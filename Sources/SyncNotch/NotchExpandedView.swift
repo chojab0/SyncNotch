@@ -17,13 +17,14 @@ struct NotchExpandedView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 하드웨어 노치 영역만 정확히 비워 두고, 그 아래 콘텐츠는 바로 붙인다.
             Color.clear.frame(height: metrics.hasNotch ? metrics.notchHeight : 8)
             NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
                                  showLyric: settings.showLyricBar && !engine.barText.isEmpty)
-                .frame(height: max(60, panelContentHeight - 14))
+                .frame(height: max(60, panelContentHeight - Constants.expandedTopPadding - Constants.expandedBottomPadding))
                 .padding(.horizontal, 20)
-                .padding(.top, 2)
-                .padding(.bottom, 12)
+                .padding(.top, Constants.expandedTopPadding)
+                .padding(.bottom, Constants.expandedBottomPadding)
         }
         .frame(width: metrics.expandedWidth, alignment: .top)
     }
@@ -45,14 +46,16 @@ struct NowPlayingIslandView: View {
     private var remaining: Double { max(0, engine.snapshot.duration - displayPos) }
 
     var body: some View {
+        // v2.3.3: 세로 여백을 조여 다이나믹 아일랜드 비례로 — 아트↔재생바·재생바↔버튼 사이 최소 간격을 4pt로 줄이고
+        // 남는 높이는 두 Spacer가 반으로 나눠 갖는다(카드 높이를 16pt 줄였어도 숨 쉴 틈은 유지).
         VStack(spacing: 0) {
             topRow
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
             progressRow
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
             controlsRow
             if showLyric && !engine.barText.isEmpty {
-                lyricRow.padding(.top, 8)
+                lyricRow.padding(.top, 6)
             }
         }
     }
@@ -175,7 +178,7 @@ struct NowPlayingIslandView: View {
             .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 40))
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(height: 38)
+        .frame(height: 36)
     }
 
     // MARK: - Lyric line (실제 Enhanced LRC 단어 타임스탬프가 있으면 단어별 강조)

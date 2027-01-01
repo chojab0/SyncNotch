@@ -43,7 +43,14 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 6. **잠금 해제 후 완전히 닫혔다가 다시 열기** — 해제 체크 플래시(.flash) 뒤 **맨 하드웨어 노치**(`postUnlockClosed`, 약 0.20초)로 날개를 비운 채 완전히 닫혔다가, 살아 있는 라이브 액티비티(음악 아트·스펙트럼)가 다시 스프링으로 열려요.
 7. **왼쪽 자물쇠 벡터 애니메이션** — iOS 잠금 화면 리듬을 따라 해제(`.unlocking`) 때 고리가 스프링 오버슈트로 위로 들리고(몸통 살짝 딥 → 리바운드) 0.14초 뒤 오른쪽 다리를 축으로 오른쪽으로 스윙해 열려요. 전부 순백(초록 없음).
 8. **라이브 가사 바탕화면 레이아웃·성능** — 활성 줄이 뷰포트 높이의 **40% 초점 앵커**에 오도록 고치고(큰 리스트가 프레임 가운데 정렬돼 위로 밀리던 버그 수정), 긴 한국어 가사는 30–34pt로 **두 줄까지 자연스럽게 줄바꿈**되어 말줄임(…)이 생기지 않아요. 가사가 없는 곡이 확정되면 앨범·제목이 화면 가운데로 스프링(0.55s) 이동해 `♪ 가사가 없는 곡이에요`를 보이고, 불러오는 중에는 이전 가사를 지우지 않아 깜박임이 없어요. 고재생 빈도(`LiveLyricPlayhead`)는 활성 줄 하나만 구독하고, 블러 배경은 곡당 한 번만 렌더해요.
-9. **엣지 라이트** — 기본이 더 밝고 선명해졌고(두께 20pt · 강도 1.0x · 번짐 20pt, 5겹 스트로크 블룸) 설정 슬라이더로 두께(4–48pt) · 강도(0.2–1.5x) · 번짐(6–48pt)을 조절해요. 화면 네 변 글로우는 **배경화면 레벨(`desktopWindow + 2`)**의 클릭 통과 창으로 내려가 앱 창 뒤·배경화면 위에 자연스럽게 살고, 노치 알약 둘레 랩 글로우는 노치 패널 안에 남아요. SwiftUI `.blur` 필터를 없애고 `.drawingGroup()`(Metal)으로 합성해 배경화면 프레임 드랍을 없앴어요.
+9. **엣지 라이트** — 설정 슬라이더로 두께(4–48pt) · 강도(0.2–1.5x) · 번짐(6–48pt)을 조절해요. 화면 네 변 빛은 **배경화면 레벨(`desktopWindow + 2`)**의 클릭 통과 창이라 모든 앱 창 뒤·배경화면 위에만 살아요. SwiftUI `.blur` 필터 없이 `.drawingGroup()`(Metal)으로 합성해 배경화면 프레임 드랍을 없앴어요.
+
+### ✨ v2.3.3 — 물결 왜곡 · 진짜 빛 엣지 · 끊김 없는 가사
+- **진짜 Metal 물결 왜곡** (`WaterRipple.metal` · `WaterRippleShader.swift`): 앨범 테두리의 하드한 선 파문을 지우고, **블러 배경 레이어에만** `layerEffect` 물결 굴절을 적용해요(앨범 표지·제목·가사는 항상 선명). 앨범의 실제 위치·크기·모서리 반경을 따라가는 라운드 사각형 SDF + 가우시안 밴드 `sin` 파동 + 옅은 코스틱 스페큘러(±10%)로, 저음(서브베이스·베이스) 온셋마다 최대 4개 파문이 물방울처럼 퍼져 나가요. 파문이 없거나 일시정지·잠금·설정 OFF면 `TimelineView`가 완전히 멈춰요(비용 0). `default.metallib`이 없으면 조용히 원본 배경만 그려요.
+- **엣지 라이트가 선이 아니라 진짜 빛으로** (`EdgeGlowController.swift`): 5겹 하드 스트로크를 지우고 위·아래·왼쪽·오른쪽 **네 개의 지수 곡선 `LinearGradient` 비네트**(1.00 → 0.58 → 0.24 → 0.07 → 0)와 모서리 `RadialGradient` 블렌드로 바꿨어요(하드한 선·X자 이음매 없음, `.blur` 없이 `.drawingGroup()` 60fps). 노치 알약 둘레 랩 글로우는 새 토글 **노치 둘레에도 빛 표시(`edgeGlowShowOnNotch`, 기본 꺼짐)**를 켰을 때만 부드러운 빛으로 그려요 — 기본값에서는 엣지 라이트가 앱 창 위에 전혀 뜨지 않아요.
+- **끊김 없는 가사 스크롤 · 진짜 음절 타이밍**: 줄마다 중복 `.id` 제거, 캐스케이드 지연을 보이는 6줄까지만 `min(rel, 6) × 0.032s`(최대 0.19s)로 제한, 뷰포트 밖(`abs(rel) > 10`) 줄은 스프링 애니메이션을 아예 돌리지 않아요. 줄 전환 때 뷰를 갈아 끼우지 않는 안정된 `LyricLineContent` + 항상 붙어 있는 저음 전용 `ActiveLineBreath`(서브베이스·베이스만). Apple Music TTML의 **단어별 종료 시각(`LyricWord.end`)**을 보존해 단어/음절마다 실제 `[begin, end]` 구간으로 `0.35 → 1.0` 불투명도가 차오르고(길게 끄는 음·단어 사이 쉼·2줄 줄바꿈까지 정확), 가사 캐시 버전을 8로 올렸어요.
+- **펼친 카드 세로 여백 압축**: `panelHeightBase` 158 → 142(전체 높이 16pt 감소), 아트↔재생바·재생바↔버튼 간격을 조이고 아래 여백 12pt로 정리해 다이나믹 아일랜드 비례로 더 탄탄해졌어요. `MorphingTopRowView`의 펼침 아트·스펙트럼 좌표도 같은 상단 여백 상수를 사용해요.
+- **업데이터 안정화** (`UpdateManager.swift`): 확인 타임아웃 30초 · zip 다운로드 120초 · 리소스 600초, 타임아웃·연결 끊김 같은 일시적 오류는 1.5초 간격으로 최대 2번 자동 재시도해요.
 
 ---
 
@@ -169,7 +176,8 @@ sync-notch-mac/
    ├─ WallpaperSyncController.swift                앨범 아트 앰비언트 배경화면 + 원본 복원
    ├─ AppleMusicLyrics.swift                        v2.3 Apple Music TTML 음절별 가사 · 1회 로그인 창 · 서버 세션 토큰(0600)
    ├─ UpdateManager.swift                           v2.3 인앱 원클릭 업데이터 (GitHub Releases · ditto · sh 스크립트)
-   ├─ EdgeGlowController.swift · SystemAudio…       v2.3 엣지 라이트(배경화면 레벨 · Metal 5겹 블룸 · 슬라이더)
+   ├─ EdgeGlowController.swift · SystemAudio…       v2.3.3 엣지 라이트(배경화면 레벨 · 4변 지수 빛 비네트 + 모서리 라디얼 · 노치 랩 글로우 토글)
+   ├─ WaterRipple.metal · WaterRippleShader.swift   v2.3.3 라이브 가사 바탕화면 Metal 물결 왜곡(layerEffect · 라운드 사각형 SDF)
    ├─ SettingsStore.swift · SettingsWindowController.swift · SettingsRootView.swift · SettingsSections.swift
    ├─ StatusBarController.swift                    선택형 메뉴 막대 아이콘
    ├─ Constants.swift · Models.swift · Logger.swift

@@ -279,7 +279,10 @@ final class AppleMusicLyricsService: ObservableObject {
                     let piece = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !piece.isEmpty else { continue }
                     let suffix = (word.followedBySpace && index < line.words.count - 1) ? " " : ""
-                    words.append(LyricWord(time: word.begin, text: piece + suffix))
+                    // v2.3.3: TTML 원본의 단어별 종료 시각(end)을 그대로 보존한다 —
+                    // 길게 끄는 음·단어 사이 쉼을 초 단위 균등 진행이 아니라 실제 구간으로 채운다.
+                    let wordEnd: Double? = (word.end > word.begin + 0.001) ? word.end : nil
+                    words.append(LyricWord(time: word.begin, text: piece + suffix, end: wordEnd))
                 }
                 out.append(LyricLine(time: line.begin, text: text, words: words.isEmpty ? nil : words, end: lineEnd))
             }

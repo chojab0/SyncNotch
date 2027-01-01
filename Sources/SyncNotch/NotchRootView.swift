@@ -78,9 +78,11 @@ struct NotchRootView: View {
         let expandedContentVisible = expanded && aux == nil && lockPres == nil
 
         return ZStack(alignment: .top) {
-            // v2.3: 엣지 라이트가 켜져 있으면 검은 알약 바로 뒤에 노치 랩 글로우를 그린다.
-            // (화면 네 변 글로우는 배경화면 레벨 창으로 내려갔고, 노치 둘레 림만 노치 패널 레벨에 남는다)
-            if let glow = controller.edgeGlow, settings.edgeGlowEnabled, controller.windowMode == .normal, !lockCovering {
+            // v2.3.3: 엣지 라이트가 켜져 있고 **노치 둘레 표시(edgeGlowShowOnNotch)를 직접 켰을 때만**
+            // 검은 알약 바로 뒤에 부드러운 랩 글로우를 그린다. 기본값(false)에서는 엣지 라이트가
+            // 배경화면 위(모든 앱 창 뒤)에만 살고 앱 창 위에는 전혀 그리지 않는다.
+            if let glow = controller.edgeGlow, settings.edgeGlowEnabled, settings.edgeGlowShowOnNotch,
+               controller.windowMode == .normal, !lockCovering {
                 NotchWrapGlow(glow: glow, width: width, height: height, radius: radius, roundTop: !m.hasNotch)
                     .transition(.identity)
             }
@@ -289,10 +291,14 @@ struct HudNotchView: View {
 
     private var inlineBody: some View {
         HStack(spacing: 0) {
+            // v2.3.3: 인라인 HUD 왼쪽 아이콘을 날개 왼쪽(leading) 끝으로 더 옮긴다 —
+            // 오른쪽 날개의 %·막대가 바깥 끝에 붙는 것과 대칭으로, 하드웨어 노치와 아이콘 사이에 여유가 생긴다.
             Image(systemName: iconName)
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.96))
                 .contentTransition(.symbolEffect(.replace))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 14)
                 .frame(width: wingWidth, height: metrics.notchHeight)
 
             Color.clear

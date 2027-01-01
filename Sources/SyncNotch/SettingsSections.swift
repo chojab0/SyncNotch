@@ -352,7 +352,7 @@ struct SpectrumSectionView: View {
                 SettingsCardTitle(title: "엣지 라이트 색상", systemImage: "light.max")
                 SettingsToggleRow(
                     title: "엣지 라이트 (오디오 반응 · 기본 꺼짐)",
-                    subtitle: "화면 가장자리와 노치 알약 둘레를 따라 빛이 번지고, 음악 에너지에 맞춰 밝아지거나 스윕이 빨라져요. 노치가 펼쳐지거나 HUD가 뜨면 그 크기에 맞춰 엣지도 함께 움직여요.",
+                    subtitle: "화면 가장자리에서 안쪽으로 빛이 부드럽게 번지고, 음악 에너지에 맞춰 밝아지거나 스윕이 빨라져요. 기본값에서는 빛이 배경화면 위(앱 창 뒤)에만 살아요.",
                     isOn: $settings.edgeGlowEnabled
                 )
                 Picker("", selection: $settings.edgeGlowColorMode) {
@@ -368,6 +368,11 @@ struct SpectrumSectionView: View {
                     SettingsNoteText("지금 재생 중인 앨범 표지에서 뽑은 두 색(위→아래)이 엣지 라이트에 그대로 쓰여요. 표지가 바뀌면 색도 따라 바뀌어요.")
                 }
                 EdgeGlowAdjustSliders(settings: settings)
+                SettingsToggleRow(
+                    title: "노치 둘레에도 빛 표시",
+                    subtitle: "기본은 꺼짐 — 엣지 라이트가 배경화면 위에만 살고 어떤 앱 창 위에도 뜨지 않아요. 켜면 노치 알약 둘레에도 음악에 맞춰 부드러운 빛이 번져요.",
+                    isOn: $settings.edgeGlowShowOnNotch
+                )
                 HStack(spacing: 8) {
                     Circle()
                         .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
@@ -616,8 +621,8 @@ struct WallpaperSectionView: View {
             SettingsCard {
                 SettingsCardTitle(title: "엣지 라이트 (오디오 반응 · 기본 꺼짐)", systemImage: "light.max")
                 SettingsToggleRow(
-                    title: "화면 가장자리 · 노치 둘레 엣지 라이트",
-                    subtitle: "화면 네 변과 상단 노치 알약을 감싸는 부드러운 빛이 실시간 음악 에너지(서브베이스·전체 음량)에 맞춰 밝아지고, 회전하는 그라데이션 스윕이 빨라지거나 느려져요. 노치에 음악 표시가 있으면 그 알약 크기·모서리 모양을 그대로 따라가고, 노치를 펼치거나 HUD가 뜨면 같은 스프링으로 함께 움직여요. 클릭 통과 창이라 다른 앱 조작을 막지 않아요.",
+                    title: "화면 가장자리 엣지 라이트",
+                    subtitle: "화면 네 변에서 안쪽으로 스며드는 부드러운 빛이 실시간 음악 에너지(서브베이스·전체 음량)에 맞춰 밝아지고, 회전하는 색 스윕이 빨라지거나 느려져요. 하드한 선 없이 빛으로만 번지고, 기본값에서는 배경화면 위(모든 앱 창 뒤)에만 살아요. 클릭 통과 창이라 다른 앱 조작을 막지 않아요.",
                     isOn: $settings.edgeGlowEnabled
                 )
                 Picker("", selection: $settings.edgeGlowColorMode) {
@@ -633,6 +638,11 @@ struct WallpaperSectionView: View {
                     SettingsNoteText("앨범 표지 색 자동 — 지금 표지에서 뽑은 두 색이 위→아래 그라데이션으로 엣지에 흘러요. 표지가 바뀌면 엣지 색도 바로 따라 바뀌어요.")
                 }
                 EdgeGlowAdjustSliders(settings: settings)
+                SettingsToggleRow(
+                    title: "노치 둘레에도 빛 표시",
+                    subtitle: "기본은 꺼짐 — 엣지 라이트가 배경화면 위에만 살고 어떤 앱 창 위에도 뜨지 않아요. 켜면 노치 알약 둘레에도 음악에 맞춰 부드러운 빛이 번져요.",
+                    isOn: $settings.edgeGlowShowOnNotch
+                )
                 HStack(spacing: 8) {
                     Circle()
                         .fill(edgeGlow.isActive ? Color.syncMint : Color.white.opacity(0.3))
@@ -649,7 +659,7 @@ struct WallpaperSectionView: View {
                 SettingsCardTitle(title: "바탕화면 & 잠금화면", systemImage: "lock.display")
                 SettingsInfoRow(label: "정적 배경화면", value: "NSWorkspace.setDesktopImageURL로 바로 바뀌어요. 화면마다 원래 배경화면 URL을 안정적인 디스플레이 UUID로 기억해 둬요.")
                 SettingsInfoRow(label: "라이브 가사 창", value: "배경화면 바로 위·데스크톱 아이콘 바로 아래 레벨의 클릭 통과 창이라 아이콘과 앱 창을 가리지 않아요. 가사 줄이 바뀔 때만 다시 그려 CPU를 적게 써요.")
-                SettingsInfoRow(label: "엣지 라이트", value: "화면 네 변 글로우는 배경화면 레벨(desktopWindow + 2)의 클릭 통과 창에 그려 일반 앱 창 뒤·배경화면 위에 자연스럽게 살고, 노치 알약 둘레 랩 글로우는 노치 패널 안에 그려요.")
+                SettingsInfoRow(label: "엣지 라이트", value: "화면 네 변의 빛은 배경화면 레벨(desktopWindow + 2)의 클릭 통과 창에 그려 일반 앱 창 뒤·배경화면 위에만 살아요(앱 창 위에는 뜨지 않아요). 노치 알약 둘레 랩 글로우는 기본 꺼짐이고, 설정에서 직접 켰을 때만 노치 패널 안에 부드럽게 번져요.")
                 SettingsInfoRow(label: "잠금화면", value: "macOS는 잠금화면 배경도 보통 같은 바탕화면 이미지를 따라가요. 라이브 가사 창·엣지 창은 잠금 중·화면 잠자기 중에는 숨겨요.")
                 SettingsNoteText("생성된 이미지는 ~/Library/Caches/SyncNotch/wallpapers/에만 쓰이고 오래된 파일은 자동으로 지워요.")
             }

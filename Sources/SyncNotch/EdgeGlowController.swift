@@ -4,11 +4,10 @@ import SwiftUI
 import Combine
 import CoreGraphics
 
-/// 오디오에 반응하는 **엣지 라이트** (v2.2) — 화면 가장자리와 노치 알약 둘레를 따라 빛이 번진다.
-/// - 화면 네 변: 부드럽게 번지는 둥근 사각형 테두리 글로우 + 천천히 회전하는 앵귤러 그라데이션 스윕
-/// - 상단 중앙: SyncNotch 알약의 **실제 폭·높이·모서리 반경**을 그대로 감싸는 랩 엣지.
-///   접힘 ↔ 펼침 ↔ HUD/연결/충전 모핑과 **같은 스프링**(NotchMotion)으로 함께 움직인다.
-///   (다른 앱의 엣지 라이트와 달리 노치에 음악 표시가 있으면 그 크기에 맞춰 엣지가 따라 움직인다)
+/// 오디오에 반응하는 **엣지 라이트** (v2.3.3 — 선이 아니라 진짜 빛).
+/// - 화면 네 변: 하드한 스트로크 없이 안쪽으로 지수적으로 사라지는 빛 비네트 + 천천히 회전하는 색 스윕
+/// - 상단 중앙 노치 알약 둘레 랩 글로우는 설정 `edgeGlowShowOnNotch`(기본 꺼짐)를 켰을 때만 그린다.
+///   기본값에서는 화면 가장자리 빛이 **배경화면 위(모든 앱 창 뒤)에만** 산다.
 /// - 밝기와 스윕 회전 속도는 SpectrumEngine의 실시간 6밴드(서브베이스 + 전체 RMS)에 반응한다.
 /// - 클릭 통과(ignoresMouseEvents) 창이라 다른 앱 조작을 막지 않고, 잠금 중·화면 잠자기 중에는 숨긴다.
 @MainActor
@@ -112,7 +111,7 @@ final class EdgeGlowController: ObservableObject {
         self.suspended = suspended
         if enabled && !suspended {
             show()
-            statusText = "켜짐 — 배경화면 위에서 화면 가장자리와 노치 둘레가 음악에 맞춰 빛나요"
+            statusText = "켜짐 — 배경화면 위(앱 창 뒤)에서 화면 가장자리가 음악에 맞춰 빛나요"
         } else {
             hide()
             statusText = enabled ? "잠금 중에는 숨겨요" : "꺼짐"
@@ -152,9 +151,10 @@ final class EdgeGlowController: ObservableObject {
         w.isExcludedFromWindowsMenu = true
         w.animationBehavior = .none
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .transient]
-        // v2.3: 별도 앱 창처럼 보이지 않도록 **배경화면 레벨**(desktopWindow + 2)에 깐다.
-        // 라이브 가사 바탕화면(desktopWindow + 1) 바로 위·일반 앱 창과 Dock 아래다.
-        // (노치 알약 둘레의 랩 글로우는 NotchRootView 안에서 노치 패널 레벨로 따로 그린다)
+        // v2.3.3: 별도 앱 창처럼 보이지 않도록 **배경화면 레벨**(desktopWindow + 2)에 고정한다.
+        // 라이브 가사 바탕화면(desktopWindow + 1) 바로 위·모든 일반 앱 창과 Dock 아래다.
+        // → 엣지 라이트는 원칙적으로 앱 창 위에 절대 뜨지 않는다.
+        // (노치 알약 둘레의 랩 글로우는 NotchRootView 안에서 별도 토글 edgeGlowShowOnNotch로만 그린다)
         let desktop = Int(CGWindowLevelForKey(.desktopWindow))
         w.level = NSWindow.Level(rawValue: desktop + 2)
         let host = NSHostingView(rootView: EdgeGlowView(controller: self))
@@ -216,41 +216,68 @@ final class EdgeGlowController: ObservableObject {
     }
 }
 
-// MARK: - 엣지 라이트 뷰 (v2.3 — 배경화면 레벨 화면 네 변 글로우, Metal 가속)
+// MARK: - 엣지 라이트 뷰 (v2.3.3 — 배경화면 레벨 화면 네 변 빛 비네트, Metal 가속)
 
-/// 배경화면 위에서 화면 네 변을 따라 번지는 엣지 라이트.
-/// - v2.3.1: SwiftUI `.blur(radius:)`를 전혀 쓰지 않는다 — 블러 필터는 Retina 전체 화면에서 매 프레임
-///   수백만 픽셀을 다시 계산해 배경화면 프레임을 떨어뜨렸다. 대신 **두께가 다른 5겹 둥근 스트로크**를
-///   겹쳐 소프트 블룸을 만들고, `.drawingGroup()`으로 Metal 텍스처 한 장에 합성한다.
-///   프레임마다 바뀌는 것은 회전 각도뿐이라 GPU 부하가 거의 없다.
-/// - 두께(thickness) · 강도(intensity) · 번짐(blurRadius) 슬라이더를 그대로 반영한다.
+/// 배경화면 위에서 화면 네 변을 따라 번지는 엣지 라이트 (v2.3.3 — 하드한 선 없이 진짜 빛으로).
+/// - 예전의 5겹 `RoundedRectangle.stroke()` 동심 하드 라인을 완전히 지웠다.
+/// - 대신 위·아래·왼쪽·오른쪽 **네 개의 안쪽으로 스며드는 `LinearGradient` 비네트**가
+///   지수 곡선(1.00 → 0.58 → 0.24 → 0.07 → 0)으로 부드럽게 사라진다 — 경계에 어떤 하드한 선도 없다.
+/// - `sweepDegrees`에 따라 각 변의 색이 `topColor`/`bottomColor` 사이를 유기적으로 오가고,
+///   네 모서리에는 부드러운 `RadialGradient`를 겹쳐 이음매(X자 교차) 없이 빛이 모서리를 감싼다.
+/// - `.blur` 필터를 전혀 쓰지 않고 `.drawingGroup()`으로 Metal 텍스처 한 장에 합성해 60fps로 가볍다.
 struct EdgeGlowView: View {
     @ObservedObject var controller: EdgeGlowController
 
     var body: some View {
         GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
             let thickness = CGFloat(controller.thickness)
             let intensity = CGFloat(controller.intensity)
             let spread = CGFloat(controller.blurRadius)
             let energy = controller.energy
-            // 기본 밝기를 높이고(0.52) 저음 펄스에 크게 반응(0.68)하도록 — 일반 음량에서도 쨍하게 보인다.
+            // 기본 밝기를 높이고(0.52) 저음 펄스에 크게 반응(0.68)하도록 — 일반 음량에서도 빛이 살아 있다.
             let peak = min(1.0, max(0.0, (0.52 + 0.68 * energy) * intensity))
-            let gradient = AngularGradient(
-                gradient: Gradient(colors: [controller.topColor, controller.bottomColor,
-                                            controller.topColor, controller.bottomColor,
-                                            controller.topColor]),
-                center: .center,
-                angle: .degrees(controller.sweepDegrees)
-            )
+            // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더를 그대로 반영한다.
+            let depth = max(24, thickness * 2.2 + spread * 2.0)
+            let sweep = controller.sweepDegrees
+            let top = swept(controller.topColor, controller.bottomColor, degrees: sweep)
+            let bottom = swept(controller.bottomColor, controller.topColor, degrees: sweep + 150)
+            let left = swept(controller.topColor, controller.bottomColor, degrees: sweep + 75)
+            let right = swept(controller.bottomColor, controller.topColor, degrees: sweep + 225)
+            let bandAlpha = min(1.0, 0.56 * peak)
+            let cornerAlpha = min(1.0, 0.30 * peak)
+
             ZStack {
-                // 바깥 → 안쪽으로 폭이 줄고 불투명도가 올라가는 5겹 스트로크 (필터 없는 소프트 블룸)
-                glowStroke(gradient: gradient, radius: 38, lineWidth: thickness + spread * 1.55, opacity: 0.10 * peak)
-                glowStroke(gradient: gradient, radius: 36, lineWidth: thickness + spread * 1.05, opacity: 0.16 * peak)
-                glowStroke(gradient: gradient, radius: 32, lineWidth: thickness + spread * 0.62, opacity: 0.26 * peak)
-                glowStroke(gradient: gradient, radius: 28, lineWidth: thickness * 0.82 + spread * 0.24, opacity: 0.48 * peak)
-                glowStroke(gradient: gradient, radius: 24, lineWidth: max(2.6, thickness * 0.22), opacity: 0.96 * peak)
+                // 위 · 아래 · 왼쪽 · 오른쪽 — 각 변에서 안쪽으로 지수적으로 사라지는 빛 비네트
+                LinearGradient(stops: falloffStops(top, alpha: bandAlpha), startPoint: .top, endPoint: .bottom)
+                    .frame(width: w, height: depth)
+                    .position(x: w / 2, y: depth / 2)
+                LinearGradient(stops: falloffStops(bottom, alpha: bandAlpha), startPoint: .bottom, endPoint: .top)
+                    .frame(width: w, height: depth)
+                    .position(x: w / 2, y: h - depth / 2)
+                LinearGradient(stops: falloffStops(left, alpha: bandAlpha), startPoint: .leading, endPoint: .trailing)
+                    .frame(width: depth, height: h)
+                    .position(x: depth / 2, y: h / 2)
+                LinearGradient(stops: falloffStops(right, alpha: bandAlpha), startPoint: .trailing, endPoint: .leading)
+                    .frame(width: depth, height: h)
+                    .position(x: w - depth / 2, y: h / 2)
+
+                // 네 모서리 — 화면 모서리에서 안쪽으로 번지는 원형 라디얼 빛으로 변과 변 사이를 이어 X자 이음매를 없앤다.
+                cornerGlow(color: blend(top, left, fraction: 0.5), alpha: cornerAlpha, depth: depth, anchor: .topLeading)
+                    .frame(width: depth, height: depth)
+                    .position(x: depth / 2, y: depth / 2)
+                cornerGlow(color: blend(top, right, fraction: 0.5), alpha: cornerAlpha, depth: depth, anchor: .topTrailing)
+                    .frame(width: depth, height: depth)
+                    .position(x: w - depth / 2, y: depth / 2)
+                cornerGlow(color: blend(bottom, left, fraction: 0.5), alpha: cornerAlpha, depth: depth, anchor: .bottomLeading)
+                    .frame(width: depth, height: depth)
+                    .position(x: depth / 2, y: h - depth / 2)
+                cornerGlow(color: blend(bottom, right, fraction: 0.5), alpha: cornerAlpha, depth: depth, anchor: .bottomTrailing)
+                    .frame(width: depth, height: depth)
+                    .position(x: w - depth / 2, y: h - depth / 2)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: w, height: h)
             // SwiftUI 블러 대신 Metal 텍스처로 합성해 GPU가 60fps로 부드럽게 그린다.
             .drawingGroup(opaque: false, colorMode: .linear)
             .animation(.easeOut(duration: 0.12), value: thickness)
@@ -260,20 +287,55 @@ struct EdgeGlowView: View {
         .allowsHitTesting(false)
     }
 
-    private func glowStroke(gradient: AngularGradient, radius: CGFloat, lineWidth: CGFloat, opacity: Double) -> some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .stroke(gradient, lineWidth: lineWidth)
-            .padding(4)
-            .opacity(min(1.0, max(0.0, opacity)))
+    /// 지수 곡선으로 부드럽게 사라지는 그라데이션 정지점 — 경계에 하드한 선이 생기지 않는다.
+    private func falloffStops(_ color: Color, alpha: Double) -> [Gradient.Stop] {
+        [
+            .init(color: color.opacity(min(1.0, alpha * 1.00)), location: 0.0),
+            .init(color: color.opacity(min(1.0, alpha * 0.58)), location: 0.14),
+            .init(color: color.opacity(min(1.0, alpha * 0.24)), location: 0.36),
+            .init(color: color.opacity(min(1.0, alpha * 0.07)), location: 0.64),
+            .init(color: color.opacity(0.0), location: 1.0)
+        ]
+    }
+
+    /// 화면 모서리에서 안쪽으로 부드럽게 사라지는 원형 빛.
+    private func cornerGlow(color: Color, alpha: Double, depth: CGFloat, anchor: UnitPoint) -> some View {
+        RadialGradient(
+            gradient: Gradient(stops: [
+                .init(color: color.opacity(min(1.0, alpha * 1.00)), location: 0.0),
+                .init(color: color.opacity(min(1.0, alpha * 0.55)), location: 0.30),
+                .init(color: color.opacity(min(1.0, alpha * 0.18)), location: 0.62),
+                .init(color: color.opacity(0.0), location: 1.0)
+            ]),
+            center: anchor,
+            startRadius: 0,
+            endRadius: depth * 0.95
+        )
+    }
+
+    /// 두 색을 선형으로 섞는다.
+    private func blend(_ a: Color, _ b: Color, fraction: CGFloat) -> Color {
+        guard let ca = NSColor(a).usingColorSpace(.sRGB), let cb = NSColor(b).usingColorSpace(.sRGB) else { return a }
+        let f = Double(max(0, min(1, fraction)))
+        return Color(red: Double(ca.redComponent) + (Double(cb.redComponent) - Double(ca.redComponent)) * f,
+                     green: Double(ca.greenComponent) + (Double(cb.greenComponent) - Double(ca.greenComponent)) * f,
+                     blue: Double(ca.blueComponent) + (Double(cb.blueComponent) - Double(ca.blueComponent)) * f)
+    }
+
+    /// `sweepDegrees` 위상으로 두 색 사이를 유기적으로 오간다.
+    private func swept(_ a: Color, _ b: Color, degrees: Double) -> Color {
+        let fraction = CGFloat(0.5 + 0.5 * sin(degrees * .pi / 180.0))
+        return blend(a, b, fraction: fraction)
     }
 }
 
-// MARK: - 노치 알약 둘레 랩 글로우 (노치 패널 레벨 — 앱이 전체 화면이어도 노치 림이 살아 있다)
+// MARK: - 노치 알약 둘레 랩 글로우 (노치 패널 레벨 — 설정 edgeGlowShowOnNotch로만 켜짐)
 
-/// 노치 패널(NotchRootView) 안에서 검은 알약 바로 뒤에 그리는 엣지 랩 글로우.
-/// - 엣지 라이트가 켜져 있을 때만 보이고, 알약의 실제 폭·높이·모서리 반경을 스프링과 함께 따라간다.
-/// - 같은 두께·강도·번짐 설정과 앨범 팔레트·오디오 에너지를 그대로 공유한다.
-/// - 블러 필터 없이 여러 겹 스트로크로 번짐을 만든다 (작은 영역이라도 매 프레임 부담 없음).
+/// 노치 패널(NotchRootView) 안에서 검은 알약 바로 뒤에 그리는 엣지 랩 글로우 (v2.3.3 — 부드러운 빛).
+/// - 설정 `edgeGlowShowOnNotch`(기본 꺼짐)가 켜져 있을 때만 그려진다 — 기본값에서는 엣지 라이트가
+///   배경화면 위에만 살고 어떤 앱 창 위에도 뜨지 않는다.
+/// - 3겹 하드 스트로크를 지우고, 알약보다 살짝 큰 그라데이션 알약을 부드럽게 번지게 해
+///   검은 알약 바깥으로 새어 나오는 빛 꼬리만 보이게 했다(하드한 선 없음).
 struct NotchWrapGlow: View {
     @ObservedObject var glow: EdgeGlowController
     let width: CGFloat
@@ -293,25 +355,16 @@ struct NotchWrapGlow: View {
             center: .center,
             angle: .degrees(glow.sweepDegrees)
         )
-        let bloomWidth = min(24, max(8, thickness * 0.85))
-        ZStack {
-            CompactNotchShape(bottomRadius: radius + 6, roundTop: roundTop)
-                .stroke(gradient, lineWidth: bloomWidth + min(14, spread * 0.5))
-                .frame(width: width + 20, height: height + 14)
-                .opacity(min(1.0, 0.22 * peak))
-
-            CompactNotchShape(bottomRadius: radius + 4, roundTop: roundTop)
-                .stroke(gradient, lineWidth: bloomWidth)
-                .frame(width: width + 12, height: height + 8)
-                .opacity(min(1.0, 0.52 * peak))
-
-            CompactNotchShape(bottomRadius: radius + 2, roundTop: roundTop)
-                .stroke(gradient, lineWidth: 3)
-                .frame(width: width + 6, height: height + 3)
-                .opacity(min(1.0, 0.96 * peak))
-        }
-        .frame(width: width + 20 + 8, height: height + 14 + 4)
-        .drawingGroup(opaque: false, colorMode: .linear)
-        .allowsHitTesting(false)
+        // 알약 둘레로 새어 나오는 빛의 두께 — 두께·번짐 슬라이더에 부드럽게 반응한다.
+        let halo = min(26, max(8, thickness * 0.42 + spread * 0.42))
+        let blur = max(3.5, min(16, halo * 0.62))
+        CompactNotchShape(bottomRadius: radius + halo * 0.7, roundTop: roundTop)
+            .fill(gradient)
+            .frame(width: width + halo * 1.4, height: height + halo)
+            .opacity(min(1.0, 0.70 * peak))
+            .drawingGroup(opaque: false, colorMode: .linear)
+            .blur(radius: blur)
+            .frame(width: width + halo * 3, height: height + halo * 2)
+            .allowsHitTesting(false)
     }
 }

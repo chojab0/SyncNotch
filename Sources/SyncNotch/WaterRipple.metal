@@ -1,0 +1,117 @@
+//
+//  WaterRipple.metal
+//  SyncNotch v2.3.3 — 라이브 가사 바탕화면의 진짜 물결 왜곡(layerEffect).
+//
+//  블러 앰비언트 배경 레이어에만 적용된다(앨범 표지·제목·가사는 그 위에서 항상 선명).
+//  라운드 사각형 SDF(sdRoundedBox)로 앨범 표지의 실제 위치·크기·모서리 반경을 따라가며,
+//  저음 온셋마다 떨어지는 물방울이 바깥으로 퍼져 나가면서 배경 픽셀을 방사형으로 굴절시킨다.
+//  최대 4개의 파문(ages.xyzw)을 동시에 합성하고, 하드한 선 없이 아주 옅은 스페큘러/코스틱
+//  마루만 밝기(약 ±10%)로 얹는다.
+//
+//  SwiftUI 쪽 호출: WaterRippleShader.swift
+//    .layerEffect(shader, maxSampleOffset: CGSize(width: 18, height: 18))
+//
+
+#include <metal_stdlib>
+#include <SwiftUI/SwiftUI_Metal.h>
+
+using namespace metal;
+
+constant float kRippleWaveSpeed = 250.0f;   // pt/s — 물결 마루가 퍼져 나가는 속도
+constant float kRippleWaveFreq  = 0.108f;   // rad/pt — 파장 약 58pt
+constant float kRippleMaxAmp    = 11.5f;    // pt — 최대 굴절 변위
+constant float kRippleMaxOffset = 15.0f;    // pt — 한 픽셀이 원본을 샘플하는 최대 거리(maxSampleOffset 보다 작게)
+constant float kRippleSdfEps    = 1.5f;
+
+// 라운드 사각형 부호 거리 함수: p = 중심 기준 좌표, halfExtents = 반폭/반높이, cornerRadius = 모서리 반경.
+// 앨범 밖은 +, 안쪽은 -.
+static inline float snSdRoundedBox(float2 p, float2 halfExtents, float cornerRadius) {
+    float2 q = abs(p) - halfExtents + cornerRadius;
+    return length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - cornerRadius;
+}
+
+// 파문 수명 곡선: 아주 짧게 나타났다가 끝 무렵 부드럽게 사라진다.
+static inline float snRippleFade(float age, float lifetime) {
+    float fadeIn = smoothstep(0.0f, 0.12f, age);
+    float fadeOut = 1.0f - smoothstep(lifetime * 0.70f, lifetime, age);
+    return fadeIn * fadeOut;
+}
+
+[[ stitchable ]] half4 syncnotchWaterRipple(
+    float2 position,
+    SwiftUI::Layer layer,
+    float2 viewSize,
+    float2 center,
+    float2 halfSize,
+    float cornerRadius,
+    float4 ages,
+    float lifetime,
+    float3 tint)
+{
+    float ageArr[4] = { ages.x, ages.y, ages.z, ages.w };
+
+    bool anyActive = false;
+    for (int i = 0; i < 4; ++i) {
+        float age = ageArr[i];
+        if (age > 0.0f && age < lifetime) {
+            anyActive = true;
+            break;
+        }
+    }
+    if (!anyActive) {
+        return layer.sample(position);
+    }
+
+    float2 rel = position - center;
+    float2 offset = float2(0.0f);
+    float crest = 0.0f;
+
+    for (int i = 0; i < 4; ++i) {
+        float age = ageArr[i];
+        if (age <= 0.0f || age >= lifetime) { continue; }
+
+        float life01 = age / lifetime;
+        float fade = snRippleFade(age, lifetime);
+        float decay = exp(-1.15f * age);
+        float amp = kRippleMaxAmp * fade * decay;
+
+        float radius = kRippleWaveSpeed * age;
+        float sigma = 24.0f + 16.0f * life01;
+
+        float d = snSdRoundedBox(rel, halfSize, cornerRadius);
+
+        // SDF 그래디언트(바깥으로 향하는 법선) — 유한 차분으로 구한다.
+        float dx = snSdRoundedBox(rel + float2(kRippleSdfEps, 0.0f), halfSize, cornerRadius) - d;
+        float dy = snSdRoundedBox(rel + float2(0.0f, kRippleSdfEps), halfSize, cornerRadius) - d;
+        float2 grad = float2(dx, dy);
+        float gLen = length(grad);
+        grad = (gLen > 1e-4f) ? (grad / gLen) : float2(0.0f);
+
+        float signedDist = d - radius;
+        float band = exp(-(signedDist * signedDist) / (2.0f * sigma * sigma));
+        float phase = signedDist * kRippleWaveFreq;
+
+        // 물결의 굴절: sin 위상으로 번갈아 밀고 당기며, 가우시안 밴드가 마루 주변만 움직인다.
+        offset += grad * (sin(phase) * band * amp);
+
+        // 옅은 코스틱/스페큘러 마루 — 하드한 선 없이 밝기만 미세하게 출렁이게 한다.
+        crest += cos(phase) * band * fade * decay;
+    }
+
+    float offLen = length(offset);
+    if (offLen > kRippleMaxOffset) {
+        offset *= kRippleMaxOffset / offLen;
+    }
+
+    float2 samplePos = position + offset;
+    samplePos = clamp(samplePos, float2(0.5f), max(float2(0.5f), viewSize - 0.5f));
+    half4 col = layer.sample(samplePos);
+
+    float alpha = float(col.a);
+    float bright = clamp(crest * 0.11f, -0.10f, 0.12f);
+    float3 rgb = float3(col.rgb) * (1.0f + bright);
+    float glow = max(crest, 0.0f) * 0.045f;
+    rgb += tint * (glow * alpha);
+    rgb = clamp(rgb, float3(0.0f), float3(alpha));
+    return half4(half3(rgb), col.a);
+}

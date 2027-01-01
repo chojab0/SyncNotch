@@ -41,8 +41,13 @@ struct MusicSnapshot: Equatable, Sendable {
 
 /// Enhanced LRC의 단어별 타임스탬프 한 조각.
 struct LyricWord: Codable, Equatable, Sendable {
+    /// 단어/음절이 시작하는 시각(초).
     var time: Double
     var text: String
+    /// 단어/음절이 실제로 끝나는 시각(초) — Apple Music TTML `<span begin end>`의 `end`.
+    /// v2.3.3: 길게 끄는 음(Ooh~~~)과 단어 사이 쉼을 정확히 그리려면 종료 시각이 필요하다.
+    /// Enhanced LRC처럼 종료 시각이 없는 소스는 nil이며 다음 단어 시작(또는 줄 끝)을 쓴다.
+    var end: Double? = nil
 }
 
 /// LRC 가사 한 줄. words가 있으면 실제 단어별 타임스탬프(Enhanced LRC)가 있는 것.

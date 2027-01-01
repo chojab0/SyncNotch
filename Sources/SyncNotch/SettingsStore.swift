@@ -41,6 +41,8 @@ final class SettingsStore: ObservableObject {
     @Published var edgeGlowIntensity: Double { didSet { defaults.set(edgeGlowIntensity, forKey: SettingsKey.edgeGlowIntensity) } }
     /// 엣지 라이트 번짐 블러 (6…48pt, 기본 20pt).
     @Published var edgeGlowBlur: Double { didSet { defaults.set(edgeGlowBlur, forKey: SettingsKey.edgeGlowBlur) } }
+    /// 엣지 라이트를 노치 알약 둘레에도 표시할지 (v2.3.3 — 기본 꺼짐: 배경화면 위에만 빛나고 앱 창 위에는 절대 뜨지 않는다).
+    @Published var edgeGlowShowOnNotch: Bool { didSet { defaults.set(edgeGlowShowOnNotch, forKey: SettingsKey.edgeGlowShowOnNotch) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -68,6 +70,7 @@ final class SettingsStore: ObservableObject {
         edgeGlowThickness = min(48, max(4, defaults.object(forKey: SettingsKey.edgeGlowThickness) as? Double ?? 20.0))
         edgeGlowIntensity = min(1.5, max(0.2, defaults.object(forKey: SettingsKey.edgeGlowIntensity) as? Double ?? 1.0))
         edgeGlowBlur = min(48, max(6, defaults.object(forKey: SettingsKey.edgeGlowBlur) as? Double ?? 20.0))
+        edgeGlowShowOnNotch = defaults.object(forKey: SettingsKey.edgeGlowShowOnNotch) as? Bool ?? false
     }
 
     var customColor: Color {

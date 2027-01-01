@@ -55,7 +55,8 @@ struct MorphArtworkView: View {
     /// 알약 좌표계(왼쪽 위가 원점)에서의 아트 중심.
     private var center: CGPoint {
         if expanded {
-            return CGPoint(x: 20 + size / 2, y: metrics.notchHeight + 2 + size / 2)
+            // 펼친 카드: 왼쪽 패딩 20pt + 56pt 아트의 중심. 세로는 하드웨어 노치 + 상단 여백(NotchExpandedView와 같은 값) + 절반.
+            return CGPoint(x: 20 + size / 2, y: metrics.notchHeight + Constants.expandedTopPadding + size / 2)
         }
         return CGPoint(x: metrics.wingWidth / 2, y: metrics.notchHeight / 2)
     }
@@ -180,7 +181,7 @@ struct MorphSpectrumView: View {
         if expanded {
             // 펼친 카드: 오른쪽 패딩 20pt + 36pt 스펙트럼 슬롯의 중심, 상단 행(높이 56pt) 수직 중앙
             return CGPoint(x: metrics.expandedWidth - 20 - 18,
-                           y: metrics.notchHeight + 2 + 28)
+                           y: metrics.notchHeight + Constants.expandedTopPadding + 28)
         }
         // 접힘: 오른쪽 날개(wingWidth) 중앙
         return CGPoint(x: metrics.compactWidth - metrics.wingWidth / 2,

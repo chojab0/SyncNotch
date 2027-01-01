@@ -11,8 +11,8 @@ final class LiveLyricPlayhead: ObservableObject {
     @Published var position: Double = 0
 }
 
-/// 라이브 가사 바탕화면의 **앨범 테두리 물방울 파문** 상태 (v2.3.1).
-/// - 파문이 생길 때만 값을 발행하므로, 바탕화면 전체 뷰는 다시 그려지지 않고 파문 레이어(Canvas)만 갱신된다.
+/// 라이브 가사 바탕화면의 **앨범 테두리 물방울 파문** 상태 (v2.3.3 — 진짜 Metal 물결 왜곡).
+/// - 파문이 생길 때만 값을 발행하므로, 바탕화면 전체 뷰는 다시 그려지지 않고 배경 왜곡 레이어만 갱신된다.
 /// - 음악이 멈추거나 잠금·화면 잠자기·설정 OFF면 clear()로 모두 지워 TimelineView가 완전히 멈춘다.
 @MainActor
 final class LiveWallpaperRippleModel: ObservableObject {
@@ -21,11 +21,8 @@ final class LiveWallpaperRippleModel: ObservableObject {
         /// 생성 시각 (Date.timeIntervalSinceReferenceDate) — TimelineView의 date와 같은 시계.
         let born: Double
         let duration: Double
-        let maxScale: CGFloat
     }
 
-    /// 파문이 바깥으로 퍼지는 최대 배율 — 앨범 테두리 크기의 1.0 → 2.25배.
-    static let maxScale: CGFloat = 2.25
     /// 동시에 살아 있는 파문 최대 개수 — 너무 잦아지지 않게 물방울처럼 여유 있게.
     static let maxConcurrent = 4
 
@@ -39,7 +36,7 @@ final class LiveWallpaperRippleModel: ObservableObject {
         if drops.count >= Self.maxConcurrent {
             drops.removeFirst(drops.count - Self.maxConcurrent + 1)
         }
-        drops.append(Drop(id: nextID, born: now, duration: 1.65, maxScale: Self.maxScale))
+        drops.append(Drop(id: nextID, born: now, duration: WaterRippleShader.lifetime))
         nextID += 1
         scheduleCleanup()
     }
@@ -91,9 +88,9 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     var trackKey: String = ""
     /// 가사 싱크(오프셋 포함) 재생 위치 — 활성 줄 카라오케 와이프만 구독한다.
     let playhead = LiveLyricPlayhead()
-    /// 앨범 테두리 물방울 파문 하이라이트 색 — 앨범 팔레트에서 뽑은 부드러운 색 (v2.3.1).
-    @Published var rippleTint: Color = Color.white
-    /// 앨범 테두리에서 퍼지는 물방울 파문 (v2.3.1) — 파문 레이어만이 이 객체를 구독한다.
+    /// 앨범 테두리 물방울 파문의 옅은 스페큘러(코스틱) 하이라이트 색 — 앨범 팔레트에서 뽑은 부드러운 색 (v2.3.3).
+    @Published var rippleTintRGB: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
+    /// 앨범 테두리에서 퍼지는 물방울 파문 (v2.3.3) — 배경 왜곡 레이어만이 이 객체를 구독한다.
     let ripples = LiveWallpaperRippleModel()
 }
 
@@ -223,8 +220,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.activeIndex != nil { model.activeIndex = nil }
     }
 
-    /// 스펙트럼 6밴드에서 저음(서브베이스·베이스) 에너지를 읽어, 확 올라오는 **온셋 피크**에만
-    /// 앨범 테두리 파문을 띄운다. 재생 중이 아니거나 바탕화면이 꺼져·가려져 있으면 아무것도 하지 않는다.
+    /// 스펙트럼 6밴드에서 **저음(서브베이스·베이스 = 킥·베이스라인)만** 읽어, 확 올라오는 **온셋 피크**에만
+    /// 앨범 테두리 파문을 띄운다. 중음·보컬·고음 밴드는 보지 않는다 (v2.3.3 — 박자는 저음만).
+    /// 재생 중이 아니거나 바탕화면이 꺼져·가려져 있으면 아무것도 하지 않는다.
     private func handleSpectrum(_ bars: [Double]) {
         guard bars.count >= 6 else { return }
         let bass = bars[0] * 0.68 + bars[1] * 0.32
@@ -241,13 +239,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
         model.ripples.spawn()
     }
 
-    /// 앨범 팔레트의 밝은 색을 물방울 파문 하이라이트에 쓴다.
+    /// 앨범 팔레트의 밝은 색을 물결 왜곡의 옅은 스페큘러(코스틱) 하이라이트에 쓴다.
     private func updateRippleTint() {
         guard let engine = engine else { return }
         let palette = engine.albumPalette
         let blended = palette.top.blended(withFraction: 0.45, of: .white) ?? palette.top
-        let tint = Color(nsColor: blended)
-        if model.rippleTint != tint { model.rippleTint = tint }
+        guard let rgb = blended.usingColorSpace(.sRGB) else { return }
+        let tint = SIMD3<Float>(Float(rgb.redComponent), Float(rgb.greenComponent), Float(rgb.blueComponent))
+        if model.rippleTintRGB != tint { model.rippleTintRGB = tint }
     }
 
     /// 가사 표시 상태 동기화 (v2.3.2):
@@ -435,8 +434,13 @@ final class LiveLyricsWallpaperController: ObservableObject {
 /// 배경은 같은 앨범 아트를 꽉 차게 블러 + 채도 보정한 앰비언트 이미지 위에 어두운 스크림.
 struct LiveLyricsWallpaperView: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
-    /// v2.3.1: 활성 가사 줄 호흡 스케일·앨범 테두리 물방울 파문이 구독하는 스펙트럼 (없으면 조용히 비활성).
+    /// v2.3.1: 활성 가사 줄 호흡 스케일이 구독하는 스펙트럼 (없으면 조용히 비활성).
     let spectrum: SpectrumEngine?
+
+    /// v2.3.3: 앨범 표지의 실제 화면 프레임 — 물결 왜곡 셰이더의 라운드 사각형 SDF 중심·크기를
+    /// 앨범이 왼쪽 ↔ 가운데로 미끄러질 때도 정확히 따라가게 한다.
+    @State private var albumFrame: CGRect = .zero
+    private static let wallpaperSpace = "syncnotch.wallpaper"
 
     var body: some View {
         GeometryReader { geo in
@@ -453,17 +457,11 @@ struct LiveLyricsWallpaperView: View {
 
             ZStack {
                 // 1) 꽉 찬 블러 앨범 아트 배경 (이미 만들어 둔 앰비언트 이미지 — 정적)
-                if let bg = model.ambientImage {
-                    Image(nsImage: bg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: size.width, height: size.height)
-                        .clipped()
-                } else {
-                    LinearGradient(colors: [Color(hexValue: 0x14141C), Color(hexValue: 0x08080C)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .frame(width: size.width, height: size.height)
-                }
+                //    v2.3.3: 저음 파문이 살아 있을 때만 이 배경 레이어에 **진짜 물결 왜곡(Metal layerEffect)**이
+                //    걸린다. 앨범 표지·제목·가사는 이 레이어 위에 따로 그려져 항상 선명하다.
+                AmbientWallpaperBackground(image: model.ambientImage, ripples: model.ripples,
+                                           albumFrame: albumFrame, tintRGB: model.rippleTintRGB,
+                                           viewSize: size)
 
                 // 2) 어두운 앰비언트 스크림 (가독성 + 무드)
                 LinearGradient(
@@ -497,7 +495,11 @@ struct LiveLyricsWallpaperView: View {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .coordinateSpace(.named(Self.wallpaperSpace))
             .animation(.spring(response: 0.55, dampingFraction: 0.86), value: model.hasNoLyrics)
+            .onPreferenceChange(AlbumFramePreferenceKey.self) { rect in
+                if rect != albumFrame { albumFrame = rect }
+            }
         }
         .ignoresSafeArea()
     }
@@ -507,34 +509,34 @@ struct LiveLyricsWallpaperView: View {
     private func leftColumn(artSide: CGFloat, centered: Bool) -> some View {
         VStack(alignment: centered ? .center : .leading, spacing: 26) {
             ZStack {
-                // v2.3.1: 앨범 테두리에서 퍼지는 물방울 파문 — 정적 블러 배경 위, 앨범 표지·가사 뒤에 깔린다.
-                // 앨범 표지와 같은 ZStack 안에 있어 왼쪽 ↔ 가운데 이동을 그대로 따라간다.
-                AlbumRippleLayer(ripples: model.ripples, tint: model.rippleTint,
-                                 artSide: artSide, cornerRadius: 26)
-
-                ZStack {
-                    if let art = model.artworkImage {
-                        Image(nsImage: art)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: artSide, height: artSide)
-                            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    } else {
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.05)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: artSide, height: artSide)
-                            .overlay(
-                                Image(systemName: "music.note")
-                                    .font(.system(size: max(30, artSide * 0.22), weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.35))
-                            )
-                    }
+                if let art = model.artworkImage {
+                    Image(nsImage: art)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: artSide, height: artSide)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.05)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: artSide, height: artSide)
+                        .overlay(
+                            Image(systemName: "music.note")
+                                .font(.system(size: max(30, artSide * 0.22), weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.35))
+                        )
                 }
-                .frame(width: artSide, height: artSide)
-                .shadow(color: Color.black.opacity(0.55), radius: 42, x: 0, y: 26)
             }
             .frame(width: artSide, height: artSide)
+            .shadow(color: Color.black.opacity(0.55), radius: 42, x: 0, y: 26)
+            .background(
+                // v2.3.3: 앨범 표지의 실제 프레임(전체 화면 좌표)을 재어 물결 왜곡 셰이더의 SDF에 넘긴다.
+                // 앨범이 왼쪽 ↔ 가운데로 스프링 이동할 때도 그 위치를 그대로 따라간다.
+                GeometryReader { proxy in
+                    Color.clear.preference(key: AlbumFramePreferenceKey.self,
+                                           value: proxy.frame(in: .named(Self.wallpaperSpace)))
+                }
+            )
 
             VStack(alignment: centered ? .center : .leading, spacing: 8) {
                 Text(model.title.isEmpty ? "재생 중인 곡이 없어요" : model.title)
@@ -648,22 +650,32 @@ struct LiveLyricsWallpaperView: View {
                             let rel = i - current
                             let isActive = rel == 0
                             let distance = abs(rel)
-                            let delay = Double(max(0, rel)) * 0.038
-                            let rowOpacity: Double = isActive ? 1.0 : (rel < 0 ? (distance == 1 ? 0.42 : (distance == 2 ? 0.24 : 0.13)) : (distance == 1 ? 0.38 : 0.16))
-                            lyricRow(index: i,
-                                     isActive: isActive,
-                                     rowOpacity: rowOpacity,
-                                     rowScale: isActive ? 1.0 : (distance == 1 ? 0.96 : 0.94),
-                                     fontSize: layout.fontSize,
-                                     rowHeight: layout.rowHeights[i],
-                                     width: width,
-                                     nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
-                                     spectrum: spectrum)
-                                // v2.3.2: 카라오케 와이프·활성 줄 애니메이션을 곡+줄 단위로 새로 만든다 —
-                                // 곡이 바뀌면 단어 채움 진행률이 항상 0에서 깨끗하게 다시 시작한다.
-                                .id("\(model.trackKey)-\(i)")
-                                .offset(y: rowYOffset)
-                                .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
+                            // v2.3.3 끊김 없는 가사 스크롤:
+                            // - 캐스케이드 지연은 **화면에 보이는 아래 6줄까지만** — `min(rel, 6) * 0.032` (최대 0.19초).
+                            //   예전엔 `rel * 0.038`이라 40번째 줄이 1.52초 늦게 출발해 스프링들이 뒤엉켰다.
+                            // - 뷰포트에서 멀리 벗어난 줄(`abs(rel) > 10`)은 텍스트·스프링 애니메이션을 아예 돌리지 않고
+                            //   같은 높이의 빈 자리만 유지한다(레이아웃·스크롤 오프셋은 그대로).
+                            if distance <= 10 {
+                                let delay = Double(min(max(0, rel), 6)) * 0.032
+                                let rowOpacity: Double = isActive ? 1.0 : (rel < 0 ? (distance == 1 ? 0.42 : (distance == 2 ? 0.24 : 0.13)) : (distance == 1 ? 0.38 : 0.16))
+                                lyricRow(index: i,
+                                         isActive: isActive,
+                                         rowOpacity: rowOpacity,
+                                         rowScale: isActive ? 1.0 : (distance == 1 ? 0.96 : 0.94),
+                                         fontSize: layout.fontSize,
+                                         rowHeight: layout.rowHeights[i],
+                                         width: width,
+                                         nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
+                                         spectrum: spectrum)
+                                    // v2.3.3: 줄마다 따로 `.id(...)`를 붙이지 않는다 — 바깥 VStack의 `.id(model.trackKey)`가
+                                    // 곡이 바뀔 때 모든 줄과 카라오케 진행률을 깨끗이 새로 시작하게 해 준다.
+                                    // (줄마다 별도 id를 붙이면 줄 전환 때마다 뷰가 다시 만들어져 한 프레임 튀는 끊김이 생겼다)
+                                    .offset(y: rowYOffset)
+                                    .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
+                            } else {
+                                Color.clear
+                                    .frame(width: width, height: layout.rowHeights[i])
+                            }
                         }
                     }
                     .frame(width: width, alignment: .leading)
@@ -684,20 +696,180 @@ struct LiveLyricsWallpaperView: View {
         }
     }
 
-    @ViewBuilder
     private func lyricRow(index i: Int, isActive: Bool, rowOpacity: Double, rowScale: CGFloat,
                           fontSize: CGFloat, rowHeight: CGFloat, width: CGFloat, nextTime: Double,
                           spectrum: SpectrumEngine?) -> some View {
         let line = model.lines[i]
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let content = Group {
-            if isActive, let words = line.words, !words.isEmpty {
-                // 실제 음절/단어 타임스탬프가 있는 활성 줄 — 노래방 와이프
-                KaraokeLineText(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
-                                playhead: model.playhead)
+        let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
+        // v2.3.3: 활성/비활성에 따라 뷰 종류를 갈아 끼우지 않는다 — 하나의 안정된 뷰 아이덴티티
+        // (`LyricLineContent` + 항상 붙어 있는 `ActiveLineBreath`)가 색·불투명도·스케일만 부드럽게 바꾼다.
+        return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
+                                isActive: isActive, playhead: model.playhead)
+            .modifier(ActiveLineBreath(spectrum: spectrum, isActive: isActive))
+            .frame(width: width, alignment: .leading)
+            .frame(height: rowHeight, alignment: .center)
+            .scaleEffect(rowScale, anchor: .leading)
+            .opacity(rowOpacity)
+    }
+}
+
+/// v2.3.3 — 재생 중인 **활성 가사 줄 전용** 호흡 스케일 (저음 전용).
+/// - `SpectrumEngine`의 30fps `bars`에서 **저음(서브베이스·베이스 = 킥·베이스라인)만** 읽는다.
+///   보컬·중음·고음 밴드는 무시하므로 박자(킥)에만 정확히 맞춰 움직인다.
+/// - 활성 줄이 아니면 스케일이 조용히 1.0으로 가라앉는다 — 모디파이어는 모든 줄에 항상 붙어 있어
+///   줄이 활성 ↔ 비활성으로 바뀔 때 뷰가 새로 만들어지지 않는다(끊김 없는 전환).
+/// - 어택은 빠르게(킥을 바로 따라가고), 릴리즈는 느리게(스르륵 잦아드는 감쇠) — 박자 사이에 잔잔히 쉰다.
+private struct ActiveLineBreath: ViewModifier {
+    let spectrum: SpectrumEngine?
+    let isActive: Bool
+    @State private var scale: CGFloat = 1.0
+
+    private static func targetScale(_ bars: [Double]) -> CGFloat {
+        guard bars.count >= 6 else { return 1.0 }
+        let bass = bars[0] * 0.68 + bars[1] * 0.32
+        let drive = min(1.0, max(0.0, (bass - 0.24) / 0.60))
+        // smoothstep — 킥에 바로 반응하되 피크 부근에서 완만하게 둥글어지는 곡선.
+        let eased = drive * drive * (3.0 - 2.0 * drive)
+        return 1.0 + CGFloat(eased) * 0.060
+    }
+
+    func body(content: Content) -> some View {
+        Group {
+            if let spectrum = spectrum {
+                content
+                    .scaleEffect(scale, anchor: .leading)
+                    .onReceive(spectrum.$bars) { bars in
+                        let target = isActive ? Self.targetScale(bars) : 1.0
+                        let attack: CGFloat = 0.46
+                        let release: CGFloat = 0.13
+                        var next = scale + (target - scale) * (target > scale ? attack : release)
+                        if target == 1.0 && abs(next - 1.0) < 0.001 { next = 1.0 }
+                        if next != scale { scale = next }
+                    }
             } else {
-                // 단어 타임스탬프가 없거나 활성 줄이 아닌 줄 — 깔끔한 텍스트(활성 줄은 은은한 글로우)
-                Text(raw)
+                content.scaleEffect(scale, anchor: .leading)
+            }
+        }
+    }
+}
+
+/// v2.3.3 — 앨범 표지의 실제 프레임(전체 화면 좌표)을 물결 왜곡 배경 레이어로 전달한다.
+private struct AlbumFramePreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let rect = nextValue()
+        if rect.width > 0 && rect.height > 0 { value = rect }
+    }
+}
+
+/// v2.3.3 — 라이브 가사 바탕화면의 **정적 블러 배경 레이어**.
+/// - 저음 온셋 파문이 살아 있을 때만 60fps `TimelineView`로 Metal `layerEffect`(진짜 물결 왜곡)를 적용한다.
+/// - 왜곡은 이 배경 레이어에만 적용되므로 앨범 표지·제목·가사는 항상 선명하다.
+/// - 파문이 없거나 일시정지·잠금·설정 OFF면 `TimelineView`가 paused + `isEnabled: false`로 완전히 멈춘다(비용 0).
+/// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 원본 배경만 그린다 — 크래시 없음.
+private struct AmbientWallpaperBackground: View {
+    let image: NSImage?
+    @ObservedObject var ripples: LiveWallpaperRippleModel
+    let albumFrame: CGRect
+    let tintRGB: SIMD3<Float>
+    let viewSize: CGSize
+
+    var body: some View {
+        Group {
+            if let bg = image {
+                let base = Image(nsImage: bg)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: viewSize.width, height: viewSize.height)
+                    .clipped()
+                if WaterRippleShader.isAvailable {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: ripples.drops.isEmpty)) { timeline in
+                        let now = timeline.date.timeIntervalSinceReferenceDate
+                        if !ripples.drops.isEmpty,
+                           let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
+                                                                      viewSize: viewSize, albumFrame: albumFrame,
+                                                                      tint: tintRGB) {
+                            base.layerEffect(shader, maxSampleOffset: WaterRippleShader.maxSampleOffset, isEnabled: true)
+                        } else {
+                            base
+                        }
+                    }
+                } else {
+                    base
+                }
+            } else {
+                LinearGradient(colors: [Color(hexValue: 0x14141C), Color(hexValue: 0x08080C)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .frame(width: viewSize.width, height: viewSize.height)
+            }
+        }
+    }
+}
+
+/// v2.3.3 — 가사 한 줄의 **안정된 단일 뷰**. 활성/비활성 전환 때 뷰를 갈아 끼우지 않는다.
+/// - 단어 타임스탬프가 있는 줄(Apple Music TTML · Enhanced LRC)은 단어/음절마다 실제 `[time, end]` 구간으로
+///   불투명도가 차오른다: `0.35 + 0.65 * easeOut(p_i)`, `p_i = clamp((t - time) / max(0.05, end - time), 0, 1)`.
+///   → 길게 끄는 음(Ooh~~~)은 실제 길이만큼 천천히, 짧은 음절은 박자에 맞춰 또렷하게 차고,
+///     단어 사이 쉼에서는 멈춰 있으며, 두 줄로 감긴 가사도 읽는 순서대로 음절별로 차오른다.
+/// - 단어 타임스탬프가 없는 줄은 깔끔한 흰색 텍스트(활성 줄만 은은한 글로우).
+private struct LyricLineContent: View {
+    let text: String
+    let fontSize: CGFloat
+    let words: [LyricWord]?
+    let lineEnd: Double
+    let isActive: Bool
+    let playhead: LiveLyricPlayhead
+
+    /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
+    @State private var fills: [Double] = []
+
+    init(text: String, fontSize: CGFloat, words: [LyricWord]?, lineEnd: Double,
+         isActive: Bool, playhead: LiveLyricPlayhead) {
+        self.text = text
+        self.fontSize = fontSize
+        self.words = words
+        self.lineEnd = lineEnd
+        self.isActive = isActive
+        self.playhead = playhead
+    }
+
+    private var hasKaraoke: Bool { !(words ?? []).isEmpty }
+
+    /// 시작은 빠르게, 끝은 부드럽게 — 20fps 재생 헤드에서도 매끈하게 차오른다.
+    private static func eased(_ p: Double) -> Double {
+        let clamped = min(1.0, max(0.0, p))
+        return 1.0 - pow(1.0 - clamped, 1.7)
+    }
+
+    /// 단어별 실제 구간으로 채움 진행률을 계산한다.
+    /// - `word.end`(Apple Music TTML 원본 종료 시각)가 있으면 그 구간 전체를 쓴다 — 길게 끄는 음은 천천히,
+    ///   짧은 음절은 빠르게, 단어 사이 공백(쉼)에서는 멈춰 있다.
+    /// - Enhanced LRC처럼 end가 없으면 다음 단어 시작(마지막 단어는 줄 끝, 최대 0.9초)까지를 구간으로 쓴다.
+    private func computeFills(at t: Double, words: [LyricWord]) -> [Double] {
+        var result: [Double] = []
+        result.reserveCapacity(words.count)
+        for (i, word) in words.enumerated() {
+            let end: Double
+            if let explicit = word.end, explicit > word.time {
+                end = explicit
+            } else if i + 1 < words.count {
+                end = max(words[i + 1].time, word.time + 0.05)
+            } else {
+                end = max(word.time + 0.3, min(lineEnd, word.time + 0.9))
+            }
+            let span = max(0.05, end - word.time)
+            result.append(Self.eased((t - word.time) / span))
+        }
+        return result
+    }
+
+    var body: some View {
+        Group {
+            if let words, !words.isEmpty {
+                karaokeText(words: words)
+            } else {
+                Text(text)
                     .font(.system(size: fontSize, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(2)
@@ -705,163 +877,50 @@ struct LiveLyricsWallpaperView: View {
                     .multilineTextAlignment(.leading)
                     .minimumScaleFactor(0.82)
                     .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
                             radius: isActive ? 9 : 0)
             }
         }
-        Group {
-            // v2.3.1: 재생 중인 **활성 줄 하나만** 음악 에너지에 맞춰 아주 살짝 호흡한다.
-            // 비활성 줄에는 이 모디파이어를 붙이지 않아, 스펙트럼 틱(30fps)이 와도 다시 그려지지 않는다.
-            if isActive, let spectrum = spectrum {
-                content.modifier(ActiveLineBreath(spectrum: spectrum))
-            } else {
-                content
+        .onReceive(playhead.$position) { t in
+            guard isActive, let words, !words.isEmpty else { return }
+            let next = computeFills(at: t, words: words)
+            if next != fills { fills = next }
+        }
+        .onChange(of: isActive) { _, active in
+            guard let words, !words.isEmpty else { return }
+            if active {
+                fills = computeFills(at: playhead.position, words: words)
+            } else if !fills.isEmpty {
+                fills = []
             }
         }
-        .frame(width: width, alignment: .leading)
-        .frame(height: rowHeight, alignment: .center)
-        .scaleEffect(rowScale, anchor: .leading)
-        .opacity(rowOpacity)
-    }
-}
-
-/// v2.3.1 — 재생 중인 **활성 가사 줄 전용** 호흡 스케일.
-/// `SpectrumEngine`의 30fps `bars`를 이 작은 자식 뷰 하나만 구독하므로, 다른 수십 줄은 전혀 재평가되지 않는다.
-/// 저음(킥·베이스)과 보컬 대역을 섞은 에너지가 피크일 때 1.00 → 약 1.05로 부드럽게 부풀고,
-/// 조용해지거나 일시정지하면 천천히 1.00으로 가라앉는다. `anchor: .leading`이라 왼쪽 여백은 고정이다.
-private struct ActiveLineBreath: ViewModifier {
-    let spectrum: SpectrumEngine
-    @State private var scale: CGFloat = 1.0
-
-    private static func targetScale(_ bars: [Double]) -> CGFloat {
-        guard bars.count >= 6 else { return 1.0 }
-        let low = (bars[0] + bars[1]) * 0.5
-        let vocal = (bars[2] + bars[3]) * 0.5
-        let energy = low * 0.55 + vocal * 0.45
-        // 휴지 상태(≈0.15)는 1.00, 피크(≈0.85)에서 1.055 — 완만한 smoothstep 호흡 곡선.
-        let drive = min(1.0, max(0.0, (energy - 0.24) / 0.58))
-        let eased = drive * drive * (3 - 2 * drive)
-        return 1.0 + CGFloat(eased) * 0.055
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale, anchor: .leading)
-            .onReceive(spectrum.$bars) { bars in
-                let target = Self.targetScale(bars)
-                // 어택은 조금 빠르게, 릴리즈는 천천히 — 숨을 들이쉬고 내쉬는 듯한 완만한 곡선.
-                let k: CGFloat = target > scale ? 0.40 : 0.14
-                var next = scale + (target - scale) * k
-                if target == 1.0 && abs(next - 1.0) < 0.001 { next = 1.0 }
-                scale = next
-            }
-    }
-}
-
-/// v2.3.1 — 앨범 테두리에서 퍼져 나가는 물방울 파문 레이어.
-/// - `LiveWallpaperRippleModel`만 구독하는 작은 자식 뷰 — 파문이 뜰 때만 다시 그린다.
-/// - 앨범 표지 뒤(ZStack 맨 아래)에 깔려 표지·가사 글자를 가리지 않으며,
-///   앨범이 왼쪽 ↔ 가운데로 움직일 때(가사 없음 ↔ 있음) 그 테두리를 그대로 따라간다.
-/// - 파문이 하나도 없으면 TimelineView가 `paused`로 완전히 멈춰 비용이 0이고,
-///   매 프레임 비싼 `.blur` 없이 `Canvas`의 얇은 라운드 사각 스트로크만 그린다.
-private struct AlbumRippleLayer: View {
-    @ObservedObject var ripples: LiveWallpaperRippleModel
-    let tint: Color
-    let artSide: CGFloat
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        let extent = artSide * LiveWallpaperRippleModel.maxScale
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: ripples.drops.isEmpty)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                for drop in ripples.drops {
-                    let raw = (now - drop.born) / drop.duration
-                    guard raw >= 0 else { continue }
-                    let p = min(1.0, raw)
-                    // ease-out — 처음엔 빠르게 퍼지고 끝으로 갈수록 천천히 잦아든다.
-                    let eased = 1.0 - pow(1.0 - p, 2.4)
-                    let scale = 1.0 + CGFloat(eased) * (drop.maxScale - 1.0)
-                    let side = artSide * scale
-                    let rect = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
-                    let ring = Path(roundedRect: rect, cornerRadius: cornerRadius * scale)
-                    let fade = pow(1.0 - p, 1.5)
-                    // 물방울이 만든 잔물결: 바깥쪽은 팔레트 색 은은한 번짐, 안쪽은 얇은 흰 하이라이트 마루.
-                    context.stroke(ring, with: .color(tint.opacity(0.16 * fade)), lineWidth: 6.0 * (1.0 - 0.45 * p))
-                    context.stroke(ring, with: .color(tint.opacity(0.30 * fade)), lineWidth: 2.4 * (1.0 - 0.35 * p))
-                    context.stroke(ring, with: .color(Color.white.opacity(0.42 * fade)), lineWidth: 1.1)
-                }
+        .onAppear {
+            if isActive, let words, !words.isEmpty {
+                fills = computeFills(at: playhead.position, words: words)
             }
         }
-        .frame(width: extent, height: extent)
-        .allowsHitTesting(false)
     }
-}
 
-/// Enhanced LRC·Apple Music TTML의 실제 음절/단어 타임스탬프가 있는 활성 줄 — Apple Music 노래방 가사처럼
-/// 왼쪽에서 오른쪽으로 흰색이 부드럽게 차오른다(채워진 부분 white · 남은 부분 white 35%).
-/// 단어 타임스탬프가 없으면 이 뷰를 쓰지 않는다 — 가짜 동일 간격 단어 점프를 만들지 않는다.
-/// v2.3: 두 줄까지 자연스럽게 감기며(긴 줄도 말줄임 없음) 줄 간격·줄바꿈을 일반 가사 줄과 똑같이 맞춘다.
-private struct KaraokeLineText: View {
-    let text: String
-    let fontSize: CGFloat
-    let words: [LyricWord]
-    let lineEnd: Double
-    @ObservedObject var playhead: LiveLyricPlayhead
-
-    /// 0...1 — 줄의 글자 수 기준으로 단어 경계 사이를 선형 보간한 진행률.
-    private var progress: Double {
-        let t = playhead.position
-        let total = max(1.0, Double(words.reduce(0) { $0 + max(1, $1.text.count) }))
-        var done = 0.0
+    /// 단어별로 실제 불투명도가 다른 **연결된 `Text`** — 자연 줄바꿈(2줄)에서도 읽는 순서대로 음절별로 차오른다.
+    private func karaokeText(words: [LyricWord]) -> some View {
+        let activeFills: [Double] = isActive
+            ? (fills.count == words.count ? fills : computeFills(at: playhead.position, words: words))
+            : []
+        var combined = Text("")
         for (i, word) in words.enumerated() {
-            let start = word.time
-            let end = (i + 1 < words.count) ? words[i + 1].time : max(lineEnd, start + 0.8)
-            let chars = Double(max(1, word.text.count))
-            if t >= end { done += chars; continue }
-            if t <= start { break }
-            let span = max(0.08, end - start)
-            done += chars * min(1.0, max(0.0, (t - start) / span))
-            break
+            let p = i < activeFills.count ? activeFills[i] : 1.0
+            let opacity = isActive ? (0.35 + 0.65 * p) : 1.0
+            combined = combined + Text(word.text).foregroundStyle(Color.white.opacity(opacity))
         }
-        return min(1.0, max(0.0, done / total))
-    }
-
-    var body: some View {
-        let p = progress
-        let soft = min(0.985, max(0.0, p - 0.02))
-        let edge = min(1.0, max(soft + 0.02, p + 0.02))
-        return ZStack(alignment: .topLeading) {
-            Text(text)
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.35))
-                .lineLimit(2)
-                .lineSpacing(fontSize * 0.06)
-                .multilineTextAlignment(.leading)
-                .minimumScaleFactor(0.82)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(text)
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundStyle(Color.white)
-                .lineLimit(2)
-                .lineSpacing(fontSize * 0.06)
-                .multilineTextAlignment(.leading)
-                .minimumScaleFactor(0.82)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .mask {
-                    GeometryReader { geo in
-                        LinearGradient(stops: [
-                            .init(color: Color.white, location: 0.0),
-                            .init(color: Color.white, location: CGFloat(soft)),
-                            .init(color: Color.white.opacity(0.0), location: CGFloat(edge)),
-                            .init(color: Color.white.opacity(0.0), location: 1.0)
-                        ], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    }
-                }
-        }
-        .shadow(color: Color.white.opacity(0.22), radius: 8)
+        return combined
+            .font(.system(size: fontSize, weight: .bold))
+            .lineLimit(2)
+            .lineSpacing(fontSize * 0.06)
+            .multilineTextAlignment(.leading)
+            .minimumScaleFactor(0.82)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .shadow(color: isActive ? Color.white.opacity(0.22) : Color.clear, radius: isActive ? 8 : 0)
     }
 }
