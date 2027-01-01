@@ -558,7 +558,7 @@ final class NotchController: ObservableObject {
     }
 
     func expand(pinned pin: Bool = false) {
-        guard windowMode == .normal, let panel = panel else { return }
+        guard windowMode == .normal, panel != nil else { return }
         if expanded {
             if pin { self.pinned = true }
             return

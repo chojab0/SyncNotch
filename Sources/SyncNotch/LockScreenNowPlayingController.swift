@@ -184,7 +184,7 @@ final class LockScreenNowPlayingController: ObservableObject {
         // v2.4.2: 전체 앨범 배경이 깔려 있으면 카드 창이 항상 그 위에 있게 한다.
         if let backdrop = backdropPanel {
             backdrop.setFrame(screen.frame, display: true)
-            panel.order(.above, relativeTo: backdrop)
+            panel.order(.above, relativeTo: backdrop.windowNumber)
         }
 
         if !presented {
@@ -354,7 +354,7 @@ final class LockScreenNowPlayingController: ObservableObject {
             backdrop.orderFrontRegardless()
         }
         panel.orderFrontRegardless()
-        if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop) }
+        if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop.windowNumber) }
         if LockScreenManager.screenIsActuallyLocked() {
             delegateLockSpace(panel)
             if let backdrop = backdropPanel { delegateBackdropLockSpace(backdrop) }
@@ -435,7 +435,7 @@ final class LockScreenNowPlayingController: ObservableObject {
         backdrop.collectionBehavior = Self.behavior
         backdrop.orderFrontRegardless()
         // 카드 창은 항상 전체 앨범 배경 창보다 위에 있어야 한다 (같은 레벨, 순서만 아래).
-        if let panel = panel { panel.order(.above, relativeTo: backdrop) }
+        if let panel = panel { panel.order(.above, relativeTo: backdrop.windowNumber) }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.28
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
