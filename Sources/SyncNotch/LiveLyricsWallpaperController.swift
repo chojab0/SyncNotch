@@ -53,7 +53,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
         engine.$lyrics.receive(on: RunLoop.main).sink { [weak self] lines in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if self.model.lines != lines { self.model.lines = lines }
+                // 빈/공백 가사 줄은 표시 목록에서 제외한다. (♪ 간주 줄은 LyricDisplayList가 진짜 긴 간주에만 넣어 준다)
+                let cleaned = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                if self.model.lines != cleaned { self.model.lines = cleaned }
             }
         }.store(in: &cancellables)
 
@@ -377,7 +379,7 @@ struct LiveLyricsWallpaperView: View {
                             let delta = i - current
                             let isActive = model.activeIndex == i
                             let raw = model.lines[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Text(raw.isEmpty ? "♪" : raw)
+                            Text(raw)
                                 .font(.system(size: isActive ? activeSize : passiveSize,
                                               weight: isActive ? .bold : .semibold))
                                 .foregroundStyle(isActive ? Color.white

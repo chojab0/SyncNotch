@@ -60,7 +60,7 @@ struct LockScreenNotchView: View {
                             .transition(.opacity)
                     }
                 }
-                .frame(width: m.wingWidth + 4, height: m.notchHeight)
+                .frame(width: m.wingWidth, height: m.notchHeight)
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
             }
             .frame(width: m.compactWidth, height: m.notchHeight)
@@ -125,40 +125,34 @@ struct TouchIDScanView: View {
 }
 
 /// Touch ID가 없는(비밀번호 모드) 기기를 위한 연출:
-/// `@ # $ % ^ & ! *` 글리프가 4칸에 **한 글자씩 순서대로** 부드럽게 나타난다 (비밀번호를 타이핑하는 느낌).
-/// 네 칸이 다 채워지면 잠시 머문 뒤 지워지고, 새 글자로 다시 한 칸씩 채워진다.
+/// 오른쪽 날개 한가운데에서 **한 글자씩** (`@` → `#` → `$` → `%` → …) 부드럽게 떴다가 사라지기를 반복한다.
+/// 네 글자를 나란히 나열하지 않고, 한 자리(dial)에서 페이드 인 → 머룸 → 페이드 아웃으로 교체된다.
 struct PasswordMaskField: View {
     let active: Bool
     private let glyphs = ["@", "#", "$", "%", "^", "&", "!", "*"]
-    private let slotInterval: Double = 0.30
-    private let holdDuration: Double = 1.05
+    /// 글자 하나가 머무는 주기(초) — 페이드 인/아웃 포함.
+    private let glyphPeriod: Double = 0.46
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let cycleLength = slotInterval * 4 + holdDuration
-            let cycle = Int(t / cycleLength)
-            let phase = t - Double(cycle) * cycleLength
-            let revealed = active ? min(4, Int(phase / slotInterval) + 1) : 0
-            let latest = revealed - 1
+            let cycle = max(0, Int(t / glyphPeriod))
+            let phase = active ? (t - Double(cycle) * glyphPeriod) / glyphPeriod : 1.0
+            // 앞 30% 페이드 인 → 중간 유지 → 뒤 30% 페이드 아웃 (경계에서 정확히 0 → 깔끔하게 교체)
+            let fadeIn = min(1.0, phase / 0.30)
+            let fadeOut = min(1.0, max(0.0, 1.0 - phase) / 0.30)
+            let opacity = active ? min(fadeIn, fadeOut) : 0.0
 
-            HStack(spacing: 4) {
-                ForEach(0..<4, id: \.self) { slot in
-                    let shown = slot < revealed
-                    Text(shown ? glyph(cycle: cycle, slot: slot) : " ")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(shown ? (slot == latest ? 1.0 : 0.55) : 0.0))
-                        .frame(width: 8)
-                        .opacity(shown ? 1 : 0)
-                        .animation(.easeOut(duration: 0.16), value: revealed)
-                }
-            }
+            Text(glyph(for: cycle))
+                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(Color.white.opacity(opacity))
+                .scaleEffect(0.86 + 0.14 * CGFloat(opacity))
+                .frame(width: 18, height: 18)
         }
     }
 
-    /// 같은 사이클·칸에서는 항상 같은 글자가 나오도록 고정된 해시로 고른다.
-    private func glyph(cycle: Int, slot: Int) -> String {
-        let seed = abs((cycle &* 7919) &+ (slot &* 104729) &+ 13)
-        return glyphs[seed % glyphs.count]
+    /// 8글자를 서로 다른 순서로 한 바퀴 돌며, 연속으로 같은 글자가 나오지 않는 결정적 셔플 순서.
+    private func glyph(for cycle: Int) -> String {
+        glyphs[((cycle * 5 + 3) % glyphs.count + glyphs.count) % glyphs.count]
     }
 }

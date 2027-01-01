@@ -282,7 +282,7 @@ final class NotchController: ObservableObject {
         } else {
             // 보조 알약이 접히는 중(중간 창 유지 중)에는 창을 아직 줄이지 않는다 — 다 접힌 뒤 scheduleAuxSettle이 줄인다.
             if auxSettleWork == nil {
-                applyFrame(NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
+                applyFrame(NotchGeometry.compactPanelFrame(metrics, lyricBarVisible: extra), force: !wasNormal)
             }
             panel.orderFrontRegardless()
         }
@@ -404,7 +404,7 @@ final class NotchController: ObservableObject {
                 if let currentAux = self.aux {
                     self.applyFrame(NotchGeometry.auxWindowFrame(self.metrics, aux: currentAux), force: true)
                 } else {
-                    self.applyFrame(NotchGeometry.compactWindowFrame(m, lyricBarVisible: barVisible), force: true)
+                    self.applyFrame(NotchGeometry.compactPanelFrame(m, lyricBarVisible: barVisible), force: true)
                 }
                 self.panel?.orderFrontRegardless()
             }
@@ -550,12 +550,12 @@ final class NotchController: ObservableObject {
                     if !self.auxRevealed { self.auxRevealed = true }
                     return
                 }
-                let wideWidth = NotchGeometry.auxPillWidth(self.metrics, aux: dismissedAux)
+                let wideWidth = NotchGeometry.auxWindowFrame(self.metrics, aux: dismissedAux).width
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.96)) {
                     self.aux = nil
                 }
                 // 알약이 줄어드는 동안에도 가사 알약이 잘리지 않도록, 세로는 최종 높이로 미리 맞춘 중간 창을 쓴다.
-                let finalFrame = NotchGeometry.compactWindowFrame(self.metrics, lyricBarVisible: barVisible)
+                let finalFrame = NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: barVisible)
                 let interimWidth = max(wideWidth, finalFrame.width)
                 let interim = CGRect(x: finalFrame.midX - interimWidth / 2,
                                      y: finalFrame.maxY - finalFrame.height,
@@ -581,7 +581,7 @@ final class NotchController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self, self.aux == nil, self.windowMode == .normal, !self.expanded else { return }
                 self.auxSettleWork = nil
-                self.applyFrame(NotchGeometry.compactWindowFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
+                self.applyFrame(NotchGeometry.compactPanelFrame(self.metrics, lyricBarVisible: self.lyricBarVisible), force: true)
                 self.panel?.orderFrontRegardless()
             }
         }

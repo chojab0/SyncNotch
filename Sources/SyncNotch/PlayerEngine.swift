@@ -186,9 +186,14 @@ final class PlayerEngine: ObservableObject {
             let outcome = await self.lyricsService.resolve(track: track)
             if Task.isCancelled || lyricsGen != self.loadGeneration { return }
             if let lines = outcome.lyrics, !lines.isEmpty {
-                self.lyrics = lines
-                self.lyricsSource = outcome.source
-                self.lyricsFailed = false
+                let display = LyricDisplayList.build(from: lines)
+                if !display.isEmpty {
+                    self.lyrics = display
+                    self.lyricsSource = outcome.source
+                    self.lyricsFailed = false
+                } else {
+                    self.lyricsFailed = true
+                }
             } else {
                 self.lyricsFailed = true
             }
@@ -254,7 +259,7 @@ final class PlayerEngine: ObservableObject {
         if !lyrics.isEmpty {
             if let idx = currentLineIndex, idx >= 0, idx < lyrics.count {
                 let lineText = lyrics[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                text = lineText.isEmpty ? "♪  ·  ·  ·" : lineText
+                text = (lineText.isEmpty || lineText == LyricDisplayList.interludeText) ? "♪  ·  ·  ·" : lineText
             } else {
                 text = "♪  ·  ·  ·"
             }
@@ -325,9 +330,14 @@ final class PlayerEngine: ObservableObject {
             let outcome = await self.lyricsService.reload(track: track)
             if Task.isCancelled || gen != self.loadGeneration { return }
             if let lines = outcome.lyrics, !lines.isEmpty {
-                self.lyrics = lines
-                self.lyricsSource = outcome.source
-                self.lyricsFailed = false
+                let display = LyricDisplayList.build(from: lines)
+                if !display.isEmpty {
+                    self.lyrics = display
+                    self.lyricsSource = outcome.source
+                    self.lyricsFailed = false
+                } else {
+                    self.lyricsFailed = true
+                }
             } else {
                 self.lyricsFailed = true
             }

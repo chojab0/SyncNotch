@@ -41,3 +41,31 @@ enum LyricTimeline {
         return count
     }
 }
+
+/// 화면(노치 가사·펼친 카드·라이브 가사 바탕화면)에 내보내는 가사 목록.
+/// - 빈/공백 LRC 줄(타임스탬프만 있는 줄 포함)은 가사 행으로 절대 내보내지 않는다.
+/// - 실제 가사 줄 사이 간격이 `interludeGap`(7.5초) 이상인 **진짜 간주**에만 `♪` 줄을 하나 끼워 넣는다.
+///   (간주가 아닌 짧은 숨 고르기에는 `♪`가 생기지 않는다)
+enum LyricDisplayList {
+    static let interludeGap: Double = 7.5
+    static let interludeText = "♪"
+
+    static func build(from raw: [LyricLine]) -> [LyricLine] {
+        let real = raw.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !real.isEmpty else { return [] }
+        var out: [LyricLine] = []
+        // 7.5초 이상의 긴 인트로(첫 가사 전)도 하나의 간주로 표시
+        if real[0].time >= interludeGap {
+            out.append(LyricLine(time: 0, text: interludeText, words: nil))
+        }
+        for (i, line) in real.enumerated() {
+            out.append(line)
+            guard i + 1 < real.count else { continue }
+            let gap = real[i + 1].time - line.time
+            if gap >= interludeGap {
+                out.append(LyricLine(time: line.time + gap * 0.5, text: interludeText, words: nil))
+            }
+        }
+        return out
+    }
+}

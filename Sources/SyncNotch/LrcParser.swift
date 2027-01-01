@@ -60,6 +60,9 @@ enum LrcParser {
             let rawText = ns.substring(from: position).trimmingCharacters(in: .whitespacesAndNewlines)
             let parsed = parseWordTags(in: rawText)
             let text = parsed.text
+            // 타임스탬프만 있거나 공백뿐인 빈 줄은 가사 행으로 만들지 않는다.
+            // (예전에는 이 빈 줄이 화면에서 전부 "♪" 간주 행으로 보였다)
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             if isCreditLine(text) || isPlaceholderLyric(text) { continue }
 
             for match in timestamps {

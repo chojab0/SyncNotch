@@ -56,18 +56,46 @@ enum NotchGeometry {
 
     // MARK: - 화면 좌표(origin: 아래-왼쪽) 프레임
 
+    /// 실제 NSWindow에 적용하는 프레임의 좌우 투명 여유(최소).
+    /// 둥근 모서리·스프링 오버슈트·그림자가 창 가장자리에 절대 잘리지 않도록 항상 40pt 이상 둔다.
+    static let panelSideBreathingRoom: CGFloat = 40
+
+    /// 보이는 알약의 영역(호버/클릭 히트 테스트용) — 창 프레임이 아니라 실제 검은 알약 크기.
     static func compactShapeRect(_ m: NotchMetrics) -> CGRect {
         CGRect(x: m.screenFrame.midX - m.compactWidth / 2,
                y: m.screenFrame.maxY - m.topOffset - m.notchHeight,
                width: m.compactWidth, height: m.notchHeight)
     }
 
+    /// 접힌 알약 + 가사 알약의 히트 영역(호버/클릭 판정용).
     static func compactWindowFrame(_ m: NotchMetrics, lyricBarVisible: Bool) -> CGRect {
         let extra = lyricBarVisible ? m.lyricBarHeight : 0
         let h = m.notchHeight + extra
         return CGRect(x: m.screenFrame.midX - m.compactWidth / 2,
                       y: m.screenFrame.maxY - m.topOffset - h,
                       width: m.compactWidth, height: h)
+    }
+
+    /// 모든 모드의 NSWindow 프레임을 계산한다.
+    /// - 폭: `max(하드웨어 노치 폭 + 120, 목표 알약 폭 + 80)` — 좌우로 최소 40pt의 투명 여유.
+    /// - 가로: 항상 화면 중앙(screen.frame.midX)에 대칭.
+    /// - 세로: 화면 맨 위(screen.frame.maxY - topOffset)에 상단 고정, 아래로만 높이 확장.
+    static func panelFrame(_ m: NotchMetrics,
+                           pillWidth: CGFloat,
+                           pillHeight: CGFloat,
+                           bottomMargin: CGFloat = 0) -> CGRect {
+        let width = max(m.notchWidth + 120, pillWidth + panelSideBreathingRoom * 2)
+        let height = pillHeight + bottomMargin
+        return CGRect(x: m.screenFrame.midX - width / 2,
+                      y: m.screenFrame.maxY - m.topOffset - height,
+                      width: width,
+                      height: height)
+    }
+
+    /// 컴팩트 모드의 실제 NSWindow 프레임(좌우 여유 포함).
+    static func compactPanelFrame(_ m: NotchMetrics, lyricBarVisible: Bool) -> CGRect {
+        let h = m.notchHeight + (lyricBarVisible ? m.lyricBarHeight : 0)
+        return panelFrame(m, pillWidth: m.compactWidth, pillHeight: h)
     }
 
     static func expandedShapeHeight(_ m: NotchMetrics, lyricExtra: Bool) -> CGFloat {
@@ -82,20 +110,14 @@ enum NotchGeometry {
     }
 
     static func expandedWindowFrame(_ m: NotchMetrics, lyricExtra: Bool) -> CGRect {
-        let s = expandedShapeRect(m, lyricExtra: lyricExtra)
-        return CGRect(x: s.minX - m.shadowMargin,
-                      y: s.minY - m.shadowMargin,
-                      width: s.width + m.shadowMargin * 2,
-                      height: s.height + m.shadowMargin)
+        panelFrame(m,
+                   pillWidth: m.expandedWidth,
+                   pillHeight: expandedShapeHeight(m, lyricExtra: lyricExtra),
+                   bottomMargin: m.shadowMargin)
     }
 
     static func lockWindowFrame(_ m: NotchMetrics) -> CGRect {
-        let sideMargin: CGFloat = 26
-        let bottomMargin: CGFloat = 24
-        return CGRect(x: m.screenFrame.midX - m.compactWidth / 2 - sideMargin,
-                      y: m.screenFrame.maxY - m.topOffset - m.notchHeight - bottomMargin,
-                      width: m.compactWidth + sideMargin * 2,
-                      height: m.notchHeight + bottomMargin)
+        panelFrame(m, pillWidth: m.compactWidth, pillHeight: m.notchHeight, bottomMargin: 24)
     }
 
     // MARK: - 노치 알약 보조 모드(HUD · 기기 연결 · 충전) 치수
@@ -122,11 +144,8 @@ enum NotchGeometry {
         }
     }
 
-    /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 높이, 좌우로만 넓어짐).
+    /// 보조 모드가 떠 있는 동안의 패널 프레임 (노치와 같은 높이, 좌우로만 넓어짐 — 좌우 40pt 여유 포함).
     static func auxWindowFrame(_ m: NotchMetrics, aux: PillAux?) -> CGRect {
-        let w = auxPillWidth(m, aux: aux)
-        return CGRect(x: m.screenFrame.midX - w / 2,
-                      y: m.screenFrame.maxY - m.topOffset - m.notchHeight,
-                      width: w, height: m.notchHeight)
+        panelFrame(m, pillWidth: auxPillWidth(m, aux: aux), pillHeight: m.notchHeight)
     }
 }
