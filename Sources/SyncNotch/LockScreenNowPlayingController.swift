@@ -4,7 +4,7 @@ import SwiftUI
 import Combine
 import CoreGraphics
 
-/// 잠금화면 리퀴드 글래스 Now Playing 카드 컨트롤러 (v2.4.0).
+/// 잠금화면 리퀴드 글래스 Now Playing 카드 컨트롤러 (v2.4.0 → v2.4.2 정품 Liquid Glass · 4행 카드).
 /// - `locks.isLocked && settings.lockScreenNowPlayingEnabled && engine.hasTrack`일 때만
 ///   화면 아래 가운데에 카드를 띄운다(잠금 중에도 일시정지된 곡은 표시).
 /// - 노치와 **같은** `NotchSkyLight` 잠금 화면 space(레벨 400)에 자기 창을 따로 붙이고,
@@ -22,6 +22,8 @@ final class LockScreenNowPlayingController: ObservableObject {
     private weak var engine: PlayerEngine?
     private weak var locks: LockScreenManager?
     private weak var spectrum: SpectrumEngine?
+    /// v2.4.2: 카드 안 음량 슬라이더가 시스템 CoreAudio 음량에 실시간 연결된다.
+    private weak var system: SystemControls?
 
     private var panel: LockCardPanel?
     private var cancellables = Set<AnyCancellable>()
@@ -48,12 +50,13 @@ final class LockScreenNowPlayingController: ObservableObject {
 
     // MARK: - 설정
 
-    func configure(settings: SettingsStore, engine: PlayerEngine, locks: LockScreenManager, spectrum: SpectrumEngine) {
+    func configure(settings: SettingsStore, engine: PlayerEngine, locks: LockScreenManager, spectrum: SpectrumEngine, system: SystemControls) {
         guard self.settings == nil else { return }
         self.settings = settings
         self.engine = engine
         self.locks = locks
         self.spectrum = spectrum
+        self.system = system
 
         let refresh: () -> Void = { [weak self] in
             Task { @MainActor [weak self] in self?.evaluate() }
@@ -216,7 +219,7 @@ final class LockScreenNowPlayingController: ObservableObject {
     }
 
     private func createPanel() {
-        guard let settings = settings, let engine = engine, let spectrum = spectrum else { return }
+        guard let settings = settings, let engine = engine, let spectrum = spectrum, let system = system else { return }
         let p = LockCardPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isFloatingPanel = true
         p.becomesKeyOnlyIfNeeded = true
@@ -233,7 +236,7 @@ final class LockScreenNowPlayingController: ObservableObject {
         p.isExcludedFromWindowsMenu = true
         p.level = Self.lockLevel
         p.collectionBehavior = Self.behavior
-        let root = LockScreenNowPlayingView(controller: self, settings: settings, engine: engine, spectrum: spectrum)
+        let root = LockScreenNowPlayingView(controller: self, settings: settings, engine: engine, spectrum: spectrum, system: system)
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: NSSize(width: LockCardLayout.windowWidth, height: LockCardLayout.windowHeight))
         host.autoresizingMask = [.width, .height]

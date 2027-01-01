@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 2) 잠금 화면 감시 + 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0)
         locks.modeProvider = { [weak self] in self?.settings.lockScreenMode ?? .notchUI }
         locks.visibleProvider = { [weak self] in self?.settings.showNotch ?? true }
-        lockCard.configure(settings: settings, engine: engine, locks: locks, spectrum: spectrum)
+        lockCard.configure(settings: settings, engine: engine, locks: locks, spectrum: spectrum, system: system)
         locks.start()
 
         // 3) 시스템 볼륨/밝기 + Apple Music + 스펙트럼

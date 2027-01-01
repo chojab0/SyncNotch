@@ -26,6 +26,21 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🧊 v2.4.2 하이라이트 — 정품 Apple Liquid Glass 잠금 카드 (iOS 26 4행 1:1)
+
+1. **진짜 Apple Liquid Glass API** (`LockScreenNowPlayingView.swift`)
+   - macOS 26+ 에서는 AppKit **`NSGlassEffectView`**(`.regular` · `cornerRadius 28` · `if #available(macOS 26.0, *)`)로 카드 표면을 그린다. 실제 배경화면 색이 유리를 통해 밝고 선명하게 굴절·블러된다.
+   - v2.4.0의 짙은 다크 스크림(0.30/0.20) 과 앨범 강조색 라디얼 틴트 박스를 걷어내고, **아주 옅은 가독성 그라데이션(검정 0.10→0.04) + 윗면 스페큘러 광택 + 0.8pt 헤어라인 스페큘러 엣지 + 안쪽 상단 하이라이트 헤어라인**만 남겼다.
+   - macOS 14~15 에서만 기존 `NSVisualEffectView(.hudWindow)` 폴백(스크림·틴트 포함 v2.4.0 룩)으로 내려간다.
+2. **iOS 26 잠금화면 '지금 재생 중' 4행 레이아웃 1:1** (카드 412×198pt · 모서리 28pt continuous · 아이폰 실측값)
+   - **행 1**: 54×54pt 앨범 표지(모서리 11) · 17pt 굵은 흰색 제목 · 14pt 흰색 68% 가수 · 오른쪽 끝 은은한 흰색 6바 스펙트럼
+   - **행 2**: 캡슐 진행 막대(7pt) — **누르고 드래그해 탐색(seek)**, 왼쪽 경과 `0:06` · 오른쪽 남은 시간 `-3:30` 이 막대와 한 줄
+   - **행 3**: ★ 즐겨찾기(평소엔 회색 단색 별 → 좋아요면 노란 별) · ◀◀ · ❚❚/▶(원형 배경 없는 더 큰 가운데 컨트롤) · ▶▶ · AirPlay(`airplayaudio`, 기존 사운드 출력 설정 열기) — 5개 균등 배치(중심 간격 85pt)
+   - **행 4**: 카드 안 **음량 슬라이더** — `speaker.fill` + 캡슐 막대 + `speaker.wave.3.fill`, `SystemControls`(CoreAudio) 시스템 음량에 실시간 연결 · 드래그 조절
+   - 싱크 가사 한 줄은 v2.4.0처럼 **유리 카드 바깥 위**에 그대로 둔다(카드 자체는 순수 유리).
+
+---
+
 ## 🎨 v2.4.1 하이라이트 — 흐르는 색 메시 멀티컬러(색상 다양성 우선)
 
 1. **`AlbumPaletteExtractor.meshPalette` 색상 다양성 우선 양자화** (`Sources/SyncNotch/AlbumPalette.swift`)
@@ -197,7 +212,7 @@ sync-notch-mac/
    ├─ NotchRootView.swift                          루트 + 접힌 노치(아트/스펙트럼) + 가사 알약
    ├─ NotchExpandedView.swift · NotchStyle.swift   다이나믹 아일랜드 카드 · 모양/버튼/슬라이더/스펙트럼
    ├─ LockScreenManager.swift · LockScreenNotchView.swift  잠금 이벤트 · 지문/비밀번호 연출 · 미리보기
-   ├─ LockScreenNowPlayingView.swift · LockScreenNowPlayingController.swift  v2.4.0 잠금화면 리퀴드 글래스 재생 카드(SkyLight 창 · 미리보기)
+   ├─ LockScreenNowPlayingView.swift · LockScreenNowPlayingController.swift  v2.4.2 잠금화면 정품 Liquid Glass 재생 카드(NSGlassEffectView · iOS 26 4행 · 진행/음량 드래그 · SkyLight 창 · 미리보기)
    ├─ NotchSkyLight.swift                         비공개 SkyLight(dlopen) 잠금 화면 space 위임
    ├─ DeviceConnectionMonitor.swift               CoreAudio 기본 출력 변경(에어팟·블루투스) 감지
    ├─ PowerSourceMonitor.swift                    IOKit.ps 배터리→AC/충전 감지
