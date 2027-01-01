@@ -87,12 +87,14 @@ struct CompactNotchShape: Shape {
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
-                       control: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
-                       control: CGPoint(x: rect.minX, y: rect.maxY))
+        // v2.4.3 — 아래 두 모서리를 이차곡선(모서리 가까이 붙는 얕은 곡선) 대신
+        // 두 변에 정확히 접하는 원호로 그려 더 둥글고 매끄러운 연속 곡률을 만든다.
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.maxY),
+                 radius: r)
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.minY),
+                 radius: r)
         p.closeSubpath()
         return p
     }

@@ -130,6 +130,9 @@ enum NotchGeometry {
     static let hudWingWidth: CGFloat = 48
     static let hudExtraHeight: CGFloat = 15
     static let hudCornerRadius: CGFloat = 16
+    /// v2.4.3 — 노치 기기의 단일 행 인라인 알약(컴팩트 · 인라인 HUD · 기기 연결 · 충전) 공통 아래 모서리 반지름.
+    /// 기존 12pt + 이차곡선은 32pt 높이에서 거의 각진 사각형처럼 보였다 → 16pt + 진짜 원호로 다듬는다.
+    static let auxInlineCornerRadius: CGFloat = 16
     /// HUD 진행 막대 캡슐 두개.
     static let hudBarHeight: CGFloat = 4.5
     static let hudBarSidePadding: CGFloat = 16
@@ -180,7 +183,7 @@ enum NotchGeometry {
     /// 보조 알약의 아래 모서리 반경 (노치 기기: 기본 HUD 16pt · 인라인 HUD·나머지 12pt / 노치 없는 기기: 완전 캡슐).
     static func auxCornerRadius(_ m: NotchMetrics, aux: PillAux?, hudStyle: HUDStyle = .standard, hudShowPercent: Bool = true) -> CGFloat {
         let height = auxPillHeight(m, aux: aux, hudStyle: hudStyle)
-        if m.hasNotch { return (auxIsHUD(aux) && hudStyle == .standard) ? hudCornerRadius : 12 }
+        if m.hasNotch { return auxInlineCornerRadius }
         return height / 2
     }
 

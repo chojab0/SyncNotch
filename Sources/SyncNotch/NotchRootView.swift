@@ -376,49 +376,60 @@ struct DeviceConnectNotchView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            // v2.4.3 — 펄스 링까지 노치 높이 안에 딱 맞춰 위·아래로 잘리지 않게 하고,
+            // 왼쪽 아이콘은 노치 높이의 세로 가운데에 둔다.
             ZStack {
-                ConnectPulseRing()
+                ConnectPulseRing(maxDiameter: max(20, metrics.notchHeight - 2))
                 Image(systemName: notice.symbol)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(.white)
             }
-            .frame(width: NotchGeometry.deviceLeftWingWidth, height: metrics.notchHeight)
+            .frame(width: NotchGeometry.deviceLeftWingWidth, height: metrics.notchHeight, alignment: .center)
 
             Spacer(minLength: 0)
 
+            // v2.4.3 — 기기 이름 + "연결됨"을 노치 높이 안에서 세로 가운데 정렬하고
+            // 오른쪽 모서리에서 14pt 띄워, 타이틀이 위 베젤·노치에 붙지 않고 둥근 모서리도 침범하지 않는다.
             VStack(alignment: .leading, spacing: 1) {
                 Text(notice.deviceName)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Text("연결됨")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.58))
+                    .lineLimit(1)
             }
-            .padding(.leading, 4)
-            .frame(width: NotchGeometry.deviceRightWingWidth, height: metrics.notchHeight, alignment: .leading)
+            .frame(width: NotchGeometry.deviceRightWingWidth - 14, height: metrics.notchHeight, alignment: .trailing)
+            .padding(.trailing, 14)
         }
         .frame(width: width, height: metrics.notchHeight)
     }
 }
 
 /// 기기 연결 순간 아이콘 주위로 퍼지는 은은한 흰색 펄스 링.
+/// v2.4.3 — 링이 알약(노치 높이) 밖으로 넘치지 않도록 `maxDiameter` 안에서만 커진다.
 struct ConnectPulseRing: View {
+    /// 펄스 링이 커져도 벗어나지 않는 최대 지름(pt).
+    var maxDiameter: CGFloat = 30
+    private let baseDiameter: CGFloat = 22
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
+            let maxScale = max(1.0, maxDiameter / baseDiameter)
             ZStack {
                 ForEach(0..<2, id: \.self) { i in
                     let phase = (t * 0.85 + Double(i) * 0.5).truncatingRemainder(dividingBy: 1.0)
                     Circle()
                         .stroke(Color.white.opacity((1.0 - phase) * 0.42), lineWidth: 1.2)
-                        .frame(width: 22, height: 22)
-                        .scaleEffect(1.0 + CGFloat(phase) * 0.85)
+                        .frame(width: baseDiameter, height: baseDiameter)
+                        .scaleEffect(1.0 + CGFloat(phase) * (maxScale - 1.0))
                 }
             }
         }
-        .frame(width: 38, height: 38)
+        .frame(width: maxDiameter, height: maxDiameter)
     }
 }
 
@@ -437,22 +448,25 @@ struct ChargingNotchView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            // v2.4.3 — 기기 연결 배너와 같은 세로 가운데 정렬·11.5pt 타이포·16pt 둥근 모서리.
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                 Text("충전 중")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
             }
-            .frame(width: NotchGeometry.chargingLeftWingWidth, height: metrics.notchHeight)
+            .frame(width: NotchGeometry.chargingLeftWingWidth, height: metrics.notchHeight, alignment: .center)
 
             Spacer(minLength: 0)
 
             HStack(spacing: 6) {
                 Text("\(notice.percent)%")
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
                 ZStack {
                     Circle()
                         .stroke(Color.white.opacity(0.22), lineWidth: 2.2)
@@ -467,7 +481,8 @@ struct ChargingNotchView: View {
                 }
                 .frame(width: 17, height: 17)
             }
-            .frame(width: NotchGeometry.chargingRightWingWidth, height: metrics.notchHeight)
+            .frame(width: NotchGeometry.chargingRightWingWidth - 14, height: metrics.notchHeight, alignment: .trailing)
+            .padding(.trailing, 14)
         }
         .frame(width: width, height: metrics.notchHeight)
     }
