@@ -27,7 +27,7 @@ final class MusicController {
                     }
                     continuation.resume(returning: nil)
                 } else {
-                    continuation.resume(returning: descriptor?.stringValue)
+                    continuation.resume(returning: descriptor.stringValue)
                 }
             }
         }

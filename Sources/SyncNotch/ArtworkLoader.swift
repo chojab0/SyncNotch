@@ -62,7 +62,8 @@ final class ArtworkLoader {
                     continuation.resume(returning: nil)
                     return
                 }
-                if let descriptor = descriptor, let d = descriptor.data, !d.isEmpty {
+                let d = descriptor.data
+                if !d.isEmpty {
                     continuation.resume(returning: d)
                 } else {
                     continuation.resume(returning: nil)

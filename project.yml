@@ -59,6 +59,7 @@ targets:
     dependencies:
       - sdk: ScreenCaptureKit.framework
       - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
       - sdk: LocalAuthentication.framework
       - sdk: ServiceManagement.framework
       - sdk: Accelerate.framework

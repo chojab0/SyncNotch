@@ -37,13 +37,10 @@ struct NotchRootView: View {
         let shapeH: CGFloat = expanded ? NotchGeometry.expandedShapeHeight(m, lyricExtra: extra) : m.notchHeight
 
         return ZStack(alignment: .top) {
-            Group {
-                if expanded {
-                    ExpandedNotchShape(bottomRadius: m.hasNotch ? 32 : 26, roundTop: !m.hasNotch)
-                } else {
-                    CompactNotchShape(bottomRadius: m.hasNotch ? 12 : m.notchHeight / 2, roundTop: !m.hasNotch)
-                }
-            }
+            CompactNotchShape(
+                bottomRadius: expanded ? (m.hasNotch ? 32 : 26) : (m.hasNotch ? 12 : m.notchHeight / 2),
+                roundTop: !m.hasNotch
+            )
             .fill(Color.black)
             .frame(width: shapeW, height: shapeH)
             .shadow(color: expanded ? Color.black.opacity(0.55) : Color.clear, radius: 26, x: 0, y: 14)

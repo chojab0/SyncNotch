@@ -206,7 +206,7 @@ final class PlayerEngine: ObservableObject {
                         return
                     }
                     if let urlString = outcome.artworkURL,
-                       let remote = await self.artworkLoader.loadRemoteArtwork(urlString: urlString, trackKey: key) {
+                       let remote = await self.artworkLoader.loadRemoteArtwork(urlString: urlString) {
                         if Task.isCancelled || artGen != self.artworkGeneration { return }
                         self.setArtwork(remote, trackKey: key)
                     }
