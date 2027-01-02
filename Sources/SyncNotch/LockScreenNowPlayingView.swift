@@ -1163,7 +1163,7 @@ private struct FullArtLyricsColumn: View {
                                         backingVocalMode: model.backingVocalMode,
                                         interludeStart: interlude?.start,
                                         interludeEnd: interlude?.end,
-                                        interludeState: interludeState,
+                                        interludeState: self.interlude,
                                         interludeIndex: i,
                                         playhead: model.playhead,
                                         nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
