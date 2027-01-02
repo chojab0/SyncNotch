@@ -35,7 +35,11 @@ final class SpectrumEngine: ObservableObject {
     private static let minBarDelta: Double = 0.015
     /// 일시정지 후 이 시간(초)이 지나도 계속 멈춰 있으면 ScreenCaptureKit 캡처를 잠시 멈춘다.
     /// v2.6.4 — 4.0초 → 2.0초: 일시정지 중에는 SCStream·FFT를 더 빨리 끈다.
-    private static let idleCaptureStopDelay: Double = 2.0
+    /// v2.7.1 — 2.0초 → 1.5초: 일시정지하면 SCStream(과 replayd AudioTap)을 더 빨리 내린다.
+    private static let idleCaptureStopDelay: Double = 1.5
+    /// v2.7.1 — 재생 중이어도 실제 소리가 이 시간(초) 동안 계속 무음이면 SCStream을 멈춘다.
+    /// 무음·idle 앱이 ScreenCaptureKit 오디오 탭의 `PreventUserIdleSystemSleep`을 무한히 붙들지 않게 한다.
+    private static let silentCaptureStopDelay: Double = 6.0
     /// v2.6.2 — 잠금 해제·잠자기 깨어남 뒤 캡처를 다시 잡기까지의 안정화 지연(초).
     private static let unlockSettleDelay: Double = 0.8
     /// v2.6.2 — 일시적 캡처 실패(디스플레이 없음 · SCStream 중단) 자동 재시도 백오프(초). 마지막 값 반복.
@@ -55,6 +59,12 @@ final class SpectrumEngine: ObservableObject {
     /// 일시정지가 길어져 SCStream 캡처를 잠시 멈춰 둔 상태 — 다시 재생하면 자동으로 재시작.
     private var captureIdleStopped = false
     private var idleStopWork: DispatchWorkItem?
+    /// v2.7.1 — 실제 소리가 마지막으로 들린 시각. 6초 넘게 무음이면 캡처를 내린다.
+    private var lastAudibleTime: CFTimeInterval = 0
+    /// v2.7.1 — 무음이라 캡처를 내려 둔 상태. 정지→재생 엣지·곡 변경·설정 토글 때만 다시 무장한다.
+    private var silentIdleStopped = false
+    /// v2.7.1 — 무음 판정 예약 작업.
+    private var silentCheckWork: DispatchWorkItem?
     private var lastPublishTime: CFTimeInterval = 0
 
     /// v2.6.2 — 화면 잠금·잠자기 중이라 캡처를 일부러 멈춘 상태(오류 아님).
@@ -86,6 +96,13 @@ final class SpectrumEngine: ObservableObject {
                 self.accept(bands)
             }
         }
+        // v2.7.1 — 실제 소리가 들리는 순간을 기록한다. 6초 넘게 무음이면 SCStream을 멈춘다.
+        analyzer.onAudible = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isRealCapturing, !self.silentIdleStopped else { return }
+                self.lastAudibleTime = CACurrentMediaTime()
+            }
+        }
         // v2.6.2 — SCStream이 스스로 멈췄을 때. 잠금 중이면 조용히 기다리고,
         // 잠금 상태가 아니면 일시적 오류로 보고 백오프 재시도한다(권한 오류로 단정하지 않음).
         analyzer.onStreamStopped = { [weak self] message in
@@ -93,6 +110,8 @@ final class SpectrumEngine: ObservableObject {
                 guard let self = self else { return }
                 self.isRealCapturing = false
                 self.captureIdleStopped = false
+                self.silentIdleStopped = false
+                self.cancelSilentCheck()
                 self.updateSimTimer()
                 if self.systemSuspended || LockScreenManager.screenIsActuallyLocked() {
                     self.lastError = nil
@@ -140,6 +159,7 @@ final class SpectrumEngine: ObservableObject {
         unlockGeneration += 1
         cancelRetry()
         cancelIdleStop()
+        cancelSilentCheck()
         lastError = nil
         analyzer.setProcessingActive(false)
         if startingCapture || isRealCapturing {
@@ -166,10 +186,12 @@ final class SpectrumEngine: ObservableObject {
         unlockGeneration += 1
         let gen = unlockGeneration
         cancelRetry()
+        cancelSilentCheck()
         retryStep = 0
         if !playing {
             // 일시정지 중이면 캡처를 지금 다시 열지 않고, 재생을 누르면 새로 연결한다.
             captureIdleStopped = true
+            silentIdleStopped = false
             if startingCapture || isRealCapturing {
                 captureGeneration += 1
                 startingCapture = false
@@ -208,8 +230,13 @@ final class SpectrumEngine: ObservableObject {
         if isRealCapturing { analyzer.setProcessingActive(isPlaying) }
         if isPlaying {
             cancelIdleStop()
-            if isRealCapturing { analyzer.setProcessingActive(true) }
-            if realRequested && !isRealCapturing && !startingCapture && !systemSuspended && outputVisible {
+            // v2.7.1 — 무음 잠금은 정지→재생 엣지에서만 푼다. '재생 중' 스냅샷이 반복될 때마다 다시 잡으면
+            // 6초마다 켜고 끄는 진동이 생기기 때문이다.
+            if !wasPlaying {
+                silentIdleStopped = false
+                cancelSilentCheck()
+            }
+            if realRequested && !isRealCapturing && !startingCapture && !systemSuspended && outputVisible && !silentIdleStopped {
                 // 일시정지 중 잠시 멈춰 둔 캡처, 또는 잠금 중 끊긴 캡처를 다시 켠다.
                 captureIdleStopped = false
                 retryStep = 0
@@ -231,6 +258,7 @@ final class SpectrumEngine: ObservableObject {
         if visible {
             if realRequested && playing && !isRealCapturing && !startingCapture && !systemSuspended {
                 captureIdleStopped = false
+                silentIdleStopped = false
                 retryStep = 0
                 cancelRetry()
                 Task { @MainActor [weak self] in
@@ -240,6 +268,7 @@ final class SpectrumEngine: ObservableObject {
         } else {
             cancelIdleStop()
             cancelRetry()
+            cancelSilentCheck()
             if isRealCapturing || startingCapture {
                 captureGeneration += 1
                 startingCapture = false
@@ -376,7 +405,9 @@ final class SpectrumEngine: ObservableObject {
         realRequested = enabled
         cancelIdleStop()
         cancelRetry()
+        cancelSilentCheck()
         captureIdleStopped = false
+        silentIdleStopped = false
         retryStep = 0
         if enabled {
             Task { @MainActor [weak self] in
@@ -427,9 +458,13 @@ final class SpectrumEngine: ObservableObject {
             isRealCapturing = true
             hadRealCapture = true
             captureIdleStopped = false
+            silentIdleStopped = false
             realRequested = true
             lastPublishTime = 0
             lastRealBandTime = CACurrentMediaTime()
+            // v2.7.1 — 캡처를 새로 잡았으니 무음 판정 시계도 지금부터 다시 잰다.
+            lastAudibleTime = CACurrentMediaTime()
+            scheduleSilentCaptureCheck()
             lastError = nil
             retryStep = 0
             statusMessage = "실시간 시스템 오디오 반응 중 (FFT 6밴드)"
@@ -472,7 +507,9 @@ final class SpectrumEngine: ObservableObject {
     func stopRealCapture() async {
         cancelIdleStop()
         cancelRetry()
+        cancelSilentCheck()
         captureIdleStopped = false
+        silentIdleStopped = false
         captureGeneration += 1
         startingCapture = false
         analyzer.setProcessingActive(false)
@@ -549,6 +586,7 @@ final class SpectrumEngine: ObservableObject {
     private func idleStopCaptureIfNeeded() {
         guard !playing, realRequested, isRealCapturing else { return }
         captureIdleStopped = true
+        cancelSilentCheck()
         analyzer.setProcessingActive(false)
         Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -559,5 +597,107 @@ final class SpectrumEngine: ObservableObject {
             self.updateSimTimer()
             AppLogger.shared.log("일시정지 \(Int(Self.idleCaptureStopDelay))초 경과 → 시스템 오디오 캡처 일시 중단")
         }
+    }
+
+    // MARK: - v2.7.1 무음 지속 시 SCStream 자동 중단 (잠자기 차단 방지)
+
+    private func scheduleSilentCaptureCheck(after delay: Double? = nil) {
+        cancelSilentCheck()
+        let wait = max(0.25, delay ?? Self.silentCaptureStopDelay)
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.silentCheckWork = nil
+                self?.checkSilentCapture()
+            }
+        }
+        silentCheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    private func cancelSilentCheck() {
+        silentCheckWork?.cancel()
+        silentCheckWork = nil
+    }
+
+    private func checkSilentCapture() {
+        guard isRealCapturing, realRequested, !silentIdleStopped, outputVisible, !systemSuspended, !startingCapture else { return }
+        let silentFor = CACurrentMediaTime() - lastAudibleTime
+        if silentFor >= Self.silentCaptureStopDelay {
+            AppLogger.shared.log(String(format: "시스템 오디오 무음 %.1f초 지속 → SCStream 중단(잠자기 차단 방지)", silentFor))
+            stopSilentCapture()
+        } else {
+            // 아직 6초가 안 됐으면 남은 시간 뒤에 다시 확인한다.
+            scheduleSilentCaptureCheck(after: Self.silentCaptureStopDelay - silentFor)
+        }
+    }
+
+    /// 무음이 6초 이어져 SCStream을 내린다. `silentIdleStopped`가 다시 풀릴 때(재생 엣지·곡 변경·토글)까지
+    /// 자동으로 다시 잡지 않는다.
+    private func stopSilentCapture() {
+        silentIdleStopped = true
+        captureIdleStopped = true
+        analyzer.setProcessingActive(false)
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            self.isRealCapturing = false
+            await self.analyzer.stop()
+            guard self.silentIdleStopped else {
+                // 정리하는 사이 새 재생/곡 변경으로 다시 무장됐다 — 그 경로가 새 스트림을 잡는다.
+                self.updateSimTimer()
+                return
+            }
+            self.statusMessage = "조용한 구간 — 새 곡이 재생되면 실시간 스펙트럼을 다시 켤게요."
+            self.updateSimTimer()
+            AppLogger.shared.log("6초 연속 무음 → 시스템 오디오 캡처 중단(잠자기 차단 방지)")
+        }
+    }
+
+    /// v2.7.1 — 곡이 바뀌면 무음으로 잠가 둔 실시간 캡처를 다시 무장한다.
+    func noteTrackChanged() {
+        guard realRequested else { return }
+        let wasIdleStopped = silentIdleStopped || captureIdleStopped
+        silentIdleStopped = false
+        captureIdleStopped = false
+        guard playing, outputVisible, !systemSuspended else { return }
+        if isRealCapturing {
+            // 새 곡이 시작됐으니 무음 판정 시계를 지금부터 다시 잰다.
+            lastAudibleTime = CACurrentMediaTime()
+            scheduleSilentCaptureCheck()
+            return
+        }
+        guard wasIdleStopped, !startingCapture else { return }
+        retryStep = 0
+        cancelRetry()
+        Task { @MainActor [weak self] in
+            _ = await self?.performStartCapture(autoRetry: true)
+        }
+    }
+
+    /// v2.7.1 — 앱 종료(applicationWillTerminate) 때 모든 예약 작업을 취소하고 SCStream/AudioTap을
+    /// 동기적으로 정리한다. 종료 중에는 어떤 재시작도 하지 않는다(systemSuspended).
+    func shutdown() {
+        systemSuspended = true
+        captureGeneration += 1
+        unlockGeneration += 1
+        startingCapture = false
+        isRealCapturing = false
+        captureIdleStopped = true
+        silentIdleStopped = false
+        cancelRetry()
+        cancelIdleStop()
+        cancelSilentCheck()
+        stopSimTimer()
+        analyzer.setProcessingActive(false)
+        let finished = analyzer.stopBlocking(timeout: 0.4)
+        for token in distributedTokens {
+            DistributedNotificationCenter.default().removeObserver(token)
+        }
+        distributedTokens.removeAll()
+        for token in workspaceTokens {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+        workspaceTokens.removeAll()
+        let resultText = finished ? "완료" : "시간 초과"
+        AppLogger.shared.log("SpectrumEngine 종료 — SCStream 정리 \(resultText)")
     }
 }

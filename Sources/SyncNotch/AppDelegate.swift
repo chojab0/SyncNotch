@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBar: StatusBarController?
     private var settingsWindow: SettingsWindowController?
     private var cancellables = Set<AnyCancellable>()
+    /// v2.7.1 — 스펙트럼에 마지막으로 알린 곡 키. 곡이 바뀌면 무음으로 잠가 둔 실시간 캡처를 다시 무장한다.
+    private var lastSpectrumTrackKey: String = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -185,7 +187,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 재생 상태 → 스펙트럼 애니메이션
         engine.$snapshot.receive(on: RunLoop.main).sink { [weak self] snap in
             Task { @MainActor [weak self] in
-                self?.spectrum.setPlaying(snap.state == .playing)
+                guard let self = self else { return }
+                self.spectrum.setPlaying(snap.state == .playing)
+                // v2.7.1 — 곡이 바뀌면(무음으로 캡처를 내려 둔 경우 포함) 실시간 스펙트럼을 다시 무장한다.
+                let key = snap.isActive ? snap.trackKey : ""
+                if key != self.lastSpectrumTrackKey {
+                    self.lastSpectrumTrackKey = key
+                    if !key.isEmpty { self.spectrum.noteTrackChanged() }
+                }
             }
         }.store(in: &cancellables)
 
@@ -293,6 +302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // v2.7.1 — SCStream 오디오 출력을 먼저 떼고(removeStreamOutput → stopCapture) 종료한다.
+        // 그렇지 않으면 replayd의 AudioTap과 coreaudiod `PreventUserIdleSystemSleep`이 남을 수 있다.
+        spectrum.shutdown()
         wallpaper.shutdown()
         liveWallpaper.shutdown()
         edgeGlow.shutdown()
