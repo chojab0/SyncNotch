@@ -176,7 +176,7 @@ struct FaceIDEnrollmentSheet: View {
     @State private var showingSuccess = false
     @State private var successDismissWork: DispatchWorkItem?
 
-    static let appleGreenHex: Int = 0x30D158
+    static let appleGreenHex: UInt32 = 0x30D158
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -371,7 +371,7 @@ struct HomeViewEnrollmentStage: View {
     let currentPoseIndex: Int
     let poseCount: Int
 
-    static let greenHex: Int = 0x30D158
+    static let greenHex: UInt32 = 0x30D158
     private static let previewDiameter: CGFloat = 212
     private static let ringDiameter: CGFloat = 268
     private static let arcSpan: Double = 58
@@ -431,8 +431,8 @@ struct HomeViewEnrollmentStage: View {
     }
 
     private func arcView(direction: FaceIDArcDirection, pulse: Double) -> some View {
-        let pose = pose(for: direction)
-        let captured = pose.map { isCaptured($0) } ?? false
+        let targetPose = pose(for: direction)
+        let captured = targetPose.map { isCaptured($0) } ?? false
         let isTarget = !captured && currentPose?.arcDirection == direction
         let baseOpacity = captured ? 0.10 : (isTarget ? pulse : 0.30)
         return ZStack {
