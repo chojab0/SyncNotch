@@ -1117,6 +1117,8 @@ struct LiveLyricsWallpaperView: View {
         // v2.6.5 — 간주 줄(`♪`)이면 실제 무음 구간을 넘겨 Apple Music 스타일 점 3개(`• • •`) 연출을 맡긴다.
         let isInterlude = raw == LyricDisplayList.interludeText
         let interlude = LyricDisplayList.interludeWindow(at: i, in: model.lines)
+        // v2.6.6 — Apple Music 듀엣: 보조 보컬(v2 등) 줄은 오른쪽 정렬 · 호흡 앵커도 오른쪽.
+        let rightAligned = line.isRightAligned == true
         // v2.3.3: 활성/비활성에 따라 뷰 종류를 갈아 끼우지 않는다 — 하나의 안정된 뷰 아이덴티티
         // (`LyricLineContent` + 항상 붙어 있는 `ActiveLineBreath`)가 색·불투명도·스케일만 부드럽게 바꾼다.
         // v2.6.5 — 행 높이 프레임은 `LyricLineContent` 안으로 옮겼다(간주 줄이 0 ↔ rowHeight로 접히고 열린다).
@@ -1127,10 +1129,12 @@ struct LiveLyricsWallpaperView: View {
                                 trailingInset: trailingInset,
                                 rowHeight: rowHeight,
                                 interludeStart: interlude?.start, interludeEnd: interlude?.end,
-                                interludeState: interludeState, interludeIndex: i)
-            .modifier(ActiveLineBreath(spectrum: isInterlude ? nil : spectrum, isActive: isActive))
-            .frame(width: width, alignment: .leading)
-            .scaleEffect(rowScale, anchor: .leading)
+                                interludeState: interludeState, interludeIndex: i,
+                                isRightAligned: rightAligned)
+            .modifier(ActiveLineBreath(spectrum: isInterlude ? nil : spectrum, isActive: isActive,
+                                       anchor: rightAligned ? .trailing : .leading))
+            .frame(width: width, alignment: rightAligned ? .trailing : .leading)
+            .scaleEffect(rowScale, anchor: rightAligned ? .trailing : .leading)
             .opacity(rowOpacity)
     }
 }
@@ -1144,6 +1148,8 @@ struct LiveLyricsWallpaperView: View {
 private struct ActiveLineBreath: ViewModifier {
     let spectrum: SpectrumEngine?
     let isActive: Bool
+    /// v2.6.6 — 확대 기준 모서리. 왼쪽 정렬 줄은 `.leading`, 오른쪽 정렬 듀엣 줄은 `.trailing`.
+    var anchor: UnitPoint = .leading
     @State private var scale: CGFloat = 1.0
 
     private static func targetScale(_ bars: [Double]) -> CGFloat {
@@ -1159,7 +1165,7 @@ private struct ActiveLineBreath: ViewModifier {
         Group {
             if let spectrum = spectrum {
                 content
-                    .scaleEffect(scale, anchor: .leading)
+                    .scaleEffect(scale, anchor: anchor)
                     .onReceive(spectrum.$bars) { bars in
                         let target = isActive ? Self.targetScale(bars) : 1.0
                         let attack: CGFloat = 0.46
@@ -1169,7 +1175,7 @@ private struct ActiveLineBreath: ViewModifier {
                         if next != scale { scale = next }
                     }
             } else {
-                content.scaleEffect(scale, anchor: .leading)
+                content.scaleEffect(scale, anchor: anchor)
             }
         }
     }
@@ -1808,6 +1814,9 @@ enum FluidMeshPalette {
 ///   · **Apple Music 간주 점 3개(`• • •`)**: `♪` 간주 줄은 점 3개로 그린다 — 간주 구간에 들어오면 스프링으로
 ///     열려 아래 가사를 부드럽게 밀어 내리고, 구간 진행률만큼 왼쪽부터 차례로 채워지며(은은한 호흡 스케일),
 ///     끝나기 직전에 접혀 다음 가사가 박자에 맞춰 올라온다.
+/// - v2.6.6 — **Apple Music 듀엣/대창 오른쪽 정렬**: `isRightAligned`면 본줄·배경 보컬·카라오케를 모두
+///   오른쪽 정렬하고, 저음 호흡이 오른쪽 가장자리에 고정되도록 `ActiveLineBreath` 앵커를 `.trailing`으로 쓴다
+///   (호흡 여유 패딩도 왼쪽으로 대칭 이동). 왼쪽 정렬 줄은 기존과 완전히 동일.
 struct LyricLineContent: View {
     let text: String
     let fontSize: CGFloat
@@ -1832,6 +1841,8 @@ struct LyricLineContent: View {
     /// v2.6.5 — 간주 줄이 열려 있는 동안 인덱스를 알려 주는 가사 열 공용 상태(스크롤 앵커용).
     let interludeState: LyricInterludeModel?
     let interludeIndex: Int
+    /// v2.6.6 — Apple Music 듀엣: 보조 보컬(v2 등) 줄이면 오른쪽 정렬(본줄·배경 보컬 모두).
+    let isRightAligned: Bool
 
     /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
     @State private var fills: [Double] = []
@@ -1851,7 +1862,8 @@ struct LyricLineContent: View {
          trailingInset: CGFloat = 0,
          rowHeight: CGFloat = 0,
          interludeStart: Double? = nil, interludeEnd: Double? = nil,
-         interludeState: LyricInterludeModel? = nil, interludeIndex: Int = -1) {
+         interludeState: LyricInterludeModel? = nil, interludeIndex: Int = -1,
+         isRightAligned: Bool = false) {
         self.text = text
         self.fontSize = fontSize
         self.words = words
@@ -1867,14 +1879,21 @@ struct LyricLineContent: View {
         self.interludeEnd = interludeEnd
         self.interludeState = interludeState
         self.interludeIndex = interludeIndex
+        self.isRightAligned = isRightAligned
     }
 
     /// v2.6.5 — 활성 줄 저음 호흡(`ActiveLineBreath` 최대 1.06× · anchor .leading)이 오른쪽 클립 경계를 넘지 않도록
     /// 줄 텍스트의 오른쪽에 미리 비워 두는 안쪽 여유(pt).
     /// 1.06 × (폭 − 0.06·폭) = 0.9964 × 폭 < 폭 — 최대 확대에서도 오른쪽 글자가 잘리지 않는다.
+    /// v2.6.6 — 오른쪽 정렬(듀엣 v2) 줄은 호흡이 `.trailing` 앵커로 왼쪽으로 퍼지므로 반대쪽(왼쪽)에 같은 여유를 둔다.
     static func trailingBreathInset(forWidth width: CGFloat) -> CGFloat {
         max(16, width * 0.06)
     }
+
+    /// v2.6.6 — 오른쪽 정렬 줄이면 `.trailing`, 아니면 기존 `.leading`.
+    private var lineAlignment: HorizontalAlignment { isRightAligned ? .trailing : .leading }
+    private var textAlignment: TextAlignment { isRightAligned ? .trailing : .leading }
+    private var frameAlignment: Alignment { isRightAligned ? .trailing : .leading }
 
     private var isInterlude: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines) == LyricDisplayList.interludeText
@@ -2013,7 +2032,7 @@ struct LyricLineContent: View {
                     .frame(height: rowHeight > 0 ? rowHeight : nil, alignment: .center)
             }
         }
-        .padding(.trailing, trailingInset)
+        .padding(isRightAligned ? .leading : .trailing, trailingInset)
         .onReceive(playhead.$position) { t in
             if isInterlude {
                 updateInterlude(at: t)
@@ -2075,7 +2094,7 @@ struct LyricLineContent: View {
 
     /// 일반 가사 줄 — 본줄(+ 단어별 카라오케) 아래에 배경 보컬.
     private var lyricBody: some View {
-        VStack(alignment: .leading, spacing: hasBackingVocals ? bgFontSize * 0.16 : 0) {
+        VStack(alignment: lineAlignment, spacing: hasBackingVocals ? bgFontSize * 0.16 : 0) {
             Group {
                 if let words, !words.isEmpty {
                     karaokeText(words: words)
@@ -2085,10 +2104,10 @@ struct LyricLineContent: View {
                         .foregroundStyle(Color.white)
                         .lineLimit(2)
                         .lineSpacing(fontSize * 0.06)
-                        .multilineTextAlignment(.leading)
+                        .multilineTextAlignment(textAlignment)
                         .minimumScaleFactor(0.82)
                         .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: frameAlignment)
                         .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
                                 radius: isActive ? 9 : 0)
                 }
@@ -2143,10 +2162,10 @@ struct LyricLineContent: View {
             .font(.system(size: fontSize, weight: .bold))
             .lineLimit(2)
             .lineSpacing(fontSize * 0.06)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(textAlignment)
             .minimumScaleFactor(0.82)
             .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
             .shadow(color: isActive ? Color.white.opacity(0.22) : Color.clear, radius: isActive ? 8 : 0)
     }
 
@@ -2161,10 +2180,10 @@ struct LyricLineContent: View {
                 .foregroundStyle(Color.white.opacity(isActive ? 0.66 : 0.54))
                 .lineLimit(2)
                 .lineSpacing(bgFontSize * 0.06)
-                .multilineTextAlignment(.leading)
+                .multilineTextAlignment(textAlignment)
                 .minimumScaleFactor(0.82)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
         }
     }
 
@@ -2182,9 +2201,9 @@ struct LyricLineContent: View {
             .font(.system(size: bgFontSize, weight: .semibold))
             .lineLimit(2)
             .lineSpacing(bgFontSize * 0.06)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(textAlignment)
             .minimumScaleFactor(0.82)
             .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
     }
 }

@@ -62,6 +62,9 @@ struct LyricLine: Codable, Equatable, Sendable {
     var bgText: String? = nil
     /// v2.6.4 — 배경 보컬의 음절/단어 타임스탬프(있으면 본줄처럼 카라오케 채움).
     var bgWords: [LyricWord]? = nil
+    /// v2.6.6 — Apple Music 듀엣/대창(`ttm:agent="v2"` 등)에서 보조 보컬 줄을 오른쪽 정렬로 그린다.
+    /// nil/false면 기존처럼 왼쪽 정렬(리드 보컬·일반 솔로곡).
+    var isRightAligned: Bool? = nil
 }
 
 /// 가사 조회 결과 (디스크 캐시 파일 형식과 동일).

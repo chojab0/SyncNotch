@@ -23,6 +23,10 @@ struct AppleMusicTimedLine: Equatable {
     var bgText: String = ""
     /// v2.6.4 — 배경 보컬의 음절/단어 타임스탬프.
     var bgWords: [AppleMusicTimedWord] = []
+    /// v2.6.6 — 이 줄을 부르는 보컬 에이전트(`ttm:agent`, 보통 "v1"/"v2" …). 없으면 "".
+    var agent: String = ""
+    /// v2.6.6 — Apple Music 듀엣/대창: 보조 보컬(리드가 아닌 v2·v3 …) 줄이면 오른쪽 정렬.
+    var isRightAligned: Bool = false
 }
 
 /// Apple Music 웹 플레이어가 내려주는 TTML 가사를 읽는다.
@@ -49,6 +53,10 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
     private var bgSpanText = ""
     private var bgWrapperTime: (begin: Double?, end: Double?)?
     private var paragraphIsBg = false
+    // v2.6.6 — 보컬 에이전트(ttm:agent) 추적: head 선언(xml:id → type) · <div> 상속값 · 현재 <p>의 에이전트
+    private var agentTypes: [String: String] = [:]
+    private var divAgent = ""
+    private var paragraphAgent = ""
 
     static func parse(_ ttml: String) -> [AppleMusicTimedLine] {
         guard let data = ttml.data(using: .utf8) else { return [] }
@@ -58,9 +66,36 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
         parser.shouldProcessNamespaces = false
         guard parser.parse() else { return [] }
         // 시간순 안정 정렬 (타이밍이 없는 줄은 0으로 유지하며 원래 순서 보존)
-        return delegate.lines.enumerated()
+        let ordered = delegate.lines.enumerated()
             .sorted { ($0.element.begin, $0.offset) < ($1.element.begin, $1.offset) }
             .map(\.element)
+        // v2.6.6 — 듀엣/대창 곡이면 보조 보컬 줄을 오른쪽 정렬로 표시한다.
+        return applyDuetAlignment(to: ordered, agentTypes: delegate.agentTypes)
+    }
+
+    /// v2.6.6 — Apple Music 웹 플레이어의 듀엣 표시 그대로:
+    ///  · 보컬 에이전트(`ttm:agent`)가 둘 이상인 곡만 "듀엣"으로 본다 — 솔로곡(v1 하나)은 전부 왼쪽 유지.
+    ///  · 첫 번째/리드 에이전트(보통 `v1`)는 왼쪽, 그 밖의 개인 보컬(`v2`, `v3` …) 줄은 오른쪽 정렬.
+    ///  · 합창/그룹 에이전트(`type="group"` 또는 `v1000`·`v2000`처럼 번호 ≥ 1000)와 에이전트가 없는 줄은 왼쪽 유지.
+    static func applyDuetAlignment(to lines: [AppleMusicTimedLine],
+                                   agentTypes: [String: String]) -> [AppleMusicTimedLine] {
+        func isGroupAgent(_ agent: String) -> Bool {
+            if let type = agentTypes[agent], type.lowercased() == "group" { return true }
+            let digits = agent.drop { !$0.isNumber }
+            if let number = Int(digits), number >= 1000 { return true }
+            return false
+        }
+        var vocalAgents: [String] = []
+        for line in lines where !line.agent.isEmpty && !isGroupAgent(line.agent) {
+            if !vocalAgents.contains(line.agent) { vocalAgents.append(line.agent) }
+        }
+        guard vocalAgents.count >= 2 else { return lines }
+        let primary = vocalAgents.contains("v1") ? "v1" : vocalAgents[0]
+        return lines.map { line in
+            var copy = line
+            copy.isRightAligned = !line.agent.isEmpty && line.agent != primary && !isGroupAgent(line.agent)
+            return copy
+        }
     }
 
     /// "1:02.345", "0:01:02.345", "62.345" 또는 "62.345s" → 초
@@ -86,6 +121,7 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
         bgSpanText = ""
         bgWrapperTime = nil
         bgDepth = 0
+        paragraphAgent = ""
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
@@ -114,13 +150,25 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
             bgSpanText = ""
             return
         }
+        // v2.6.6 — head의 <ttm:agent type="person" xml:id="v1"/> 선언: 에이전트 종류(person/group/other)를 기억한다.
+        if name == "agent" {
+            let id = attributeDict["xml:id"] ?? attributeDict["id"] ?? ""
+            if !id.isEmpty {
+                agentTypes[id] = attributeDict["type"] ?? ""
+            }
+            return
+        }
         switch name {
+        case "div":
+            // v2.6.6 — <div ttm:agent="v1">처럼 상위에만 적힌 에이전트는 자식 <p>가 물려받는다.
+            divAgent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? ""
         case "p":
             inParagraph = true
             paragraphBegin = Self.seconds(attributeDict["begin"]) ?? 0
             paragraphEnd = Self.seconds(attributeDict["end"]) ?? paragraphBegin
             resetParagraphState()
             paragraphIsBg = isBg
+            paragraphAgent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? divAgent
         case "span" where inParagraph:
             spans.append((Self.seconds(attributeDict["begin"]), Self.seconds(attributeDict["end"])))
             spanText = ""
@@ -222,17 +270,21 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
                     }
                     lines[lines.count - 1] = AppleMusicTimedLine(begin: last.begin, end: last.end,
                                                                  text: last.text, words: last.words,
-                                                                 bgText: mergedText, bgWords: mergedWords)
+                                                                 bgText: mergedText, bgWords: mergedWords,
+                                                                 agent: last.agent)
                 } else {
                     lines.append(AppleMusicTimedLine(begin: paragraphBegin, end: max(paragraphEnd, paragraphBegin),
-                                                     text: text, words: words))
+                                                     text: text, words: words, agent: paragraphAgent))
                 }
                 return
             }
             let bgJoined = Self.joinedText(bgWords, fallback: bgText)
             lines.append(AppleMusicTimedLine(begin: paragraphBegin, end: max(paragraphEnd, paragraphBegin),
                                              text: text, words: words,
-                                             bgText: bgJoined, bgWords: bgWords))
+                                             bgText: bgJoined, bgWords: bgWords,
+                                             agent: paragraphAgent))
+        case "div":
+            divAgent = ""
         default:
             break
         }
@@ -389,7 +441,8 @@ final class AppleMusicLyricsService: ObservableObject {
             out.append(LyricLine(time: line.begin, text: text,
                                  words: mainWords.isEmpty ? nil : mainWords,
                                  end: lineEnd,
-                                 bgText: bgTextFinal, bgWords: bgWordsFinal))
+                                 bgText: bgTextFinal, bgWords: bgWordsFinal,
+                                 isRightAligned: line.isRightAligned ? true : nil))
         }
         return out
     }

@@ -1152,6 +1152,8 @@ private struct FullArtLyricsColumn: View {
                             : (rel < 0 ? (distance == 1 ? 0.46 : (distance == 2 ? 0.26 : 0.14))
                                        : (distance == 1 ? 0.40 : 0.18))
                         let rowScale: CGFloat = isActive ? 1.0 : (distance == 1 ? 0.945 : 0.90)
+                        // v2.6.6 — Apple Music 듀엣: 보조 보컬(v2 등) 줄은 오른쪽 정렬 · 축소 앵커도 오른쪽.
+                        let rightAligned = model.lines[i].isRightAligned == true
                         // v2.6.5 — 간주 줄(`♪`)이면 실제 무음 구간을 넘겨 Apple Music 스타일 점 3개 연출을 맡긴다.
                         let interlude = LyricDisplayList.interludeWindow(at: i, in: model.lines)
                         FullArtLyricRow(line: model.lines[i],
@@ -1167,7 +1169,7 @@ private struct FullArtLyricsColumn: View {
                                         interludeIndex: i,
                                         playhead: model.playhead,
                                         nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
-                            .scaleEffect(rowScale, anchor: .leading)
+                            .scaleEffect(rowScale, anchor: rightAligned ? .trailing : .leading)
                             .opacity(rowOpacity)
                             .offset(y: rowYOffset)
                             .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
@@ -1255,6 +1257,8 @@ private struct FullArtLyricRow: View {
         // v2.6.4 — Apple Music 배경 보컬(x-bg): 본줄 아래 작은 글씨·카라오케 채움.
         let bgWords: [LyricWord]? = (line.bgWords?.isEmpty == false) ? line.bgWords : nil
         // v2.6.5 — 행 높이 프레임은 `LyricLineContent` 안으로 옮겼다(간주 줄이 0 ↔ rowHeight로 접히고 열린다).
+        // v2.6.6 — Apple Music 듀엣: 보조 보컬(v2 등) 줄은 오른쪽 정렬.
+        let rightAligned = line.isRightAligned == true
         return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
                                 isActive: isActive, playhead: playhead,
                                 bgText: line.bgText, bgWords: bgWords,
@@ -1262,8 +1266,9 @@ private struct FullArtLyricRow: View {
                                 trailingInset: trailingInset,
                                 rowHeight: rowHeight,
                                 interludeStart: interludeStart, interludeEnd: interludeEnd,
-                                interludeState: interludeState, interludeIndex: interludeIndex)
-            .frame(width: width, alignment: .leading)
+                                interludeState: interludeState, interludeIndex: interludeIndex,
+                                isRightAligned: rightAligned)
+            .frame(width: width, alignment: rightAligned ? .trailing : .leading)
     }
 }
 
