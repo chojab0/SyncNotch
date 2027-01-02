@@ -2411,7 +2411,7 @@ struct LyricLineContent: View {
 
     /// v2.7.3 — 단어 하나의 실제 발음 구간(초). `end`(Apple Music TTML 원본 종료 시각)가 있으면 그 구간 전체를
     /// 쓰고(길게 끄는 음은 천천히), 없으면 다음 단어 시작(마지막 단어는 줄 끝, 최대 0.9초)까지를 쓴다.
-    private func wordSpan(at i: Int, words: [LyricWord]) -> Double {
+    private func wordSpan(at i: Int, in words: [LyricWord]) -> Double {
         let w = words[i]
         let end: Double
         if let explicit = w.end, explicit > w.time {
