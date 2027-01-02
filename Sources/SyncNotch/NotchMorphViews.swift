@@ -24,7 +24,8 @@ struct MorphingTopRowView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            MorphArtworkView(engine: engine, palette: palette, metrics: metrics, expanded: expanded)
+            MorphArtworkView(engine: engine, palette: palette, metrics: metrics, expanded: expanded,
+                             animatedArtworkEnabled: settings.animatedArtworkEnabled)
             if settings.spectrumEnabled {
                 MorphSpectrumView(bars: spectrum.bars, palette: palette, metrics: metrics, expanded: expanded)
                     .opacity(spectrumOpacity)
@@ -40,6 +41,8 @@ struct MorphArtworkView: View {
     let palette: NotchPalette
     let metrics: NotchMetrics
     let expanded: Bool
+    /// v2.6.3 — 펼친 노치에서 Apple Music 움직이는 앨범 표지(editorialVideo)를 보여 줄지.
+    var animatedArtworkEnabled: Bool = true
 
     // 3D 앨범 아트 플립 (곡이 바뀌면 Y축으로 0°→90° 회전 → 이미지 교체 → -90°→0°)
     @State private var displayedArt: NSImage? = nil
@@ -78,10 +81,22 @@ struct MorphArtworkView: View {
 
     @ViewBuilder private var artworkBody: some View {
         if let img = displayedArt {
-            Image(nsImage: img)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            ZStack {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                // v2.6.3 — 펼친 노치에서만 움직이는 앨범 표지(접힌 22pt 날개에서는 정적 표지 · 조회도 쉬어 간다).
+                AnimatedArtworkOverlay(
+                    title: engine.snapshot.name,
+                    artist: engine.snapshot.artist,
+                    album: engine.snapshot.album,
+                    isPlaying: engine.isPlaying,
+                    isActive: expanded,
+                    enabled: animatedArtworkEnabled
+                )
                 .frame(width: size, height: size)
+            }
         } else if expanded || engine.hasTrack {
             ZStack {
                 LinearGradient(colors: [palette.topColor.opacity(0.6), palette.bottomColor.opacity(0.4)],

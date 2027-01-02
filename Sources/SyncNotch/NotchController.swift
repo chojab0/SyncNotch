@@ -293,9 +293,13 @@ final class NotchController: ObservableObject {
         if panel.collectionBehavior != Self.behavior {
             panel.collectionBehavior = Self.behavior
         }
-        if windowMode == .normal {
+        // v2.6.3 — 스페이스(데스크톱)를 바꿀 때마다 `panel.orderFrontRegardless()`로 창을 다시 앞으로 끌어오면
+        // WindowServer가 SyncNotch가 있는 스페이스로 따라오며 사용자의 데스크톱 전환을 가로챘다
+        // ("자꾸 데스크톱 화면 변경하면 자꾸 syncnotch로 넘어와져").
+        // · 창 순서·포커스는 절대 건드리지 않는다(orderFrontRegardless 삭제).
+        // · 프레임이 실제로 어긋났을 때만 조용히 제자리로 되돌린다.
+        if windowMode == .normal, panel.frame != fixedPanelFrame {
             applyFrame(fixedPanelFrame, force: true)
-            panel.orderFrontRegardless()
         }
     }
 

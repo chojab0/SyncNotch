@@ -232,53 +232,17 @@ struct LockScreenNotchView: View {
 
                 Spacer(minLength: 0)
 
-                // 오른쪽: iPhone Duo Touch ID 지문 / 비밀번호 글리프 → 해제 순간 흰 체크
-                // v2.4.3: 잠금 중 키 입력이 감지되면(autoSwitchToPasswordOnType) Touch ID 소나 대신
-                // 비밀번호 마스크 글리프로 부드럽게 교차 전환한다.
-                // v2.6.0: 실험실 Face ID가 켜져 있고 얼굴이 등록돼 있으면 Apple Face ID 연출을 그린다.
-                ZStack {
-                    let useFaceID = faceIDEnabled && faceID.hasTemplates
-                    if useFaceID {
-                        FaceIDLockView(stage: stage, state: faceID.state)
-                            .transition(.opacity)
-                    } else if stage == .flash {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .symbolEffect(.bounce, value: stage)
-                            .transition(.scale(scale: 0.6).combined(with: .opacity))
-                    } else {
-                        // v2.4.4 — 비밀번호로 해제했으면 `.unlocking` · `.flash` 동안에도 비밀번호 모드를 유지해
-                        // Touch ID 완료(흰 지문)로 잘못 바뀌지 않고 깔끔한 해제(lock.open.fill + 흰 체크)를 보여 준다.
-                        let unlockedAsPassword = stage != .locked && locks.lastUnlockWasPassword
-                        // v2.5.1 — 지문 불일치(등록되지 않은 지문)로 인한 오답 연출 동안에는
-                        // 직전에 비밀번호를 입력해 typedWhileLocked가 켜져 있었더라도
-                        // 항상 지문 레드 흔들림이 보이도록 비밀번호 모드를 잠시 누른다.
-                        let fingerFailureActive = stage == .locked
-                            && locks.authFailureActive
-                            && locks.authFailureWasTouchID
-                        let showPassword = !presentation.biometric
-                            || unlockedAsPassword
-                            || (autoSwitchToPasswordOnType && locks.typedWhileLocked && stage == .locked && !fingerFailureActive)
-                        let failureDate: Date? = stage == .locked ? locks.authFailureDate : nil
-                        ZStack {
-                            TouchIDDuoView(
-                                active: stage == .locked && !showPassword,
-                                completing: stage == .unlocking && presentation.biometric && !showPassword,
-                                failureDate: failureDate
-                            )
-                            .opacity((presentation.biometric && !showPassword) ? 1.0 : 0.0)
-
-                            PasswordMaskField(
-                                active: stage == .locked && showPassword,
-                                failureDate: failureDate
-                            )
-                            .opacity(showPassword ? 1.0 : 0.0)
-                        }
-                        .animation(.easeInOut(duration: 0.32), value: showPassword)
-                        .transition(.opacity)
-                    }
-                }
+                // 오른쪽 날개 (v2.6.3) — 아래 우선순위로 그린다:
+                // ① 잠금 중 지문 불일치 → Touch ID 레드 흔들림  ② 잠금 중 비밀번호 입력/지문 없음 → 비밀번호 마스크
+                // ③ 해제 중 → 실제 unlockMethod(.faceID/.touchID/.password)가 이끄는 연출만
+                // ④ 잠금 중 기본 → Face ID+Touch ID 둘 다면 듀얼 · Face ID만 · Touch ID만
+                LockRightWingView(
+                    presentation: presentation,
+                    locks: locks,
+                    faceID: faceID,
+                    faceIDEnabled: faceIDEnabled,
+                    autoSwitchToPasswordOnType: autoSwitchToPasswordOnType
+                )
                 .frame(width: m.wingWidth, height: m.notchHeight)
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
                 .offset(x: rightWingDX)
@@ -301,6 +265,149 @@ struct LockScreenNotchView: View {
         .onChange(of: stage) { _, newStage in
             // 새 잠금 사이클(.locked로 다시 시작)일 때만 입장 안무를 다시 재생한다.
             if newStage == .locked { startWingEntranceIfNeeded() }
+        }
+    }
+}
+
+// MARK: - v2.6.3 잠금 화면 오른쪽 날개 (인증 방법별 연출 라우터)
+
+/// 잠금 화면 노치 오른쪽 날개가 지금 무엇을 보여 줄지 고르는 뷰.
+///
+/// v2.6.3 — 실험실 Face ID가 켜져 있어도 **지문 실패·비밀번호 입력·해제 방법**을 절대 가로채지 않는다:
+/// 1. `stage == .locked && fingerFailureActive` → 항상 `TouchIDDuoView` (지문 레드 흔들림)
+/// 2. `stage == .locked && showPassword` (비밀번호 입력 중 · Touch ID 없음 · 비밀번호 미리보기) → 항상 `PasswordMaskField`
+/// 3. `stage != .locked` (해제 완료) → 오직 `locks.lastUnlockMethod`(미리보기는 `previewKind`)를 따른다
+///    · `.faceID` → Face ID 링·체크 드로우
+///    · `.touchID` → Touch ID 순백 완료 → 흰 체크 플래시
+///    · `.password` → 흰 체크 플래시 (왼쪽 자물쇠 `lock.open.fill`과 함께)
+/// 4. `stage == .locked` 기본(스캔/대기)
+///    · Face ID + Touch ID 둘 다 → `DualBiometricLockView` (아이폰 듀오 듀얼 바이오메트릭)
+///    · Face ID만 → `FaceIDLockView`
+///    · Touch ID만 → `TouchIDDuoView`
+struct LockRightWingView: View {
+    let presentation: LockScreenManager.LockPresentation
+    @ObservedObject var locks: LockScreenManager
+    @ObservedObject var faceID: FaceIDManager
+    var faceIDEnabled: Bool = false
+    var autoSwitchToPasswordOnType: Bool = true
+
+    private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
+    private var isPreview: Bool { presentation.isPreview }
+    private var previewKind: LockScreenManager.PreviewKind? { isPreview ? presentation.previewKind : nil }
+
+    /// 이 연출에서 실험실 Face ID(웹캠)를 그리는지. 미리보기는 종류가 명시한다.
+    private var faceIDActive: Bool {
+        if isPreview {
+            return previewKind == .faceID || previewKind == .dual
+        }
+        return faceIDEnabled && faceID.hasTemplates
+    }
+
+    /// 이 연출에서 Touch ID를 그리는지. 미리보기는 종류가 명시한다.
+    private var touchIDAvailable: Bool {
+        if isPreview {
+            return previewKind == .touchID || previewKind == .dual
+        }
+        return presentation.biometric
+    }
+
+    private var dualActive: Bool { faceIDActive && touchIDAvailable }
+
+    /// 미리보기에서 Face ID 연출은 실제 스캔이 없으므로 `.scanning` 글리프로 보여 준다.
+    private var faceIDState: FaceIDManager.ScanState {
+        if isPreview && faceIDActive {
+            switch faceID.state {
+            case .idle, .unavailable:
+                return .scanning
+            default:
+                break
+            }
+        }
+        return faceID.state
+    }
+
+    /// 해제 완료 연출의 주인공. 실제 잠금은 LockScreenManager가 확정한 방법만 믿는다.
+    private var resolvedUnlockMethod: LockScreenManager.UnlockMethod? {
+        if stage != .locked, let kind = previewKind {
+            return kind.unlockMethod
+        }
+        return locks.lastUnlockMethod
+    }
+
+    private var fingerFailureActive: Bool {
+        stage == .locked && locks.authFailureActive && locks.authFailureWasTouchID
+    }
+
+    /// 잠금 중 비밀번호 마스크(@ # $ % …)를 보여야 하는지.
+    private var showPassword: Bool {
+        guard stage == .locked else { return false }
+        if fingerFailureActive { return false }
+        if previewKind == .faceID || previewKind == .dual { return false }
+        if previewKind == .password { return true }
+        if !touchIDAvailable && !faceIDActive { return true }
+        return autoSwitchToPasswordOnType && locks.typedWhileLocked
+    }
+
+    var body: some View {
+        ZStack {
+            if stage == .locked {
+                lockedContent
+            } else {
+                completedContent
+            }
+        }
+        .animation(.easeInOut(duration: 0.32), value: showPassword)
+    }
+
+    // MARK: 잠금 중
+
+    @ViewBuilder private var lockedContent: some View {
+        let failureDate: Date? = locks.authFailureDate
+        if fingerFailureActive {
+            // ① 지문 불일치(등록되지 않은 지문) → 언제나 지문 레드 흔들림.
+            TouchIDDuoView(active: true, completing: false, failureDate: failureDate)
+        } else if showPassword {
+            // ② 비밀번호 입력 중 · Touch ID 없음 · 비밀번호 미리보기 → 언제나 비밀번호 마스크.
+            PasswordMaskField(active: true, failureDate: failureDate)
+                .transition(.opacity)
+        } else if dualActive {
+            // ④ Face ID + Touch ID 둘 다 사용 가능 → 아이폰 듀오식 듀얼 바이오메트릭.
+            DualBiometricLockView(stage: stage, state: faceIDState, failureDate: failureDate)
+                .transition(.opacity)
+        } else if faceIDActive {
+            FaceIDLockView(stage: stage, state: faceIDState)
+                .transition(.opacity)
+        } else if touchIDAvailable {
+            TouchIDDuoView(active: true, completing: false, failureDate: failureDate)
+                .transition(.opacity)
+        } else {
+            PasswordMaskField(active: true, failureDate: failureDate)
+                .transition(.opacity)
+        }
+    }
+
+    // MARK: 해제 완료 (.unlocking · .flash · .postUnlockClosed)
+
+    @ViewBuilder private var completedContent: some View {
+        let method = resolvedUnlockMethod
+        if method == .faceID && faceIDActive {
+            // ③-Face ID: 얼굴이 0.7로 줄고 브래킷이 링으로 모여 체크가 그려진다.
+            FaceIDLockView(stage: stage, state: .verified, unlockMethod: .faceID)
+                .transition(.opacity)
+        } else if stage == .flash {
+            // 지문·비밀번호 공통 마무리 — 흰 체크 플래시.
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(Color.white)
+                .symbolEffect(.bounce, value: stage)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+        } else if method == .touchID && touchIDAvailable {
+            // ③-Touch ID: 지문이 순백으로 차오르며 살짝 부푼다.
+            TouchIDDuoView(active: false, completing: true, failureDate: nil)
+                .transition(.opacity)
+        } else {
+            // ③-비밀번호: 오른쪽 날개는 조용히 비워 두고 .flash의 흰 체크로 마무리한다.
+            Color.clear
         }
     }
 }
@@ -359,6 +466,8 @@ struct ApplePadlockView: View {
 ///   같은 심볼을 시안색으로 겹쳐 **중심에서 바깥 능선으로 퍼지는 소나 펄스 마스크**로 훑는다.
 /// - 등장: 블러(초점 흐림) → 선명, 0.86 → 1.0 스케일, 페이드 인 (약 0.42초)
 /// - 해제(`completing`): 지문 전체가 순수 흰색(`.white`)으로 차오르며 살짝 부풀어 오른다.
+/// - v2.6.3 — 지문 글리프 자체는 `TouchIDFingerprintGlyph`로 분리해 듀얼 바이오메트릭
+///   (`DualBiometricLockView`)도 같은 소나 펄스를 공유한다.
 struct TouchIDDuoView: View {
     let active: Bool
     let completing: Bool
@@ -367,56 +476,71 @@ struct TouchIDDuoView: View {
 
     @State private var startDate: Date = Date()
 
-    /// 영상에서 잰 색 — 기본 블루 RGB(2,123,196) / 하이라이트 시안 RGB(4,238,255).
-    private static let baseBlueRGB: LockScreenAuthFeedback.RGB = (r: 0.047, g: 0.482, b: 0.784)
-    private static let glowCyanRGB: LockScreenAuthFeedback.RGB = (r: 0.165, g: 0.925, b: 1.000)
-    /// 오답 플래시 때 소나 링에 쓰는 밝은 레드 — 기본 레드보다 한 톤 밝아 링이 계속 눈에 보인다.
-    private static let redGlowRGB: LockScreenAuthFeedback.RGB = (r: 1.000, g: 0.560, b: 0.500)
-    private static let glyphSize: CGFloat = 17
-    /// 시안 펄스가 지문 중심에서 바깥 능선까지 퍼지는 주기(초) — 영상 펄스 주기 ≈ 0.95초.
-    private static let pulsePeriod: Double = 0.95
-    /// 펄스 마스크의 반지름(pt) — 17pt 지문의 모서리 능선까지 닿는다.
-    private static let pulseRadius: CGFloat = 12.5
-
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active && !completing)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-            glyph(elapsed: elapsed, date: timeline.date)
+            let intro = Self.easedOut(min(1.0, elapsed / 0.42))
+            let blur = CGFloat((1.0 - intro) * 5.0)
+            let scale = CGFloat(0.86 + 0.14 * intro)
+            let opacity = intro
+            TouchIDFingerprintGlyph(elapsed: elapsed, date: timeline.date, completing: completing,
+                                    failureDate: failureDate, glyphSize: 17, pulseRadius: 12.5)
+                .frame(width: 26, height: 26)
+                .scaleEffect(completing ? 1.06 : scale, anchor: .center)
+                .blur(radius: completing ? 0 : blur)
+                .opacity(completing ? 1 : opacity)
+                .animation(.spring(response: 0.26, dampingFraction: 0.76), value: completing)
         }
         .frame(width: 30, height: 30)
         .onAppear { startDate = Date() }
     }
 
-    private func glyph(elapsed: Double, date: Date) -> some View {
-        let intro = Self.easedOut(min(1.0, elapsed / 0.42))
-        let blur = CGFloat((1.0 - intro) * 5.0)
-        let scale = CGFloat(0.86 + 0.14 * intro)
-        let opacity = intro
+    private static func easedOut(_ x: Double) -> Double {
+        let c = min(1.0, max(0.0, x))
+        return 1.0 - pow(1.0 - c, 3.0)
+    }
+}
+
+/// v2.6.3 — Touch ID 지문 글리프 + 시안 소나 펄스(애주르 블루 · 시안 `#04EEFF` · 0.95초 주기).
+/// 단독 Touch ID 연출(`TouchIDDuoView`)과 듀얼 바이오메트릭(`DualBiometricLockView`)이 함께 쓴다.
+struct TouchIDFingerprintGlyph: View {
+    let elapsed: Double
+    let date: Date
+    var completing: Bool = false
+    /// v2.4.3 — 인증 실패 순간이면 지문·소나 링을 애플 레드(#FF453A)로 물들이고 잦아든다.
+    var failureDate: Date? = nil
+    var glyphSize: CGFloat = 17
+    /// 펄스 마스크의 반지름(pt) — 17pt 지문의 모서리 능선까지 닿는다.
+    var pulseRadius: CGFloat = 12.5
+
+    /// 영상에서 잰 색 — 기본 블루 RGB(2,123,196) / 하이라이트 시안 RGB(4,238,255).
+    private static let baseBlueRGB: LockScreenAuthFeedback.RGB = (r: 0.047, g: 0.482, b: 0.784)
+    private static let glowCyanRGB: LockScreenAuthFeedback.RGB = (r: 0.165, g: 0.925, b: 1.000)
+    /// 오답 플래시 때 소나 링에 쓰는 밝은 레드 — 기본 레드보다 한 톤 밝아 링이 계속 눈에 보인다.
+    private static let redGlowRGB: LockScreenAuthFeedback.RGB = (r: 1.000, g: 0.560, b: 0.500)
+    /// 시안 펄스가 지문 중심에서 바깥 능선까지 퍼지는 주기(초) — 영상 펄스 주기 ≈ 0.95초.
+    private static let pulsePeriod: Double = 0.95
+
+    var body: some View {
         let red = LockScreenAuthFeedback.redAmount(at: date, failureDate: failureDate)
         let baseColor = LockScreenAuthFeedback.mix(Self.baseBlueRGB, LockScreenAuthFeedback.appleRedRGB, red)
         let glowColor = LockScreenAuthFeedback.mix(Self.glowCyanRGB, Self.redGlowRGB, red)
-
         return ZStack {
             Image(systemName: "touchid")
-                .font(.system(size: Self.glyphSize, weight: .medium))
+                .font(.system(size: glyphSize, weight: .medium))
                 .foregroundStyle(baseColor)
 
             Image(systemName: "touchid")
-                .font(.system(size: Self.glyphSize, weight: .medium))
+                .font(.system(size: glyphSize, weight: .medium))
                 .foregroundStyle(glowColor)
                 .mask { pulseMask(elapsed: elapsed) }
 
             Image(systemName: "touchid")
-                .font(.system(size: Self.glyphSize, weight: .medium))
+                .font(.system(size: glyphSize, weight: .medium))
                 .foregroundStyle(Color.white)
                 .opacity(completing ? 1 : 0)
         }
-        .frame(width: 26, height: 26)
-        .scaleEffect(completing ? 1.06 : scale, anchor: .center)
-        .blur(radius: completing ? 0 : blur)
-        .opacity(completing ? 1 : opacity)
         .shadow(color: LockScreenAuthFeedback.appleRed.opacity(0.55 * red), radius: 7)
-        .animation(.spring(response: 0.26, dampingFraction: 0.76), value: completing)
     }
 
     /// 지문 중심에서 바깥으로 퍼져 나가는 시안 하이라이트 밴드.
@@ -443,12 +567,7 @@ struct TouchIDDuoView: View {
             let alpha = min(1.0, max(0.0, item.1))
             stops.append(Gradient.Stop(color: Color.white.opacity(alpha), location: CGFloat(loc)))
         }
-        return RadialGradient(stops: stops, center: .center, startRadius: 0, endRadius: Self.pulseRadius)
-    }
-
-    private static func easedOut(_ x: Double) -> Double {
-        let c = min(1.0, max(0.0, x))
-        return 1.0 - pow(1.0 - c, 3.0)
+        return RadialGradient(stops: stops, center: .center, startRadius: 0, endRadius: pulseRadius)
     }
 }
 

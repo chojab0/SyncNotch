@@ -109,6 +109,8 @@ final class SettingsStore: ObservableObject {
     @Published var faceIDEnabled: Bool { didSet { defaults.set(faceIDEnabled, forKey: SettingsKey.faceIDEnabled) } }
     /// v2.6.0 — 실험실 Face ID 생존 확인 엄격도 (보통 / 강함).
     @Published var faceIDStrictness: FaceIDStrictness { didSet { defaults.set(faceIDStrictness.rawValue, forKey: SettingsKey.faceIDStrictness) } }
+    /// v2.6.3 — Apple Music 움직이는 앨범 표지(editorialVideo · 음소거 HLS 루프). 기본 켜짐.
+    @Published var animatedArtworkEnabled: Bool { didSet { defaults.set(animatedArtworkEnabled, forKey: SettingsKey.animatedArtworkEnabled) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -167,6 +169,7 @@ final class SettingsStore: ObservableObject {
         }
         faceIDEnabled = defaults.object(forKey: SettingsKey.faceIDEnabled) as? Bool ?? false
         faceIDStrictness = FaceIDStrictness(rawValue: defaults.string(forKey: SettingsKey.faceIDStrictness) ?? "") ?? .normal
+        animatedArtworkEnabled = defaults.object(forKey: SettingsKey.animatedArtworkEnabled) as? Bool ?? true
     }
 
     var customColor: Color {

@@ -191,6 +191,9 @@ struct NotchRootView: View {
         let wingAnimation: Animation = (wingPhase == .tucking) ? NotchMotion.wingTuck : NotchMotion.wingReveal
         // v2.3.1: 펼친 카드 내용은 **펼쳐져 있거나 접히는 중이고 HUD·잠금 연출이 덮지 않을 때만** 보인다.
         let expandedContentVisible = (expanded || collapsing) && aux == nil && lockPres == nil && !ringing
+        // v2.6.2 — 접힐 때 펼친 카드 내용은 알약이 좁혀지는 동안 먼저 빠르게(easeOut 0.15초) 사라지고,
+        // 알약 몸통은 ease-in-out 커브로 부드럽게 감속하며 닫힌다(그 뒤 날개가 미끄러져 나온다).
+        let expandedContentOpacity: Double = expandedContentVisible ? (expanded ? 1.0 : 0.0) : 0.0
         let ringContext: TimerRingingContext? = ringing ? TimerRingingContext.make(timer: timer, clockApp: clockApp) : nil
 
         return ZStack(alignment: .top) {
@@ -204,7 +207,9 @@ struct NotchRootView: View {
                                   palette: palette, metrics: m)
                     .frame(width: m.expandedWidth, height: height, alignment: .top)
                     .blur(radius: controller.expandBlur)
-                    .opacity(expandedContentVisible ? 1 : 0)
+                    .opacity(expandedContentOpacity)
+                    .animation(controller.isCollapsing ? NotchMotion.collapseContentFade : NotchMotion.expand,
+                               value: expanded)
                     // HUD·잠금 연출이 덮는 순간에는 페이드 없이 즉시 숨겨 제목이 절대 비치지 않는다 (v2.3.1).
                     .transaction(value: aux != nil) { t in if aux != nil { t.disablesAnimations = true } }
                     .transaction(value: lockPres != nil) { t in if lockPres != nil { t.disablesAnimations = true } }

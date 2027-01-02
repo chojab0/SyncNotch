@@ -53,27 +53,61 @@ enum FaceIDRejectReason: String, Equatable {
 }
 
 /// v2.6.0 — 얼굴 등록 포즈 5단계.
+/// v2.6.3 — Apple HomeView 페이스 등록 절차처럼 안내 문구를 다듬고, Vision 좌표계 부호를 바로잡았다.
 enum FaceIDEnrollPose: Int, CaseIterable {
     case straight, left, right, up, down
 
     var title: String {
         switch self {
-        case .straight: return "정면을 바라봐 주세요"
-        case .left: return "고개를 살짝 왼쪽으로 돌려 주세요"
-        case .right: return "고개를 살짝 오른쪽으로 돌려 주세요"
+        case .straight: return "정면을 봐 주세요"
+        case .left: return "고개를 왼쪽으로 천천히 돌려 주세요"
+        case .right: return "고개를 오른쪽으로 천천히 돌려 주세요"
         case .up: return "고개를 살짝 위로 들어 주세요"
         case .down: return "고개를 살짝 아래로 숙여 주세요"
         }
     }
 
-    /// `VNFaceObservation.yaw` / `pitch`(라디안 추정값)로 포즈 방향을 판정한다.
+    /// 홈뷰 4-아크 링에서 이 포즈가 채우는 방향(화면 기준: 위·오른쪽·아래·왼쪽).
+    /// 정면(.straight)은 아크 없음 — 중심 샘플이다.
+    var arcDirection: FaceIDArcDirection? {
+        switch self {
+        case .straight: return nil
+        case .up: return .top
+        case .right: return .right
+        case .down: return .bottom
+        case .left: return .left
+        }
+    }
+
+    /// `VNFaceObservation.yaw` / `pitch`(라디안 · 비거울 `.up` 카메라 프레임)로 포즈 방향을 판정한다.
+    ///
+    /// Vision 시그니처 기준 (VNObservation.h):
+    /// - `yaw`: 양수 = 반시계(이미지 오른쪽으로 코가 향함) → 비거울 프레임에서는 **사용자의 왼쪽**을 봄.
+    ///   (거울 미리보기에서는 그대로 화면 왼쪽으로 보인다 — 그래서 화면 방향 = 사용자 방향)
+    /// - `pitch`: 양수 = 고개를 숙임(아래) · 음수 = 고개를 들음(위).
+    /// v2.6.0의 부호(왼쪽 <= -0.18 · 위 >= 0.10)는 거울 프레임 기준이라 실제 비거울 프레임과 반대였다.
     func matches(yaw: Double, pitch: Double) -> Bool {
         switch self {
         case .straight: return abs(yaw) < 0.20 && abs(pitch) < 0.16
-        case .left: return yaw <= -0.18
-        case .right: return yaw >= 0.18
-        case .up: return pitch >= 0.10
-        case .down: return pitch <= -0.10
+        case .left: return yaw >= 0.18
+        case .right: return yaw <= -0.18
+        case .up: return pitch <= -0.10
+        case .down: return pitch >= 0.10
+        }
+    }
+}
+
+/// v2.6.3 — Apple HomeView 등록 링의 네 방향 아크.
+enum FaceIDArcDirection: Int, CaseIterable {
+    case top, right, bottom, left
+
+    /// SwiftUI `addArc` 각도(도) — 0° = 오른쪽, 시계 방향 증가.
+    var centerDegrees: Double {
+        switch self {
+        case .top: return -90
+        case .right: return 0
+        case .bottom: return 90
+        case .left: return 180
         }
     }
 }
@@ -91,6 +125,11 @@ enum FaceIDConstants {
     static let scanTimeout: TimeInterval = 20
     /// 등록 시 한 포즈를 유지해야 하는 시간(초).
     static let enrollHoldDuration: TimeInterval = 0.30
+    /// v2.6.3 — 방향 판정이 이 시간(초) 안에 안 잡히면 지금 보이는 얼굴을 그 방향 템플릿으로 자동 저장하고 넘어간다.
+    /// (등록이 어떤 이유로도 멈추지 않게 하는 안전장치)
+    static let enrollPoseFallbackDuration: TimeInterval = 6.0
+    /// v2.6.3 — 카메라 프레임에 yaw/pitch 자체가 없을 때의 빠른 대체 저장 시간(초).
+    static let enrollPoseSensorlessFallbackDuration: TimeInterval = 1.6
     /// 화면에서 얼굴 상자가 차지해야 하는 최소 면적 비율.
     static let minFaceAreaRatio: CGFloat = 0.04
     /// 평면 반짝임 판정: 이 밝기(0…1) 이상 픽셀 비율이 `glareFractionLimit`을 넘고
@@ -112,6 +151,9 @@ final class FaceIDFrameAnalyzer {
         var faceBox: CGRect = .zero
         var yaw: Double = 0
         var pitch: Double = 0
+        /// v2.6.3 — 이 프레임에 머리 방향(yaw/pitch)이 실제로 계산됐는지.
+        var yawAvailable = false
+        var pitchAvailable = false
         var featurePrint: VNFeaturePrintObservation?
         var eyeAspect: Double?
         var noseX: Double?
@@ -172,6 +214,8 @@ final class FaceIDFrameAnalyzer {
         result.faceBox = box
         result.yaw = face.yaw?.doubleValue ?? 0
         result.pitch = face.pitch?.doubleValue ?? 0
+        result.yawAvailable = face.yaw != nil
+        result.pitchAvailable = face.pitch != nil
         result.eyeAspect = eyeAspectRatio(face.landmarks)
         result.noseX = noseOffsetX(face.landmarks)
 
@@ -342,6 +386,8 @@ final class FaceIDEngine {
         case enrollCaptured(count: Int)
         case enrollCompleted([Data])
         case preview(NSImage)
+        /// v2.6.3 — 등록 중 안내 문구 갱신(얼굴이 안 보일 때 · 방향 감지 불가 등).
+        case enrollHint(String)
     }
 
     private enum Mode { case idle, scanning, enrolling }
@@ -369,6 +415,9 @@ final class FaceIDEngine {
     private var enrollDone = false
     private var lastPreviewAt: TimeInterval = 0
     private var lastEnrollAnalyzeAt: TimeInterval = 0
+    /// v2.6.3 — 현재 포즈를 안내하기 시작한 시각 · 마지막으로 보낸 안내 문구.
+    private var poseStartedAt = Date()
+    private var lastHintText = ""
 
     // MARK: 제어
 
@@ -403,6 +452,8 @@ final class FaceIDEngine {
         enrollDone = false
         lastPreviewAt = 0
         lastEnrollAnalyzeAt = 0
+        poseStartedAt = Date()
+        lastHintText = ""
         mode = .enrolling
         if let first = poses.first {
             onEvent?(.enrollPose(0, first.title))
@@ -521,10 +572,16 @@ final class FaceIDEngine {
         guard result.faceDetected else {
             holdStart = nil
             manualCapture = false
+            emitHint("얼굴이 보이지 않아요 — 얼굴을 원 안에 맞춰 주세요")
             return
         }
         let matchesPose = pose.matches(yaw: result.yaw, pitch: result.pitch)
+        // v2.6.3 — 방향 감지(yaw/pitch)가 이 카메라에서 아예 비어 있으면 기다리지 않고 빠르게 대체 저장한다.
+        let needsYaw = pose == .left || pose == .right
+        let needsPitch = pose == .up || pose == .down
+        let sensorless = (needsYaw && !result.yawAvailable) || (needsPitch && !result.pitchAvailable)
         var shouldCapture = manualCapture
+        var usedFallback = false
         if !shouldCapture {
             if matchesPose {
                 if holdStart == nil { holdStart = now }
@@ -533,6 +590,23 @@ final class FaceIDEngine {
                 }
             } else {
                 holdStart = nil
+                let fallbackDelay = sensorless
+                    ? FaceIDConstants.enrollPoseSensorlessFallbackDuration
+                    : FaceIDConstants.enrollPoseFallbackDuration
+                if now.timeIntervalSince(poseStartedAt) >= fallbackDelay {
+                    // 일정 시간 안에 방향이 안 잡혀도 등록이 멈추지 않게 지금 얼굴을 그 방향 템플릿으로 저장한다.
+                    shouldCapture = true
+                    usedFallback = true
+                }
+            }
+        }
+        if !shouldCapture {
+            if sensorless {
+                emitHint("이 카메라에서는 방향 감지가 안 돼요 — 잠시 뒤 지금 화면을 이 방향 템플릿으로 저장할게요")
+            } else if pose != .straight && now.timeIntervalSince(poseStartedAt) >= 2.4 {
+                emitHint("\(pose.title) · 조금 더 크게 움직여 주세요 (또는 '지금 촬영')")
+            } else {
+                emitHint(pose.title)
             }
         }
         manualCapture = false
@@ -540,10 +614,15 @@ final class FaceIDEngine {
         guard let archived = try? NSKeyedArchiver.archivedData(withRootObject: fp, requiringSecureCoding: true) else {
             return
         }
+        if usedFallback {
+            AppLogger.shared.log("FaceID: 등록 \(pose.title) — 방향 판정 대신 현재 프레임으로 자동 저장")
+        }
         capturedArchives.append(archived)
         onEvent?(.enrollCaptured(count: capturedArchives.count))
         poseIndex += 1
         holdStart = nil
+        poseStartedAt = now
+        lastHintText = ""
         if poseIndex >= poses.count {
             enrollDone = true
             mode = .idle
@@ -551,6 +630,13 @@ final class FaceIDEngine {
         } else {
             onEvent?(.enrollPose(poseIndex, poses[poseIndex].title))
         }
+    }
+
+    /// v2.6.3 — 같은 안내 문구를 반복 전송하지 않고 바뀌었을 때만 보낸다.
+    private func emitHint(_ text: String) {
+        guard text != lastHintText else { return }
+        lastHintText = text
+        onEvent?(.enrollHint(text))
     }
 }
 
@@ -610,6 +696,8 @@ final class FaceIDManager: NSObject, ObservableObject {
     @Published private(set) var enrollPoseIndex: Int = 0
     @Published private(set) var enrollPoseCount: Int = FaceIDEnrollPose.allCases.count
     @Published private(set) var enrollProgress: Double = 0
+    /// v2.6.3 — 지금까지 저장한 포즈 수(정면→왼쪽→오른쪽→위→아래 순서). 홈뷰 4-아크 링이 이 값으로 초록불을 켠다.
+    @Published private(set) var enrollCapturedCount: Int = 0
     @Published private(set) var enrollHint: String = ""
     @Published private(set) var previewImage: NSImage?
     @Published private(set) var lastMessage: String = ""
@@ -671,6 +759,11 @@ final class FaceIDManager: NSObject, ObservableObject {
         }.store(in: &cancellables)
 
         // 잠금 상태 감시 — 실제 잠금(.locked · 미리보기 아님)이 시작되면 한 잠금 사이클에 한 번만 얼굴 스캔을 시작한다.
+        // v2.6.3 — LockScreenManager가 해제 방법(얼굴/지문/비밀번호)을 가릴 수 있게 한다.
+        //  · externalUnlockHandler: 지문·비밀번호로 풀린 순간 즉시 웹캠 얼굴 스캔 취소
+        locks.externalUnlockHandler = { [weak self] in
+            Task { @MainActor [weak self] in self?.handleExternalUnlock() }
+        }
         locks.$isLocked.receive(on: RunLoop.main).sink { [weak self] locked in
             guard let self = self else { return }
             if !locked {
@@ -766,6 +859,7 @@ final class FaceIDManager: NSObject, ObservableObject {
         previewImage = nil
         isEnrolling = false
         enrollProgress = 0
+        enrollCapturedCount = 0
         enrollHint = ""
         lastMessage = "모든 얼굴·비밀번호 데이터를 즉시 삭제했어요. (키체인 열쇠 · 암호문 파일 · 메모리 캐시)"
         AppLogger.shared.log("FaceID: 모든 얼굴 템플릿·비밀번호·키체인 열쇠 삭제")
@@ -824,6 +918,7 @@ final class FaceIDManager: NSObject, ObservableObject {
         pendingEnrollPassword = password
         isEnrolling = true
         enrollPoseIndex = 0
+        enrollCapturedCount = 0
         enrollProgress = 0
         enrollHint = FaceIDEnrollPose.straight.title
         previewImage = nil
@@ -846,6 +941,7 @@ final class FaceIDManager: NSObject, ObservableObject {
         previewImage = nil
         enrollHint = ""
         enrollProgress = 0
+        enrollCapturedCount = 0
         stopCapture()
         let engine = self.engine
         visionQueue.async { engine.stop() }
@@ -950,6 +1046,18 @@ final class FaceIDManager: NSObject, ObservableObject {
         visionQueue.async { engine.stop() }
     }
 
+    /// v2.6.3 — 얼굴 스캔 중에 화면이 **지문·비밀번호**로 풀린 순간: 웹캠 얼굴 스캔을 즉시 멈추고
+    /// Face ID 성공 표시를 지운다(해제 완료 연출은 LockScreenManager의 lastUnlockMethod를 따른다).
+    private func handleExternalUnlock() {
+        var wasScanning = false
+        if case .scanning = state { wasScanning = true }
+        cancelScan()
+        if case .verified = state { state = .idle }
+        if wasScanning {
+            AppLogger.shared.log("FaceID: 지문/비밀번호로 해제 감지 → 웹캠 얼굴 스캔 즉시 취소")
+        }
+    }
+
     /// 스푸핑·불일치·시간 초과 등 **실제 인증 실패** — 오른쪽 날개가 Apple 레드로 흔들린 뒤 기본 글리프로 돌아간다.
     private func failScan(_ reason: FaceIDRejectReason) {
         stopCapture()
@@ -1005,7 +1113,11 @@ final class FaceIDManager: NSObject, ObservableObject {
         case .enrollCaptured(let count):
             guard isEnrolling else { return }
             let n = max(0, min(enrollPoseCount, count))
+            enrollCapturedCount = n
             enrollProgress = Double(n) / Double(max(1, enrollPoseCount))
+        case .enrollHint(let hint):
+            guard isEnrolling else { return }
+            enrollHint = hint
         case .enrollCompleted(let archived):
             guard isEnrolling else { return }
             finishEnrollment(archived: archived)
@@ -1036,6 +1148,9 @@ final class FaceIDManager: NSObject, ObservableObject {
                 unavailableScan(.injectFailed)
                 return
             }
+            // v2.6.3 — 이 해제는 우리 웹캠 얼굴 파이프라인이 일으킨 것임을 LockScreenManager에 기록한다.
+            // 이 기록(4초 창)이 있을 때만 해제 방법을 `.faceID`로 확정한다.
+            locks?.noteFaceIDUnlockTriggered()
             typeIntoLockScreen(password)
             lastMessage = "얼굴 일치 — 잠금 화면에 비밀번호를 입력했어요 (1회성)"
             AppLogger.shared.log("FaceID: 얼굴 일치 → CGEvent 잠금 화면 비밀번호 주입")

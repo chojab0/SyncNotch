@@ -26,6 +26,39 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 💎 v2.6.3 — Apple HomeView 얼굴 등록 · iPhone Duo 듀얼 바이오메트릭 · 얼굴/지문 해제 오판 수정 · 카드 드래그 피드백 루프 수정
+
+1. **노치 확장 → 축소 ease-in-out 커브** (`NotchStyle.swift` · `NotchRootView.swift` — "인 아웃 그거 해야지")
+   - `NotchMotion.collapse`를 스프링 대신 가속 후 부드럽게 감속하는 `timingCurve(0.42, 0.0, 0.22, 1.0, duration: 0.34)`로 바꿨다. 접힐 때 펼친 카드 내용은 먼저 `easeOut 0.15초`로 사라지고(`collapseContentFade`), 정착 대기 `collapseSettleDelay`는 0.26 → 0.30초로 맞췄다.
+2. **Apple Face ID 글리프 모션** (`FaceIDLockView.swift`)
+   - 균일한 둥근 획의 네 모서리 브래킷 + 최소한의 얼굴(세로 눈 2개 · ㄱ자 코 · 살짝 웃는 입꼬리). 스캔 중에는 얼굴만 좌우로 ±3° 끄덕이며 ±2pt 미끄러진다(1.5초 주기).
+   - 성공(`unlockMethod == .faceID`)이면 얼굴이 0.7로 줄어 사라지고 브래킷이 원형 링으로 모여들며(`trim 0→1`), 체크가 스스로 그려진다(`trim 0→1` · 0.42초 easeInOut). 실패는 애플 레드(`#FF453A`) + 감쇠 가로 흔들림.
+3. **Apple HomeView 페이스 등록 절차 UI** (`LabsSettingsSection.swift` · `FaceIDManager.swift` — "얼굴 등록은 apple homeview 페이스 등록 절차 애니메이션으로 해줘")
+   - 거울 모드 **원형** 웹캠 미리보기 둘레의 **4개 아크(위 · 오른쪽 · 아래 · 왼쪽)** 링. 정면 중심 샘플 → 왼쪽 → 오른쪽 → 위 → 아래 순서로 고개를 움직이면 Vision `yaw`/`pitch`가 방향을 감지해 해당 아크가 흰색 → **애플 그린(`#30D158`)**으로 스프링처럼 채워지고 `StrongHapticEngine` 짧은 `틱` 햅틱이 울린다. 지금 안내 중인 방향 아크는 흰색으로 호흡한다.
+   - 네 아크가 모두 초록이 되면 빈틈이 닫혀 **완전한 초록 원**으로 합쳐지고 체크가 `.trim(0→1)`로 그려진다(등록 직후 1.7초 완료 연출).
+   - **절대 멈추지 않는 대체 저장**: 방향이 6초 안에 안 잡히면 현재 얼굴을 그 방향 템플릿으로 자동 저장(카메라에 `yaw`/`pitch` 자체가 없으면 1.6초), 안내 문구도 "얼굴이 보이지 않아요" · "조금 더 크게 움직여 주세요" 등으로 실시간 교체된다.
+   - Vision 방향 부호 수정: 비거울 `.up` 프레임에서 `yaw` + = 사용자의 왼쪽, `pitch` + = 고개를 숙임(아래).
+4. **얼굴 인식 중 지문·비밀번호로 풀면 Face ID 성공으로 뜨던 오판 수정** (`LockScreenManager.swift` · `FaceIDManager.swift` — "얼굴 인식 중에 지문인식하면 얼굴 인식 성공한다고 뜨는데")
+   - `LockScreenManager.UnlockMethod`(`.faceID` / `.touchID` / `.password`)를 도입해 해제 순간 실제로 그 해제를 일으킨 방법을 확정한다. 얼굴 일치 → 저장된 비밀번호 주입 직전에 `noteFaceIDUnlockTriggered()`를 기록하고, 4초 창 안의 해제만 `.faceID`로 인정한다.
+   - 지문·비밀번호로 풀리면 `externalUnlockHandler`가 즉시 웹캠 얼굴 스캔을 취소하고, 완료 연출은 `lastUnlockMethod`만 따른다 — 지문으로 풀면 지문이 순백으로 차오른 뒤 흰 체크, Face ID로 풀었을 때만 링·체크 드로우.
+   - 오른쪽 날개 우선순위(`LockRightWingView`): ① 지문 불일치 레드 흔들림 → ② 비밀번호 입력/비밀번호 미리보기 → ③ 해제 중 실제 `unlockMethod` → ④ 잠금 중 듀얼/Face ID/Touch ID. 어떤 경우에도 Face ID가 지문·비밀번호 연출을 가로채지 않는다.
+5. **iPhone Duo식 듀얼 바이오메트릭** (`FaceIDLockView.swift` · `LockScreenNotchView.swift` — "얼굴인식과 지문인식 둘다 가능하면 아이폰듀오의 얼굴지문 애니메이션으로 해줘")
+   - 실험실 Face ID(켜짐 + 등록됨)와 Touch ID를 **둘 다** 쓸 수 있는 Mac에서는 오른쪽 날개에 `DualBiometricLockView`: Face ID의 둥근 네 모서리 브래킷(스캔 중 밝기 호흡) 안에 Touch ID 지문(애주르 블루 + 시안 소나 펄스 0.95초)을 함께 그린다.
+   - 해제 순간에는 실제로 풀린 방법 쪽으로 정리된다 — `.faceID` → 링·체크 드로우, `.touchID` → 지문 순백 완료 → 흰 체크, `.password` → 흰 체크.
+6. **잠금 화면 미리보기 모드 명시** (`SettingsSections.swift` · `SettingsRootView.swift` · `AppDelegate.swift` — "왜 지문 비번 미리보기에 페이스아이디")
+   - `LockScreenManager.PreviewKind`(`.touchID` · `.password` · `.faceID` · `.dual`)를 추가하고 해제 시퀀스 내내 유지한다. Touch ID·비밀번호 미리보기는 이제 실험실 Face ID가 켜져 있어도 절대 가로채이지 않는다. 실험실 탭에 **Face ID 미리보기 · 듀얼 바이오메트릭 미리보기** 버튼을 추가했다.
+7. **잠금 카드 드래그 피드백 루프 수정** (`SettingsSections.swift` `LockCardCustomPositionEditor` — "그리고 이건 뭐야 / 엉망급")
+   - 움직이는 카드의 `.local` 좌표로 `translation`을 읽던 탓에 카드가 포인터와 따로 놀며 튀던 문제를 고쳤다. 고정된 16:10 미리보기 캔버스에 `.coordinateSpace(.named("lockCardPreviewCanvas"))`를 두고 `DragGesture(minimumDistance: 0, coordinateSpace: .named(...))`로 읽는다.
+   - 드래그 시작 시 `grabOffset = startLocation - 카드중심`을 한 번만 저장하고 매 프레임 `location - grabOffset`을 카드 중심으로 사용(애니메이션 없이 1:1 추적). 카드 반 폭·반 높이 + 5pt 여유로 캔버스 안에 단단히 클램프하며 자석 중앙 스냅(`±0.025` → `0.5`, 안내선 + 햅틱 한 번)은 그대로 유지한다.
+8. **Apple Music 움직이는 앨범 표지 (`editorialVideo`, 음소거 HLS `.m3u8` 루프)** (`AnimatedArtwork.swift` · `AppleMusicLyrics.swift` · `LockScreenNowPlayingView.swift` · `LockScreenNowPlayingController.swift` · `NotchMorphViews.swift` · `SettingsStore.swift`)
+   - `AppleMusicLyricsService`의 웹 토큰·세션 토큰 요청을 그대로 빌려 `/v1/catalog/{storefront}/search?types=albums&extend=editorialVideo` → `/v1/catalog/{storefront}/albums/{id}?extend=editorialVideo`로 앨범을 찾고, `attributes.editorialVideo.motionDetailSquare.video`(없으면 `motionDetailRaw` → `motionDetailTall` → `motionSquareVideo1x1`)의 `.m3u8` URL을 고른다.
+   - 결과는 **메모리 캐시**(긍정 + 네거티브, 키 `album|artist|storefront`, 최대 96개)로 기억해 지원하지 않는 앨범을 반복 조회하지 않는다. 로그인 전·일시 오류는 캐시하지 않고 정적 표지를 그대로 둔다.
+   - `AVPlayerLayer` 기반 `AnimatedArtworkLayerView`가 음소거·반복 재생하며, `.readyToPlay`가 된 뒤에만 0.55초 페이드 인한다(실패하면 아무것도 덮지 않음). 재생 중이 아니거나 창이 가려지면(가림·숨김·다른 스페이스) 즉시 `pause()` — 유휴 CPU/GPU 0에 가깝게.
+   - **잠금 카드** · **전체 앨범 배경의 큰 표지** · **펼친 노치** 세 곳에 적용. 설정 → 음악 & 가사에 **`움직이는 앨범 표지 (지원 앨범만)`** 토글 추가(기본 켜짐, 끄면 조회·재생 모두 중단).
+9. **데스크톱(스페이스) 전환 시 SyncNotch가 따라오던 문제 수정** (`NotchController.swift` `reassertSpacePinnedBehavior` — "자꾸 데스크톱 화면 변경하면 자꾸 syncnotch로 넘어와져")
+   - `NSWorkspace.activeSpaceDidChangeNotification`마다 0ms·90ms 두 번 불리던 `reassertSpacePinnedBehavior()` 안의 `panel.orderFrontRegardless()`를 삭제했다. 스페이스를 바꿀 때마다 창을 앞으로 끌어오면서 WindowServer가 SyncNotch 스페이스로 따라오던 원인이었다.
+   - 이제 `collectionBehavior`가 다를 때만 고치고, `windowMode == .normal`에서 `panel.frame != fixedPanelFrame`인 경우에만 조용히 제자리로 옮긴다 — 창 순서·포커스는 건드리지 않는다.
+
 ## 🧲 v2.6.2 — 풀배경 컨트롤 5칸 대칭 정렬 · 잠금/해제 뒤 실시간 스펙트럼 자동 복구 · Face ID 등록 미리보기 거울 모드
 
 1. **잠금화면 전체 앨범 컨트롤 바를 대칭 5칸으로 정렬** (`LockScreenNowPlayingView.swift` — "이거 아이콘들 왜 이래 정렬이 안되어있어")

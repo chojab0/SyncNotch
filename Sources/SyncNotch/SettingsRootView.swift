@@ -60,6 +60,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 /// AppDelegate가 넘겨주는 실행 클로저 모음.
 struct SettingsActions {
     var previewLock: (Bool) -> Void
+    /// v2.6.3 — 잠금 화면 미리보기 종류를 명시적으로 고른다(지문 · 비밀번호 · Face ID · 듀얼).
+    var previewBiometric: (LockScreenManager.PreviewKind) -> Void
     var previewLockCard: () -> Void
     /// v2.4.3 — '오답 흔들림 미리보기' (잠금 연출 위에서 흔들림 + 애플 레드 플래시 한 번).
     var previewAuthFailure: () -> Void
@@ -232,7 +234,7 @@ struct SettingsRootView: View {
         case .timer:
             TimerSectionView(settings: settings, timer: timer, clockApp: clockApp)
         case .labs:
-            LabsSectionView(settings: settings, faceID: faceID)
+            LabsSectionView(settings: settings, faceID: faceID, previewBiometric: actions.previewBiometric)
         case .general:
             GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, updates: updates, actions: actions)
         }

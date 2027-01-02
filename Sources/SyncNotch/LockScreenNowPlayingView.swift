@@ -286,9 +286,20 @@ struct LockScreenNowPlayingView: View {
 
     @ViewBuilder private var artworkView: some View {
         if let art = engine.artwork {
-            Image(nsImage: art)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            ZStack {
+                Image(nsImage: art)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                // v2.6.3 — Apple Music 움직이는 앨범 표지(지원 앨범 · 재생 중 · 설정 ON일 때만 정적 표지 위에 페이드 인).
+                AnimatedArtworkOverlay(
+                    title: engine.snapshot.name,
+                    artist: engine.snapshot.artist,
+                    album: engine.snapshot.album,
+                    isPlaying: engine.isPlaying,
+                    isActive: controller.presented && !controller.isFullArtExpanded,
+                    enabled: settings.animatedArtworkEnabled
+                )
+            }
         } else {
             ZStack {
                 LinearGradient(colors: [palette.accentColor.opacity(0.60), Color.white.opacity(0.10)],
@@ -651,6 +662,9 @@ struct LiquidGlassMaterialView: NSViewRepresentable {
 @MainActor
 final class FullArtLockModel: ObservableObject {
     @Published var artwork: NSImage?
+    /// v2.6.3 — 움직이는 앨범 표지(editorialVideo) 조회에 쓰는 앨범명 · 설정 값.
+    @Published var album: String = ""
+    @Published var animatedArtworkEnabled = true
     @Published var title: String = ""
     @Published var artist: String = ""
     @Published var hasTrack = false
@@ -818,9 +832,20 @@ struct LockFullArtBackdropView: View {
 
     @ViewBuilder private var cover: some View {
         if let art = model.artwork {
-            Image(nsImage: art)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            ZStack {
+                Image(nsImage: art)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                // v2.6.3 — Apple Music 움직이는 앨범 표지(지원 앨범 · 재생 중 · 설정 ON).
+                AnimatedArtworkOverlay(
+                    title: model.title,
+                    artist: model.artist,
+                    album: model.album,
+                    isPlaying: model.isPlaying,
+                    isActive: true,
+                    enabled: model.animatedArtworkEnabled
+                )
+            }
         } else {
             ZStack {
                 LinearGradient(colors: [model.palette.accentColor.opacity(0.62), Color.white.opacity(0.10)],

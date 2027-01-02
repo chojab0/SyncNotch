@@ -432,6 +432,22 @@ final class AppleMusicLyricsService: ObservableObject {
             .joined(separator: " ")
     }
 
+    // MARK: - v2.6.3 움직이는 앨범 표지(editorialVideo) 조회 브리지
+
+    /// AnimatedArtworkService 전용 — 로그인한 사용자의 스토어프런트 ID(로그인 전이면 nil).
+    func animatedArtworkStorefront() async -> String? {
+        guard let userToken = currentUserToken() else { return nil }
+        return try? await currentStorefront(userToken: userToken)
+    }
+
+    /// AnimatedArtworkService 전용 — `{storefront}`를 치환해 카탈로그 API를 인증 요청으로 호출한다.
+    func animatedArtworkCatalogData(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
+        guard let userToken = currentUserToken() else { throw ServiceError.unauthorized }
+        let storefront = try await currentStorefront(userToken: userToken)
+        let resolved = path.replacingOccurrences(of: "{storefront}", with: storefront)
+        return try await request(resolved, query: query, userToken: userToken)
+    }
+
     // MARK: - 요청
 
     private func request(_ path: String, query: [URLQueryItem] = [], userToken: String?, retryWithNewToken: Bool = true) async throws -> Data {

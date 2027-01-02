@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.6.2"
+    static let appVersion = "2.6.3"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -169,4 +169,6 @@ enum SettingsKey {
     static let faceIDEnabled = "faceIDEnabled"
     /// v2.6.0 — 실험실 Face ID 생존 확인 엄격도: 보통(normal) / 강함(strong · 깜빡임 또는 시선 이동 시차 필요).
     static let faceIDStrictness = "faceIDStrictness"
+    /// v2.6.3 — Apple Music 움직이는 앨범 표지(editorialVideo · 음소거 HLS 루프, 지원 앨범만 · 기본 켜짐).
+    static let animatedArtworkEnabled = "animatedArtworkEnabled"
 }

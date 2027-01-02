@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 4) 컨트롤 & 설정 창
         let actions = SettingsActions(
             previewLock: { [weak self] biometric in self?.locks.startPreview(biometric: biometric) },
+            previewBiometric: { [weak self] kind in self?.locks.startPreview(kind: kind) },
             previewLockCard: { [weak self] in self?.lockCard.startPreview() },
             previewAuthFailure: { [weak self] in self?.locks.previewAuthFailure() },
             startKeyboardClean: { [weak self] in self?.keyboardClean.activate() },

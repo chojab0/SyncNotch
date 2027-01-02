@@ -567,6 +567,11 @@ final class LockScreenNowPlayingController: ObservableObject {
         guard let engine = engine else { return }
         if model.title != engine.displayTitle { model.title = engine.displayTitle }
         if model.artist != engine.displayArtist { model.artist = engine.displayArtist }
+        // v2.6.3 — 움직이는 앨범 표지(editorialVideo) 조회용 앨범명 · 설정 값
+        let album = engine.hasTrack ? engine.snapshot.album : ""
+        if model.album != album { model.album = album }
+        let animatedOn = settings?.animatedArtworkEnabled ?? true
+        if model.animatedArtworkEnabled != animatedOn { model.animatedArtworkEnabled = animatedOn }
         if model.hasTrack != engine.hasTrack { model.hasTrack = engine.hasTrack }
         if model.isPlaying != engine.isPlaying { model.isPlaying = engine.isPlaying }
         if model.isLoved != engine.isLoved { model.isLoved = engine.isLoved }
@@ -619,6 +624,8 @@ final class LockScreenNowPlayingController: ObservableObject {
                 if abs(model.playhead.position - pos) > 0.0001 { model.playhead.position = pos }
             }
         }.store(in: &fullArtCancellables)
+        // v2.6.3 — 설정의 '움직이는 앨범 표지' 토글이 바로 전체 앨범 배경에도 반영되게 한다.
+        settings?.$animatedArtworkEnabled.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
     }
 
     private func delegateBackdropLockSpace(_ backdrop: FullArtBackdropPanel) {

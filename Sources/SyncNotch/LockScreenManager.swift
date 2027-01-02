@@ -23,6 +23,35 @@ final class LockScreenManager: ObservableObject {
         var stage: Stage
         var biometric: Bool
         var isPreview: Bool
+        /// v2.6.3 — 미리보기 종류(실제 잠금이 아닌 연출 전용). 실제 잠금이면 nil.
+        /// 미리보기 버튼이 지문/비밀번호/Face ID/듀얼 중 무엇을 보여 줄지 명시적으로 정한다
+        /// (실험실 Face ID가 켜져 있어도 지문·비밀번호 미리보기가 가로채이지 않게).
+        var previewKind: PreviewKind? = nil
+    }
+
+    /// v2.6.3 — 이번 잠금 해제를 **실제로 일으킨** 인증 방법.
+    /// 웹캠 Face ID 파이프라인이 비밀번호를 주입해 해제한 것인지, macOS 지문/비밀번호로 풀린 것인지 구분한다.
+    enum UnlockMethod: Equatable {
+        case faceID
+        case touchID
+        case password
+    }
+
+    /// v2.6.3 — 설정의 잠금 화면 미리보기 종류.
+    enum PreviewKind: Equatable {
+        case touchID
+        case password
+        case faceID
+        case dual
+
+        /// 이 미리보기가 끝났을 때 보여 줄 해제 완료 연출의 주인공.
+        var unlockMethod: UnlockMethod {
+            switch self {
+            case .touchID: return .touchID
+            case .password: return .password
+            case .faceID, .dual: return .faceID
+            }
+        }
     }
 
     @Published private(set) var isLocked = false
@@ -51,6 +80,10 @@ final class LockScreenManager: ObservableObject {
     @Published private(set) var lastUnlockWasPassword = false
     /// v2.4.4 — 해제 성공 연출이 시작된 시각 (`.unlocking` 시작). 알약 굵어짐(swell) 애니메이션의 기준.
     @Published private(set) var unlockStartedAt: Date?
+    /// v2.6.3 — 이번 해제를 실제로 일으킨 방법. `.unlocking` · `.flash` 동안 유지되고 시퀀스가 끝나면 nil.
+    /// 잠금 화면 오른쪽 날개가 "얼굴 인식 중 지문으로 풀었는데 얼굴 인식 성공"으로 잘못 뜨지 않도록
+    /// 완료 연출(페이스 링·체크 / 지문 화이트 / 비밀번호 체크)을 이 값으로만 고른다.
+    @Published private(set) var lastUnlockMethod: UnlockMethod?
 
     /// 현재 설정(잠금 화면 모드·노치 표시)을 읽어 오는 클로저.
     var modeProvider: () -> LockScreenMode = { .notchUI }
@@ -59,6 +92,13 @@ final class LockScreenManager: ObservableObject {
     var shakeEnabledProvider: () -> Bool = { true }
     /// '키 입력 시 비밀번호 애니메이션으로 전환' 설정 (v2.4.3 — 기본 true).
     var autoSwitchProvider: () -> Bool = { true }
+    /// v2.6.3 — 지문·비밀번호 등 **외부** 요인으로 화면이 풀린 순간 즉시 불린다(Face ID 스캔 즉시 취소용).
+    var externalUnlockHandler: (() -> Void)?
+    /// v2.6.3 — FaceIDManager가 얼굴 일치 후 저장된 비밀번호 주입을 시작한 시각.
+    /// 이 시간 창 안에 화면이 풀리면 ".faceID로 해제"로 인정한다.
+    private var faceIDTriggeredAt: Date?
+    /// v2.6.3 — 얼굴 일치 → 비밀번호 주입 후 macOS가 실제로 화면을 풀 때까지 기다려 주는 시간(초).
+    static let faceIDAttributionWindow: TimeInterval = 4.0
 
     private var distributedTokens: [NSObjectProtocol] = []
     private var workspaceTokens: [NSObjectProtocol] = []
@@ -107,6 +147,12 @@ final class LockScreenManager: ObservableObject {
 
     func refreshBiometric() {
         biometricAvailable = Self.detectBiometric()
+    }
+
+    /// v2.6.3 — FaceIDManager가 "우리 웹캠 얼굴 파이프라인이 방금 비밀번호를 주입했다"고 알려 준다.
+    /// 이 직후 `com.apple.screenIsUnlocked`가 오면 해제 방법을 `.faceID`로 확정한다.
+    func noteFaceIDUnlockTriggered() {
+        faceIDTriggeredAt = Date()
     }
 
     static func detectBiometric() -> Bool {
@@ -197,6 +243,8 @@ final class LockScreenManager: ObservableObject {
         authFailureWasTouchID = false
         lastTouchIDNoMatchAt = nil
         lastUnlockWasPassword = false
+        lastUnlockMethod = nil
+        faceIDTriggeredAt = nil
         unlockStartedAt = nil
         let dnc = DistributedNotificationCenter.default()
         for token in distributedTokens { dnc.removeObserver(token) }
@@ -214,6 +262,8 @@ final class LockScreenManager: ObservableObject {
         generation += 1
         // v2.4.4 — 새 잠금은 항상 새 시퀀스: 이전 해제의 비밀번호 스냅샷·해제 시각을 초기화한다.
         lastUnlockWasPassword = false
+        lastUnlockMethod = nil
+        faceIDTriggeredAt = nil
         unlockStartedAt = nil
         biometricAvailable = Self.detectBiometric()
         if modeProvider() == .notchUI && visibleProvider() {
@@ -242,6 +292,8 @@ final class LockScreenManager: ObservableObject {
         stopLockedWatchers()
         guard let current = presentation else {
             lastUnlockWasPassword = false
+            lastUnlockMethod = nil
+            faceIDTriggeredAt = nil
             return
         }
         if current.isPreview {
@@ -249,13 +301,36 @@ final class LockScreenManager: ObservableObject {
             generation += 1
             presentation = nil
             lastUnlockWasPassword = false
+            lastUnlockMethod = nil
+            faceIDTriggeredAt = nil
             return
         }
         guard current.stage == .locked else { return }
+        // v2.6.3 — 이 해제를 실제로 일으킨 인증 방법을 확정한다.
+        // ① 방금 우리 웹캠 Face ID가 얼굴 일치 후 비밀번호를 주입했으면 `.faceID`.
+        // ② 아니면 비밀번호 입력(또는 Touch ID 없는 기기)이면 `.password`, 그 밖에는 `.touchID`.
+        //    (얼굴 인식 중에 지문으로 풀어도 절대 .faceID가 되지 않는다)
+        let now = Date()
+        let faceIDTriggered = faceIDTriggeredAt.map { now.timeIntervalSince($0) <= Self.faceIDAttributionWindow } ?? false
+        faceIDTriggeredAt = nil
+        let method: UnlockMethod
+        if faceIDTriggered {
+            method = .faceID
+        } else if unlockedByPassword || !current.biometric {
+            method = .password
+        } else {
+            method = .touchID
+        }
+        lastUnlockMethod = method
         // v2.4.4 — 비밀번호로 해제했으면 `.unlocking` · `.flash` 동안 이 스냅샷을 유지한다.
-        lastUnlockWasPassword = unlockedByPassword
+        // v2.6.3 — Face ID 주입 키 입력이 typedWhileLocked를 켜도 해제 방법은 `.faceID`로 유지한다.
+        lastUnlockWasPassword = (method == .password)
+        // 웹캠 얼굴 스캔이 아직 돌고 있어도 지문·비밀번호로 풀렸으면 즉시 취소한다.
+        if method != .faceID {
+            externalUnlockHandler?()
+        }
         beginUnlockSequence(biometric: current.biometric, isPreview: false)
-        AppLogger.shared.log("화면 잠금 해제 감지 → 해제 애니메이션")
+        AppLogger.shared.log("화면 잠금 해제 감지 → 해제 애니메이션 (\(method))")
     }
 
     /// 설정 변경 시(잠금 중 모드 변경 등) 호출.
@@ -275,16 +350,34 @@ final class LockScreenManager: ObservableObject {
 
     // MARK: - 미리보기
 
+    /// v2.6.3 — 예전 호출부 호환: `true`는 Touch ID 미리보기, `false`는 비밀번호 미리보기.
     func startPreview(biometric: Bool) {
+        startPreview(kind: biometric ? .touchID : .password)
+    }
+
+    /// v2.6.3 — 미리보기 종류를 명시적으로 고른다(지문 · 비밀번호 · Face ID · 듀얼).
+    /// 미리보기 동안에는 실험실 Face ID가 켜져 있어도 이 종류만 보여 준다.
+    func startPreview(kind: PreviewKind) {
         biometricAvailable = Self.detectBiometric()
         generation += 1
         lastUnlockWasPassword = false
+        lastUnlockMethod = nil
+        faceIDTriggeredAt = nil
         unlockStartedAt = nil
+        let previewBiometric: Bool
+        switch kind {
+        case .touchID, .dual: previewBiometric = true
+        case .password: previewBiometric = false
+        case .faceID: previewBiometric = Self.detectBiometric()
+        }
         let gen = generation
-        presentation = LockPresentation(stage: .locked, biometric: biometric, isPreview: true)
+        presentation = LockPresentation(stage: .locked, biometric: previewBiometric, isPreview: true, previewKind: kind)
         schedule(after: 2.5, generation: gen) { [weak self] in
             guard let self = self, let p = self.presentation, p.isPreview, p.stage == .locked else { return }
-            self.beginUnlockSequence(biometric: p.biometric, isPreview: true)
+            // 미리보기 해제 완료는 선택한 미리보기 종류에 맞는 연출로만 보여 준다.
+            self.lastUnlockMethod = p.previewKind?.unlockMethod ?? (p.biometric ? .touchID : .password)
+            self.lastUnlockWasPassword = (self.lastUnlockMethod == .password)
+            self.beginUnlockSequence(biometric: p.biometric, isPreview: true, previewKind: p.previewKind)
         }
     }
 
@@ -294,10 +387,11 @@ final class LockScreenManager: ObservableObject {
     /// - `.postUnlockClosed` 0.28초: 알약이 맨 하드웨어 노치(`m.notchWidth`)까지 매끄럽게 닫힌다
     /// - `nil`: 노치 창이 데스크톱 space로 확실히 돌아와(`orderFrontRegardless` + 정착 재확인)
     ///   라이브 액티비티(음악 아트·스펙트럼)가 스프링으로 다시 열린다.
-    private func beginUnlockSequence(biometric: Bool, isPreview: Bool) {
+    private func beginUnlockSequence(biometric: Bool, isPreview: Bool, previewKind: PreviewKind? = nil) {
         generation += 1
         let gen = generation
-        presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview)
+        // v2.6.3 — 미리보기 종류를 해제 시퀀스 내내 유지한다(완료 연출이 미리보기 종류를 계속 알아야 함).
+        presentation = LockPresentation(stage: .unlocking, biometric: biometric, isPreview: isPreview, previewKind: previewKind)
         // v2.4.4 — 알약 굵어짐(swell) 애니메이션의 시작 시각.
         unlockStartedAt = Date()
         let unlockingDuration: TimeInterval = 0.42
@@ -318,6 +412,7 @@ final class LockScreenManager: ObservableObject {
             self.presentation = nil
             // v2.4.4 — `.postUnlockClosed → nil`로 시퀀스가 끝난 뒤에만 스냅샷·해제 시각을 리셋한다.
             self.lastUnlockWasPassword = false
+            self.lastUnlockMethod = nil
             self.unlockStartedAt = nil
         }
     }

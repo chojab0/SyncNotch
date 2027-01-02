@@ -99,10 +99,11 @@ struct HomeSectionView: View {
             SettingsCardTitle(title: "미리보기 · 빠른 실행", systemImage: "sparkles")
             HStack(spacing: 8) {
                 SettingsButton(title: "잠금화면 Touch ID 미리보기", systemImage: "touchid") {
-                    actions.previewLock(true)
+                    // v2.6.3 — 미리보기 종류를 명시적으로 고정한다(실험실 Face ID가 켜져 있어도 가로채이지 않음).
+                    actions.previewBiometric(.touchID)
                 }
                 SettingsButton(title: "잠금화면 비밀번호 미리보기", systemImage: "asterisk") {
-                    actions.previewLock(false)
+                    actions.previewBiometric(.password)
                 }
             }
             HStack(spacing: 8) {
@@ -148,6 +149,12 @@ struct MusicSectionView: View {
                 SettingsInfoRow(label: "앨범", value: engine.hasTrack && !engine.snapshot.album.isEmpty ? engine.snapshot.album : "—")
                 SettingsInfoRow(label: "가사", value: engine.lyricsSourceLabel)
                 SettingsInfoRow(label: "앨범 아트", value: engine.artwork != nil ? "불러옴 (로컬 원본 또는 iTunes 600×600)" : "없음")
+                // v2.6.3 — Apple Music 움직이는 앨범 표지(editorialVideo) 토글 (기본 켜짐)
+                SettingsToggleRow(
+                    title: "움직이는 앨범 표지 (지원 앨범만)",
+                    subtitle: "Apple Music에 움직이는 표지(editorialVideo)가 있는 앨범은 잠금 카드 · 전체 앨범 배경 · 펼친 노치에서 음소거 HLS 루프로 살짝 움직여요. 재생 중일 때만 재생하고, 지원하지 않는 앨범은 정적 표지를 그대로 보여 줘요.",
+                    isOn: $settings.animatedArtworkEnabled
+                )
                 HStack {
                     SettingsButton(title: "가사 새로고침", systemImage: "arrow.clockwise", enabled: engine.hasTrack) {
                         actions.refreshLyrics()
@@ -611,10 +618,10 @@ struct LockSectionView: View {
                         locks.refreshBiometric()
                     }
                     SettingsButton(title: "Touch ID 미리보기", systemImage: "touchid", prominent: true) {
-                        actions.previewLock(true)
+                        actions.previewBiometric(.touchID)
                     }
                     SettingsButton(title: "비밀번호 미리보기", systemImage: "asterisk") {
-                        actions.previewLock(false)
+                        actions.previewBiometric(.password)
                     }
                     Spacer()
                 }
@@ -1105,8 +1112,9 @@ struct LockCardCustomPositionEditor: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var engine: PlayerEngine
 
-    /// 드래그 시작 시의 정규화 좌표(스냅 적용 전).
-    @State private var dragOrigin: CGPoint?
+    /// v2.6.3 — 드래그 시작 시 "포인터가 카드 중심에서 얼마나 떨어져 있었는지"(캔버스 좌표).
+    /// 카드가 움직여도 같은 오프셋을 유지해 포인터에 1:1로 붙어 다닌다(피드백 루프 제거).
+    @State private var grabOffset: CGSize = .zero
     @State private var dragging = false
     @State private var snappedX = false
     @State private var snappedY = false
@@ -1117,6 +1125,10 @@ struct LockCardCustomPositionEditor: View {
 
     private static let aspect: CGFloat = 16.0 / 10.0
     private static let guideColor = Color(hexValue: 0x0A84FF)
+    /// v2.6.3 — 고정된 16:10 미리보기 캔버스의 좌표 공간 이름. 카드 안이 아니라 이 좌표계로 드래그를 읽는다.
+    private static let canvasSpace: String = "lockCardPreviewCanvas"
+    /// v2.6.3 — 카드가 캔버스 가장자리에 닿지 않도록 남기는 안쪽 여유(pt).
+    private static let edgeMargin: CGFloat = 5
 
     private var isResetDisabled: Bool {
         !settings.useCustomLockCardPosition
@@ -1204,6 +1216,8 @@ struct LockCardCustomPositionEditor: View {
                 }
             )
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            // v2.6.3 — 움직이지 않는 16:10 캔버스가 기준 좌표계. 카드 드래그는 이 좌표계로 읽는다.
+            .coordinateSpace(.named(Self.canvasSpace))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.white.opacity(0.14), lineWidth: 1)
@@ -1376,21 +1390,37 @@ struct LockCardCustomPositionEditor: View {
         }
     }
 
-    // MARK: 드래그 + 자석 스냅
+    // MARK: 드래그 + 자석 스냅 (v2.6.3 — 고정 캔버스 좌표계 · 그랩 오프셋 · 1:1 추적)
 
     private func dragGesture(size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.canvasSpace))
             .onChanged { value in
-                if dragOrigin == nil {
-                    dragOrigin = CGPoint(x: CGFloat(settings.lockCardPosX), y: CGFloat(settings.lockCardPosY))
-                }
-                let origin = dragOrigin ?? CGPoint(x: CGFloat(settings.lockCardPosX), y: CGFloat(settings.lockCardPosY))
+                let cw = cardWidth(size)
+                let ch = cardHeight(size)
+                // 카드가 잘리지 않게: 중심은 캔버스 안쪽 [반 카드 + 여유, 캔버스 - 반 카드 - 여유] 범위로만 움직인다.
+                let minCX = cw / 2 + Self.edgeMargin
+                let maxCX = max(minCX, size.width - cw / 2 - Self.edgeMargin)
+                let minCY = ch / 2 + Self.edgeMargin
+                let maxCY = max(minCY, size.height - ch / 2 - Self.edgeMargin)
+
                 if !dragging {
-                    NSCursor.closedHand.set()
+                    // 드래그 시작: 포인터가 카드 중심에서 얼마나 떨어진 곳을 잡았는지(고정 캔버스 좌표)를 한 번만 기록.
+                    let center = CGPoint(x: size.width * CGFloat(settings.lockCardPosX),
+                                         y: size.height * CGFloat(settings.lockCardPosY))
+                    grabOffset = CGSize(width: value.startLocation.x - center.x,
+                                        height: value.startLocation.y - center.y)
                     dragging = true
+                    NSCursor.closedHand.set()
                 }
-                var nx = Double(origin.x) + Double(value.translation.width / max(size.width, 1))
-                var ny = Double(origin.y) + Double(value.translation.height / max(size.height, 1))
+
+                // 포인터 - 잡은 오프셋 = 카드 중심이 있어야 할 자리(캔버스 좌표).
+                let rawX = value.location.x - grabOffset.width
+                let rawY = value.location.y - grabOffset.height
+                let centerX = min(maxCX, max(minCX, rawX))
+                let centerY = min(maxCY, max(minCY, rawY))
+
+                var nx = Double(centerX / max(size.width, 1))
+                var ny = Double(centerY / max(size.height, 1))
                 nx = min(LockCardCustomPosition.maxX, max(LockCardCustomPosition.minX, nx))
                 ny = min(LockCardCustomPosition.maxY, max(LockCardCustomPosition.minY, ny))
 
@@ -1408,9 +1438,10 @@ struct LockCardCustomPositionEditor: View {
                 }
 
                 // 처음 드래그하는 순간 사용자 지정 위치 사용을 자동으로 켜고, 실제 잠금 카드도 그 자리에.
+                // v2.6.3 — 드래그 중에는 애니메이션 없이 값을 바로 반영해 포인터에 지연 없이 따라붙게 한다.
                 if !settings.useCustomLockCardPosition { settings.useCustomLockCardPosition = true }
-                if abs(settings.lockCardPosX - nx) > 0.0002 { settings.lockCardPosX = nx }
-                if abs(settings.lockCardPosY - ny) > 0.0002 { settings.lockCardPosY = ny }
+                if settings.lockCardPosX != nx { settings.lockCardPosX = nx }
+                if settings.lockCardPosY != ny { settings.lockCardPosY = ny }
 
                 withAnimation(.easeOut(duration: 0.10)) {
                     showGuideX = inX
@@ -1419,7 +1450,7 @@ struct LockCardCustomPositionEditor: View {
             }
             .onEnded { _ in
                 dragging = false
-                dragOrigin = nil
+                grabOffset = .zero
                 NSCursor.arrow.set()
                 // 안내선은 스냅된 상태에서 잠깐 더 머물다 부드럽게 사라진다.
                 holdGuidesAfterRelease()
