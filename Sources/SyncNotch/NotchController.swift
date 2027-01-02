@@ -66,6 +66,10 @@ final class NotchController: ObservableObject {
     private var panel: NotchPanel?
     private var settleWork: DispatchWorkItem?
     private var hoverTimer: Timer?
+    /// v2.6.7 — 호버 펼침 유예(0.18초). 메뉴 막대를 스치기만 해도 노치가 열리던 문제 수정.
+    private var hoverExpandWork: DispatchWorkItem?
+    private var hoverExpandToken = 0
+    private static let hoverExpandDelay: TimeInterval = 0.18
     private var lastInsideExpanded: Date = .distantPast
     private var screenObserver: NSObjectProtocol?
     private var workspaceTokens: [NSObjectProtocol] = []
@@ -217,6 +221,7 @@ final class NotchController: ObservableObject {
     func shutdown() {
         hoverTimer?.invalidate()
         hoverTimer = nil
+        cancelHoverExpand()
         settleWork?.cancel()
         settleWork = nil
         auxHideWork?.cancel()
@@ -451,21 +456,11 @@ final class NotchController: ObservableObject {
         return candidate.state
     }
 
-    /// 컴팩트 알약의 호버/클릭 히트 영역 — 타이머 알약은 폭이 더 넓다.
+    /// 컴팩트 알약의 호버/클릭 히트 영역 — v2.6.7부터는 화면에 **실제로 보이는 검은 알약**과 정확히 같은 영역만 쓴다.
+    /// (예전에는 `compactWindowFrame`을 써서 유휴 때 알약 양옆 40pt의 투명 여백·가사 알약 높이까지 히트 영역에 들어가,
+    ///  바로 옆 메뉴 막대 아이콘(Morphlet 등)을 스치기만 해도 노치가 열렸다.)
     private func compactHitRect() -> CGRect {
-        // v2.6.0 — 접힘 1단계(날개 없는 하드웨어 노치 폭)에는 그 폭만 히트 영역이다.
-        if compactWingPhase == .hidden {
-            return CGRect(x: metrics.screenFrame.midX - metrics.notchWidth / 2,
-                          y: metrics.screenFrame.maxY - metrics.topOffset - metrics.notchHeight,
-                          width: metrics.notchWidth, height: metrics.notchHeight)
-        }
-        if let state = timerCompactState() {
-            let w = NotchGeometry.timerCompactWidth(metrics, kind: state.kind)
-            return CGRect(x: metrics.screenFrame.midX - w / 2,
-                          y: metrics.screenFrame.maxY - metrics.topOffset - metrics.notchHeight,
-                          width: w, height: metrics.notchHeight)
-        }
-        return NotchGeometry.compactWindowFrame(metrics, lyricBarVisible: lyricBarVisible)
+        visiblePillRect()
     }
 
     func selectExpandedTab(_ tab: TimerExpandedTab) {
@@ -494,6 +489,7 @@ final class NotchController: ObservableObject {
             // 잠금화면 노치 UI (실제 잠금 또는 미리보기 · 해제 애니메이션)
             // — 잠금 중에도 같은 알약·같은 NSWindow를 그대로 유지한다. 해제되면(.unlocking → .flash
             //   → .postUnlockClosed) 창을 새로 만들거나 프레임을 바꾸지 않고, 알약 내용이 컴팩트 노치로 모핑한다.
+            cancelHoverExpand()
             let enteringLock = (windowMode != .lock)
             if enteringLock { cancelPostUnlockReassert() }
             if expanded {
@@ -571,6 +567,7 @@ final class NotchController: ObservableObject {
     }
 
     private func hidePanel() {
+        cancelHoverExpand()
         if expanded {
             expanded = false
         }
@@ -797,6 +794,8 @@ final class NotchController: ObservableObject {
 
     func expand(pinned pin: Bool = false) {
         guard windowMode == .normal, panel != nil else { return }
+        // v2.6.7 — 클릭·호버 유예 어느 쪽으로 펼치든 예약된 호버 펼침은 더 이상 필요 없다.
+        cancelHoverExpand()
         if expanded {
             if pin { self.pinned = true }
             return
@@ -879,6 +878,8 @@ final class NotchController: ObservableObject {
     }
 
     func collapse() {
+        // v2.6.7 — 접는 동안·접힌 직후에 예약된 호버 펼침이 남아 있으면 곧바로 다시 열리므로 취소한다.
+        cancelHoverExpand()
         // 펼침 1단계(날개 오므라들기) 중에 접어 달라고 하면 아직 펼치지 않고 날개를 제자리로 돌린다.
         if tuckWork != nil {
             tuckWork?.cancel()
@@ -1040,6 +1041,8 @@ final class NotchController: ObservableObject {
         guard auxAllowed else { return }
         // v2.6.1 — 자동 음량/밝기 HUD는 떠 있는 기기 연결·충전 알림을 절대 덮지 않는다(어떤 경로로 들어와도).
         if case .hud = newAux, isPriorityAux(aux) { return }
+        // v2.6.7 — 보조 알약(HUD·기기 연결·충전)이 뜨면 예약된 호버 펼침은 취소한다.
+        cancelHoverExpand()
         // 진행 중인 접힘 정착 작업은 새 내용이 도착했으니 취소한다.
         auxSettleWork?.cancel()
         auxSettleWork = nil
@@ -1176,6 +1179,7 @@ final class NotchController: ObservableObject {
     }
 
     private func clearAuxState() {
+        cancelHoverExpand()
         auxHideWork?.cancel()
         auxHideWork = nil
         auxRevealWork?.cancel()
@@ -1222,6 +1226,7 @@ final class NotchController: ObservableObject {
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
         let now = Date()
         guard windowMode == .normal, settings.showNotch, !keyboardClean.isActive, aux == nil, !isTimerRinging() else {
+            cancelHoverExpand()
             setHovered(false, at: now)
             refreshMousePassthrough()
             return
@@ -1247,14 +1252,52 @@ final class NotchController: ObservableObject {
             let rect = compactHitRect()
             let inside = rect.contains(mouse)
             if inside {
-                if settings.expandOnHover {
-                    expand(pinned: false)
-                }
                 lastInsideExpanded = now
+                // v2.6.7 — 호버로는 0.18초 이상 머문 뒤에만 펼친다(메뉴 막대를 스치고 지나갈 때 바로 열리지 않게).
+                if settings.expandOnHover {
+                    scheduleHoverExpandIfNeeded()
+                } else {
+                    cancelHoverExpand()
+                }
+            } else {
+                // v2.6.7 — 커서가 보이는 알약 밖으로 나가는 즉시 예약된 호버 펼침을 취소한다.
+                cancelHoverExpand()
             }
             setHovered(inside, at: now)
         }
         refreshMousePassthrough()
+    }
+
+    // MARK: - v2.6.7 호버 펼침 유예 (0.18초)
+
+    private func scheduleHoverExpandIfNeeded() {
+        guard hoverExpandWork == nil else { return }
+        hoverExpandToken &+= 1
+        let token = hoverExpandToken
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.hoverExpandToken == token else { return }
+                self.hoverExpandWork = nil
+                self.fireHoverExpandIfStillValid()
+            }
+        }
+        hoverExpandWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverExpandDelay, execute: work)
+    }
+
+    private func cancelHoverExpand() {
+        hoverExpandWork?.cancel()
+        hoverExpandWork = nil
+        hoverExpandToken &+= 1
+    }
+
+    /// 유예가 끝난 순간에도 여전히 접힌 일반 모드에서 보이는 알약 위에 커서가 있을 때만 펼친다.
+    private func fireHoverExpandIfStillValid() {
+        guard let settings = settings else { return }
+        guard windowMode == .normal, !expanded, !isCollapsing, aux == nil, !isTimerRinging() else { return }
+        guard settings.showNotch, settings.expandOnHover, !(keyboardClean?.isActive ?? false) else { return }
+        guard compactHitRect().contains(NSEvent.mouseLocation) else { return }
+        expand(pinned: false)
     }
 
     // MARK: - v2.5.2 메뉴 막대 클릭 통과 (투명 여백은 클릭을 가로채지 않는다)
@@ -1284,7 +1327,8 @@ final class NotchController: ObservableObject {
                 return centered(w, h)
             }
             // v2.6.0 — 접힘 1단계(카드가 notchWidth까지 닫히는 중)에는 하드웨어 노치 폭 그대로만 보인다.
-            if compactWingPhase == .hidden {
+            // v2.6.7 — 접히는 중(isCollapsing)도 렌더링은 날개를 닫으므로 히트 영역도 노치 폭만 쓴다.
+            if compactWingPhase == .hidden || isCollapsing {
                 return centered(m.notchWidth, m.notchHeight)
             }
             if let state = timerCompactState() {
