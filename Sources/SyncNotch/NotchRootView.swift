@@ -154,9 +154,13 @@ struct NotchRootView: View {
         let ear: CGFloat = NotchEar.radius(style: settings.notchTopCornerStyle,
                                            isWideCard: ringing || expanded,
                                            roundTop: !m.hasNotch)
-        // 역라운드 이음새는 알약 몸통 **바깥**으로 휘어나므로 실루엣 영역은 좌우 `ear`씩 더 넓다.
-        let silhouetteWidth: CGFloat = width + ear * 2
-        let shape = CompactNotchShape(bottomRadius: radius, roundTop: !m.hasNotch, topEarRadius: ear)
+        // 역라운드 이음새는 알약 몸통 **바깥**으로 휘어나므로 실루엣의 몸통 폭은 width, 전체 실루엣은 width + ear×2다.
+        // v2.5.5 — 알약 실루엣을 그리는 **고정 캔버스**(패널 전체 프레임 — 절대 변하지 않음).
+        // 실루엣의 윗변은 항상 이 캔버스의 윗변(rect.minY = 화면 맨 위)이라, 표준 HUD처럼 높이가 바뀌는
+        // 스프링이 도는 모든 프레임에서도 검은 알약 윗변이 화면 맨 위에 그대로 붙어 있다("기본 HUD 상단 들뜸" 수정).
+        let canvas = NotchGeometry.fixedPanelFrame(m)
+        let pillShape = PillSilhouette(width: width, height: height, bottomRadius: radius,
+                                       topEarRadius: ear, roundTop: !m.hasNotch)
         let layout = PillLayout(width: width, height: height, radius: radius)
         // 잠금 중(.locked/.unlocking/.flash/.postUnlockClosed)에는 컴팩트 내용을 숨긴다.
         // 해제 순간에는 작은 아트가 슬쩍 들어오지 않고, 맨 노치로 닫혔다가 다시 열리며 라이브 액티비티가 들어온다.
@@ -225,7 +229,9 @@ struct NotchRootView: View {
                     AuxNotchView(aux: aux, metrics: m, settings: settings)
                         .frame(width: width, height: height, alignment: .top)
                         .opacity(revealed ? 1 : 0)
-                        .scaleEffect(revealed ? 1 : 0.92)
+                        // v2.5.5 — anchor: .top — 내용이 가운데에서 줄어들며 윗변이 들뜨는 것처럼 보이지 않게
+                        // 윗변을 고정한 채 아래로만 드러난다.
+                        .scaleEffect(revealed ? 1 : 0.92, anchor: .top)
                         .allowsHitTesting(false)
                         .animation(revealed ? NotchMotion.expand : NotchMotion.collapse,
                                    value: revealed)
@@ -241,19 +247,20 @@ struct NotchRootView: View {
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
+            // v2.5.5 — 내용 프레임(width×height)을 고정 캔버스의 **가로 가운데 · 맨 위**에 놓는다.
+            // 캔버스 자체는 변하지 않으므로, 알약 윗변은 화면 맨 위에 못 박히고 아래로만 자란다.
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
             // v2.5.2 — 검은 실루엣(위 역라운드 이음새 포함)은 배경으로 깔고, 내용은 같은 실루엣의 몸통 영역으로 마스크한다.
-            // 배경·마스크 모두 `alignment: .top`(가로 가운데)이라 몸통(width)이 내용과 정확히 포개진다.
+            // v2.5.5 — 모양은 `PillSilhouette`(고정 캔버스 + animatable 경로) — 프레임을 애니메이션하지 않는다.
             .background(alignment: .top) {
-                shape
+                pillShape
                     .fill(Color.black)
-                    .frame(width: silhouetteWidth, height: height)
                     .shadow(color: expanded ? Color.black.opacity(0.55) : Color.clear,
                             radius: expanded ? 26 : 0, x: 0, y: expanded ? 14 : 0)
             }
             .mask(alignment: .top) {
-                shape
+                pillShape
                     .fill(Color.white)
-                    .frame(width: silhouetteWidth, height: height)
             }
             // v2.4.0 — 노치 둘레 랩 글로우는 알약의 **배경(background, alignment: .top)**으로만 붙인다.
             // v2.5.0 — 알람(울림) 중에는 주황빛 앰버 헤일로가 알약 뒤에서 숨 쉰다.
@@ -272,12 +279,12 @@ struct NotchRootView: View {
             // 하드 베이지 위에 주황 선이 걸치지 않고, 좌우 낮은 변과 아래쪽에서만 빛난다.
             .overlay(alignment: .top) {
                 if ringing {
-                    shape
+                    pillShape
                         .stroke(Color.timerOrange.opacity(0.78 + 0.2 * pulse), lineWidth: 1.6)
-                        .frame(width: silhouetteWidth, height: height)
                         .shadow(color: Color.timerOrange.opacity(0.75), radius: 5)
                         .mask(alignment: .top) {
                             RingTopFadeMask(height: height, notchHeight: m.notchHeight)
+                                .frame(width: canvas.width, height: height)
                         }
                         .allowsHitTesting(false)
                 }
@@ -319,7 +326,43 @@ struct AuxNotchView: View {
             DeviceConnectNotchView(notice: notice, metrics: metrics)
         case .charging(let notice):
             ChargingNotchView(notice: notice, metrics: metrics)
+        case .inputSource(let label):
+            InputSourceNotchView(label: label, metrics: metrics)
         }
+    }
+}
+
+/// v2.5.5 — 키보드 입력 소스(한/영) 전환 순간 노치 높이 그대로 잠깐(약 1.1초) 보이는 알약.
+/// - 왼쪽 날개: 부드러운 하늘빛 SF Symbol `globe` (Color(red: 0.48, green: 0.72, blue: 1.0))
+/// - 오른쪽 날개: 선명한 흰색 12pt semibold 라벨 (두벌 · ABC …)
+struct InputSourceNotchView: View {
+    let label: String
+    let metrics: NotchMetrics
+
+    private var wingWidth: CGFloat { NotchGeometry.inputSourceWingWidth }
+
+    private var width: CGFloat {
+        max(metrics.compactWidth, metrics.notchWidth + wingWidth * 2)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "globe")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(Color(red: 0.48, green: 0.72, blue: 1.0))
+                .frame(width: wingWidth, height: metrics.notchHeight)
+
+            Spacer(minLength: 0)
+
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: wingWidth, height: metrics.notchHeight, alignment: .center)
+        }
+        .frame(width: width, height: metrics.notchHeight)
     }
 }
 

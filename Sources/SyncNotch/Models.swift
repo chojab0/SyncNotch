@@ -331,11 +331,40 @@ struct ChargingNotice: Equatable {
     var onAC: Bool
 }
 
-/// 노치 알약에 잠깐 나타나는 보조 모드 (음량·밝기 HUD / 기기 연결 / 충전).
+/// 노치 알약에 잠깐 나타나는 보조 모드 (음량·밝기 HUD / 기기 연결 / 충전 / 한·영 입력 소스).
 enum PillAux: Equatable {
     case hud(HUDToast)
     case device(DeviceConnectNotice)
     case charging(ChargingNotice)
+    /// v2.5.5 — 키보드 입력 소스 전환(한/영) 표시. 왼쪽 지구본 아이콘 + 오른쪽 짧은 이름(두벌 · ABC …).
+    case inputSource(label: String)
+}
+
+/// v2.5.5 — 흐르는 색 메시(fluid mesh) 배경의 색감 모드 (설정 → 배경화면).
+enum WallpaperMeshRichness: String, CaseIterable, Identifiable {
+    /// 앨범 색 다채롭게(기본) — 표지에서 뽑은 색 그대로, 채도·블렌딩만 다듬어 보석 같은 8개의 색 방울로 섞는다.
+    case album = "album"
+    /// 오로라·보색 확장 — 앨범 대표 색상(H)에서 아날로그(±28°)·삼각(+110° / −70°) 리본 색을 합성해
+    /// 단색·두 색 표지도 여러 빛깔의 오로라 띠로 피어난다.
+    case aurora = "aurora"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .album: return "앨범 색 다채롭게"
+        case .aurora: return "오로라·보색 확장"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .album:
+            return "앨범 표지에서 뽑은 색(보라·회색 같은 중성색 포함)을 그대로 살려, 작고 진한 보석 방울 8개가 normal(깊은 바탕 3개)과 screen·plusLighter(빛나는 강조 5개)로 진짜 섞이고 빛나요. 채도 부스트는 색이 있는 색에만 1.34배, 회색·실버·차콜은 채도를 낮게 지켜 흐린 회색으로 빛나요."
+        case .aurora:
+            return "같은 8방울 블렌딩 엔진에, 앨범의 대표 색상(H)에서 아날로그(+28°·−28°)와 삼각·보색(+110°·−70°) 리본 색을 합성해 더해요. 보라 한 가지뿐인 단색 표지도 여러 빛깔의 오로라 띠로 피어나요."
+        }
+    }
 }
 
 /// 가사 소스: 기본 LRCLIB/NetEase(로그인 불필요) 또는 Apple Music 원본 TTML(음절별, 1회 로그인).

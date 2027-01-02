@@ -134,6 +134,7 @@ enum NotchGeometry {
         let widestPill = max(m.expandedWidth, m.compactWidth,
                              m.notchWidth + deviceLeftWingWidth + deviceRightWingWidth,
                              m.notchWidth + chargingLeftWingWidth + chargingRightWingWidth,
+                             m.notchWidth + inputSourceWingWidth * 2,
                              m.notchWidth + hudInlineWingWithPercent * 2)
         let width = max(m.notchWidth + 120, widestPill + panelSideBreathingRoom * 2)
         let expandedHeight = expandedShapeHeight(m, lyricExtra: true) + m.shadowMargin
@@ -172,6 +173,8 @@ enum NotchGeometry {
     /// 충전 알림: 왼쪽 "충전 중", 오른쪽 %+미니 충전 링.
     static let chargingLeftWingWidth: CGFloat = 88
     static let chargingRightWingWidth: CGFloat = 108
+    /// v2.5.5 — 키보드 입력 소스(한/영) 알림: 왼쪽 지구본 · 오른쪽 짧은 이름, 노치 높이 그대로.
+    static let inputSourceWingWidth: CGFloat = 44
 
     static func auxIsHUD(_ aux: PillAux?) -> Bool {
         if case .hud = aux { return true }
@@ -196,6 +199,8 @@ enum NotchGeometry {
             return max(m.compactWidth, m.notchWidth + deviceLeftWingWidth + deviceRightWingWidth)
         case .charging:
             return max(m.compactWidth, m.notchWidth + chargingLeftWingWidth + chargingRightWingWidth)
+        case .inputSource:
+            return max(m.compactWidth, m.notchWidth + inputSourceWingWidth * 2)
         }
     }
 

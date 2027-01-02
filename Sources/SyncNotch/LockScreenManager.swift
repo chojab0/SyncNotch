@@ -76,10 +76,29 @@ final class LockScreenManager: ObservableObject {
     private var pendingPasswordFailureWork: DispatchWorkItem?
     /// v2.5.3 — 잠금이 시작된 직후 이 시간(초) 안에 도착하는 인증 실패 로그는 지문·비밀번호 모두 통째로 무시한다.
     /// (잠그는 순간의 Touch ID 전원 버튼·이전 로그 버퍼가 남기는 가짜 실패 줄이 빨간 흔들림을 띄우지 않게)
-    static let postLockGracePeriod: TimeInterval = 1.5
+    /// v2.5.5 — 1.5 → 3.0초. Touch ID 전원 버튼으로 잠글 때 `biometrickitd`가 잠금 알림 뒤 0.5~2.5초에
+    /// 걸쳐 실제 `APEventTouchIDNoMatch`를 남기므로, 그 소리를 다 삼킬 때까지 유예를 넓혔다.
+    static let postLockGracePeriod: TimeInterval = 3.0
+    /// v2.5.5 — 로그 줄에 찍힌 시각이 `잠금 시작 + 이 값(초)`보다 이르면 버퍼에서 뒤늦게 도착한
+    /// 잠금 전/전환기 로그로 보고 무시한다.
+    static let postLockLogTimestampGrace: TimeInterval = 1.0
+    /// v2.5.5 — `/usr/bin/log stream`은 잠금 알림 뒤 이만큼(초) 기다렸다가 시작한다.
+    /// macOS가 잠금 버튼의 지문 터치를 다 처리한 뒤에 듣기 시작해야 가짜 실패를 아예 보지 않는다.
+    static let authLogStartDelay: TimeInterval = 1.8
     /// v2.5.3 — `INCORRECT password` 를 실제 비밀번호 오답으로 발동하기 전에 기다리는 유예(초).
     static let passwordFailureGrace: TimeInterval = 0.18
     private var authFailureResetWork: DispatchWorkItem?
+    /// v2.5.5 — 잠금 직후 1.8초 지연으로 예약한 `log stream` 시작 작업 (해제 즉시 취소).
+    private var authLogStartWork: DispatchWorkItem?
+    /// v2.5.5 — `log stream --style compact` 줄 앞의 타임스탬프(`2027-01-02 01:23:45.678901+0900`) 파서.
+    private static let logTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZZZ"
+        return formatter
+    }()
     private var authLogProcess: Process?
     private var authLogPipe: Pipe?
     private var typingTimer: Timer?
@@ -356,13 +375,27 @@ final class LockScreenManager: ObservableObject {
         AppLogger.shared.log("잠금 화면 인증 실패 → 오답 흔들림 + 레드 플래시")
     }
 
-    private func handleAuthFailureLogLine(isTouchIDNoMatch: Bool) {
+    /// v2.5.5 — `log stream --style compact` 줄 앞의 타임스탬프를 Date로 파싱한다(파싱 실패하면 nil).
+    private static func parseLogLineDate(_ line: String) -> Date? {
+        let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        let stamp = String(parts[0]) + " " + String(parts[1])
+        return logTimestampFormatter.date(from: stamp)
+    }
+
+    private func handleAuthFailureLogLine(isTouchIDNoMatch: Bool, rawLine: String) {
         guard isLocked, shakeEnabledProvider() else { return }
         let now = Date()
-        // v2.5.3 — 잠금 시작 직후 1.5초 유예: 잠그는 순간 만들어졌거나 버퍼에서 뒤늦게 도착한
+        // v2.5.3 — 잠금 시작 직후 유예: 잠그는 순간 만들어졌거나 버퍼에서 뒤늦게 도착한
         // 실패 줄(지문 불일치·INCORRECT password 모두)은 아무 상태도 건드리지 않고 무시한다.
         // ("잠구고 나니깐 처음에 아무것도 안했는데 지문 틀렸다고 뜸")
-        if let began = lockBeganAt, now.timeIntervalSince(began) < Self.postLockGracePeriod { return }
+        // v2.5.5 — 유예를 3.0초로 넓히고, 로그 줄에 찍힌 시각이 `잠금 시작 + 1.0초`보다 이르면
+        // (잠금 버튼의 지문 터치·잠금 전/전환기 로그가 버퍼에서 늦게 도착한 것) 역시 무시한다.
+        if let began = lockBeganAt {
+            if now.timeIntervalSince(began) < Self.postLockGracePeriod { return }
+            if let logDate = Self.parseLogLineDate(rawLine),
+               logDate < began.addingTimeInterval(Self.postLockLogTimestampGrace) { return }
+        }
         if isTouchIDNoMatch {
             // v2.5.3 — 버퍼링 때문에 `INCORRECT password`가 먼저 도착해 대기 중이던 비밀번호 오답 발동을
             // 즉시 취소한다 → 지문 불일치는 항상 지문 레드 흔들림으로 이어진다.
@@ -425,7 +458,9 @@ final class LockScreenManager: ObservableObject {
     private func startLockedWatchers() {
         stopAuthLogStream()
         if isLocked, shakeEnabledProvider(), showsLockNotch {
-            startAuthLogStream()
+            // v2.5.5 — 잠금 알림 직후 1.8초 기다렸다가 `log stream`을 시작한다. macOS가 잠금 버튼의
+            // Touch ID 터치를 다 처리한 뒤에 듣기 시작하므로 잠그는 동작이 가짜 실패를 만들 수 없다.
+            scheduleAuthLogStreamStart()
         }
         stopTypingPoll()
         if isLocked, autoSwitchProvider(), showsLockNotch {
@@ -434,6 +469,21 @@ final class LockScreenManager: ObservableObject {
             typingActiveUntil = nil
             typedWhileLocked = false
         }
+    }
+
+    /// v2.5.5 — 잠금 시작 1.8초 뒤에 `log stream` 감시를 시작하도록 예약한다. 해제·재잠금·종료 시 즉시 취소.
+    private func scheduleAuthLogStreamStart() {
+        authLogStartWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.authLogStartWork = nil
+                guard self.isLocked, self.shakeEnabledProvider(), self.showsLockNotch else { return }
+                self.startAuthLogStream()
+            }
+        }
+        authLogStartWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.authLogStartDelay, execute: work)
     }
 
     private func stopLockedWatchers() {
@@ -477,7 +527,9 @@ final class LockScreenManager: ObservableObject {
                 let lower = line.lowercased()
                 let isTouchIDNoMatch = lower.contains("apeventtouchidnomatch")
                 if isTouchIDNoMatch || lower.contains("incorrect password") {
-                    Task { @MainActor [weak self] in self?.handleAuthFailureLogLine(isTouchIDNoMatch: isTouchIDNoMatch) }
+                    Task { @MainActor [weak self] in
+                        self?.handleAuthFailureLogLine(isTouchIDNoMatch: isTouchIDNoMatch, rawLine: line)
+                    }
                 }
             }
         }
@@ -495,6 +547,8 @@ final class LockScreenManager: ObservableObject {
     }
 
     private func stopAuthLogStream() {
+        authLogStartWork?.cancel()
+        authLogStartWork = nil
         authLogPipe?.fileHandleForReading.readabilityHandler = nil
         if let p = authLogProcess, p.isRunning {
             p.terminate()

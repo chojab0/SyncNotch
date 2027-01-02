@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import Combine
+import Carbon
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -24,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// v2.5.0 — 권한 없는 내장 타이머/스톱워치 + 시계(Clock.app) 타이머·스톱워치 감시.
     let timer = BuiltInTimerStore()
     let clockApp = ClockAppMonitor()
+    /// v2.5.5 — 키보드 입력 소스(한/영) 전환 감시 (권한 0 · Carbon TIS).
+    let inputSourceMonitor = InputSourceMonitor()
 
     private var statusBar: StatusBarController?
     private var settingsWindow: SettingsWindowController?
@@ -44,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ForceTouchMonitor.shared.start()
         // v2.5.4 — 강한 트랙패드 햅틱(MultitouchSupport Force Touch 액추에이터) 설정 반영
         StrongHapticEngine.shared.configure(enabled: settings.strongHapticsEnabled, strength: settings.hapticStrength)
+        // v2.5.5 — 키보드 입력 소스(한/영)가 실제로 바뀔 때만 노치에 잠깐 표시한다(첫 상태는 무시).
+        inputSourceMonitor.onChange = { [weak self] label in
+            self?.notch.showInputSource(label: label)
+        }
+        inputSourceMonitor.setEnabled(settings.showInputSourceIndicator)
         liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
@@ -127,14 +135,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 6) Combine 연결
         bind()
 
-        settingsWindow?.show()
-        AppLogger.shared.log("SyncNotch \(Constants.appVersion) 시작")
+        // v2.5.5 — 로그인 시 자동 실행으로 켜졌으면 아무 창도 올리지 않는다(노치·엔진·리스너만 조용히 시작).
+        // Finder·Spotlight·Dock으로 직접 켰을 때만 설정 창을 띄운다.
+        if launchedAtLogin {
+            AppLogger.shared.log("SyncNotch \(Constants.appVersion) 시작 (로그인 자동 실행 — 창 없이)")
+        } else {
+            settingsWindow?.show()
+            AppLogger.shared.log("SyncNotch \(Constants.appVersion) 시작")
+        }
 
         // v2.3: 앱이 켜질 때 새 버전을 조용히 한 번 확인 (설정 토글, 기본 켬)
         updates.autoCheckOnLaunchIfEnabled()
     }
 
     private func bind() {
+        // v2.5.5 — 한/영 입력 소스 표시 토글 → 감시 시작·중지
+        settings.$showInputSourceIndicator.dropFirst().receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in self?.inputSourceMonitor.setEnabled(on) }
+        }.store(in: &cancellables)
+
         // 음량·밝기 HUD → 별도 팝업 창이 아니라 노치 알약 자체가 넓어지며 보여 준다.
         system.$hudToast.receive(on: RunLoop.main).sink { [weak self] toast in
             Task { @MainActor [weak self] in
@@ -222,6 +241,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - 앱 수명
 
+    /// v2.5.5 — 로그인 자동 실행으로 켜졌는지 판별한다.
+    /// 1) LaunchAgent plist가 넘기는 `--launched-at-login` 인자.
+    /// 2) 시스템 로그인 항목(SMAppService 등)으로 켜지면 AppleEvent `kAEOpenApplication`의
+    ///    `keyAEPropData`가 `keyAELaunchedAsLogInItem`로 온다.
+    private var launchedAtLogin: Bool {
+        if CommandLine.arguments.contains(LaunchAgentSupport.launchedAtLoginArgument) { return true }
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        return event.eventID == kAEOpenApplication
+            && event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
     }
@@ -247,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lockCard.shutdown()
         notch.shutdown()
         StrongHapticEngine.shared.shutdown()
+        inputSourceMonitor.stop()
         statusBar?.setVisible(false)
     }
 

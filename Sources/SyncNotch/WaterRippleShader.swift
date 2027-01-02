@@ -10,6 +10,9 @@ import CoreGraphics
 /// - v2.4.0: 기본 굴절 변위를 v2.3.3의 약 2.4배로 키우고, 강도(`strength` 0.2…2.0, 기본 1.2)를
 ///   셰이더 인자로 넘겨 설정 슬라이더로 조절할 수 있다.
 /// - v2.4.4: 최대 변위가 64pt로 커져 `maxSampleOffset`을 72×72pt로 넓혔다(진주빛 유리 스페큘러 림 + 크로마틱 분산 2.6pt).
+/// - v2.5.5: 그림자·무거운 흰 테두리 없이 **진짜 픽셀 색 굴절** — 파문 밴드(~52pt) 전체에서 UV를 최대로
+///   약 31pt(기본 1.2) 밀고, R/G/B를 각각 변위×1.18 / ×1.00 / ×0.82 위치에서 샘플하는 프리즘 분산을 한다.
+///   `maxSampleOffset` 72pt는 60pt × 1.18 = 70.8pt를 담을 수 있어 그대로 72×72pt다.
 /// - `default.metallib`이 번들에 없거나(비정상 실행 환경) 좌표가 아직 준비되지 않았으면 `nil`을 돌려주고,
 ///   화면은 효과 없이 원본 배경을 그대로 그린다 — 앱이 크래시하지 않는다.
 enum WaterRippleShader {
@@ -17,7 +20,7 @@ enum WaterRippleShader {
     static let functionName = "syncnotchWaterRipple"
     /// 파문 하나의 수명(초) — `LiveWallpaperRippleModel`의 drop.duration과 같다.
     static let lifetime: Double = 1.65
-    /// 셰이더가 원본 레이어에서 최대 ±64pt까지 샘플하므로 그보다 조금 넉넉한 경계 여유 (v2.4.4: 62 → 72).
+    /// 셰이더가 원본 레이어에서 최대 ±70.8pt(클램프 60pt × 분산 1.18)까지 샘플하므로 그보다 조금 넉넉한 경계 여유 (v2.5.5: 72 유지).
     static let maxSampleOffset = CGSize(width: 72, height: 72)
     /// 앨범 표지 모서리 반경 — 라이브 가사 바탕화면의 앨범 클립 모양(26pt)과 같다.
     static let albumCornerRadius: Double = 26

@@ -65,6 +65,10 @@ final class SettingsStore: ObservableObject {
     @Published var wallpaperRippleEnabled: Bool { didSet { defaults.set(wallpaperRippleEnabled, forKey: SettingsKey.wallpaperRippleEnabled) } }
     /// 물결 왜곡 강도 (0.2…2.0, 기본 1.2 — v2.4.0).
     @Published var wallpaperRippleStrength: Double { didSet { defaults.set(wallpaperRippleStrength, forKey: SettingsKey.wallpaperRippleStrength) } }
+    /// 흐르는 색 메시 색감 — 앨범 색 다채롭게(기본) / 오로라·보색 확장 (v2.5.5).
+    @Published var wallpaperMeshRichness: WallpaperMeshRichness { didSet { defaults.set(wallpaperMeshRichness.rawValue, forKey: SettingsKey.wallpaperMeshRichness) } }
+    /// 키보드 입력 소스(한/영) 전환을 노치에 잠깐 표시할지 (v2.5.5 — 기본 켜짐).
+    @Published var showInputSourceIndicator: Bool { didSet { defaults.set(showInputSourceIndicator, forKey: SettingsKey.showInputSourceIndicator) } }
     /// 시계(Clock.app) 타이머·스톱워치 연동 (v2.5.0 — 기본 켜짐).
     @Published var clockAppSyncEnabled: Bool { didSet { defaults.set(clockAppSyncEnabled, forKey: SettingsKey.clockAppSyncEnabled) } }
     /// 내장 타이머 종료 로컬 알림 (v2.5.0 — 기본 켜짐).
@@ -122,6 +126,8 @@ final class SettingsStore: ObservableObject {
         wallpaperMotionEnabled = defaults.object(forKey: SettingsKey.wallpaperMotionEnabled) as? Bool ?? true
         wallpaperRippleEnabled = defaults.object(forKey: SettingsKey.wallpaperRippleEnabled) as? Bool ?? true
         wallpaperRippleStrength = min(2.0, max(0.2, defaults.object(forKey: SettingsKey.wallpaperRippleStrength) as? Double ?? 1.2))
+        wallpaperMeshRichness = WallpaperMeshRichness(rawValue: defaults.string(forKey: SettingsKey.wallpaperMeshRichness) ?? "") ?? .album
+        showInputSourceIndicator = defaults.object(forKey: SettingsKey.showInputSourceIndicator) as? Bool ?? true
         clockAppSyncEnabled = defaults.object(forKey: SettingsKey.clockAppSyncEnabled) as? Bool ?? true
         timerNotificationEnabled = defaults.object(forKey: SettingsKey.timerNotificationEnabled) as? Bool ?? true
         timerChimeEnabled = defaults.object(forKey: SettingsKey.timerChimeEnabled) as? Bool ?? true

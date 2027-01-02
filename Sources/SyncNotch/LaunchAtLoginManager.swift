@@ -4,6 +4,9 @@ import ServiceManagement
 
 /// ~/Library/LaunchAgents/com.chojab.syncnotch.plist 방식 (서명 없는 ad-hoc 빌드에서도 확실히 동작).
 final class LaunchAgentSupport {
+    /// v2.5.5 — 로그인 자동 실행으로 켜졌음을 앱에 알려 주는 인자. 이 인자가 있으면 설정 창을 열지 않는다.
+    static let launchedAtLoginArgument = "--launched-at-login"
+
     let label: String
 
     init(label: String) {
@@ -28,7 +31,7 @@ final class LaunchAgentSupport {
     private func plistData(executable: String) -> Data? {
         let plist: [String: Any] = [
             "Label": label,
-            "ProgramArguments": [executable],
+            "ProgramArguments": [executable, Self.launchedAtLoginArgument],
             "RunAtLoad": true,
             "ProcessType": "Interactive",
             "LimitLoadToSessionType": "Aqua"
@@ -36,16 +39,25 @@ final class LaunchAgentSupport {
         return try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }
 
-    func registeredExecutablePath() -> String? {
+    private func registeredArguments() -> [String] {
         guard let data = try? Data(contentsOf: plistURL),
               let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
-              let args = plist["ProgramArguments"] as? [String] else { return nil }
-        return args.first
+              let args = plist["ProgramArguments"] as? [String] else { return [] }
+        return args
     }
 
-    /// 앱 위치가 바뀌었으면 plist만 조용히 갱신 (bootstrap은 하지 않음).
+    func registeredExecutablePath() -> String? {
+        registeredArguments().first
+    }
+
+    /// 앱 위치가 바뀌었으면 plist를 조용히 갱신 (bootstrap은 하지 않음).
+    /// v2.5.5 — 예전 버전이 만든 plist에 `--launched-at-login` 인자가 없으면 그것도 같이 고친다.
     func repairPathIfNeeded() {
-        guard isEnabled, let current = registeredExecutablePath(), current != executablePath else { return }
+        guard isEnabled else { return }
+        let args = registeredArguments()
+        let pathChanged = args.first != executablePath
+        let flagMissing = !args.contains(Self.launchedAtLoginArgument)
+        guard pathChanged || flagMissing else { return }
         guard let data = plistData(executable: executablePath) else { return }
         try? data.write(to: plistURL, options: .atomic)
     }

@@ -687,6 +687,21 @@ struct WallpaperSectionView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 SettingsNoteText(settings.wallpaperBackgroundStyle.detail)
+                if settings.wallpaperBackgroundStyle == .fluidMesh {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("색 메시 색감")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                        Picker("", selection: $settings.wallpaperMeshRichness) {
+                            ForEach(WallpaperMeshRichness.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        SettingsNoteText(settings.wallpaperMeshRichness.detail)
+                    }
+                }
                 SettingsToggleRow(
                     title: "흐르는 색 메시 움직임 (기본 켜짐)",
                     subtitle: "앨범 표지에서 뽑은 5가지 색(대표색 · 위 · 아래 · 왼쪽 · 오른쪽)이 큰 물방울처럼 천천히 소용돌이치며 뒤섞여 흐르는 색 메시 배경이에요. 끄면 지금 색 배치 그대로 멈춰요(정적).",
@@ -805,6 +820,12 @@ struct GeneralSectionView: View {
                 SettingsToggleRow(title: "메뉴 막대 아이콘 표시", subtitle: "기본은 꺼짐 — SyncNotch는 Dock과 이 설정 창이 있는 일반 앱으로 동작해요. 켜면 메뉴 막대에서도 빠르게 켜고 끌 수 있어요.", isOn: $settings.menuBarIcon)
                 SettingsToggleRow(title: "노치 표시", subtitle: "맥북 노치 앱 자체를 보여 주거나 완전히 숨겨요.", isOn: $settings.showNotch)
                 SettingsToggleRow(title: "호버하면 펼치기", subtitle: "노치에 마우스를 올리면 다이나믹 아일랜드처럼 펼쳐져요.", isOn: $settings.expandOnHover)
+                // v2.5.5 — 키보드 입력 소스(한/영) 전환을 노치에 잠깐 표시 (권한 0 · Carbon TIS)
+                SettingsToggleRow(
+                    title: "키보드 입력 소스(한/영) 표시 (기본 켜짐)",
+                    subtitle: "한/영 키로 입력 소스를 바꾸면 노치 알약이 약 1.1초 동안 노치 높이 그대로 넓어져, 왼쪽엔 하늘빛 지구본(globe) · 오른쪽엔 짧은 이름(두벌 · ABC)을 보여 줘요. 권한이 전혀 필요 없고, 앱을 켤 때의 첫 이벤트는 무시하고 실제로 바뀔 때만 반짝여요.",
+                    isOn: $settings.showInputSourceIndicator
+                )
                 // v2.5.2 — 노치 상단 이음새: 부드러운 역라운드(기본) ↔ 기존 직각
                 VStack(alignment: .leading, spacing: 8) {
                     Text("노치 상단 이음새")

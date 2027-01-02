@@ -26,6 +26,27 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🌈 v2.5.5 — 다채로운 블렌딩 색 메시 + 진짜 색 굴절 물결 + 회색 팔레트·기본 HUD·지문 오탐·한/영 표시
+
+1. **다채로운 블렌딩 색 메시 (`FluidMeshBackground` · `WallpaperMeshRichness`)** (`LiveLyricsWallpaperController.swift` · `Models.swift` · `SettingsStore.swift` · `Constants.swift` · `SettingsSections.swift`)
+   - 큰 `0.57~0.66` normal 블롭 5개(서로 덮어쓰기)를 **작고 진한 보석 방울 8개(`radiusScale 0.31…0.48`, `alpha 0.62…0.78`)**로 바꾸고 Canvas의 **진짜 블렌드 모드**로 섞어요 — 깊은 바탕 3개(`normal`) + 빛나는 강조 5개(`screen` / `plusLighter`). 채도 부스트 `1.15 → 1.34`(색이 있는 색에만), 밝기 바닥 `0.16 → 0.22`.
+   - 설정 → 배경화면 → **색 메시 색감**: **`앨범 색 다채롭게`(기본)** 은 표지 색 그대로, **`오로라·보색 확장`** 은 앨범의 지배 색상(H)에서 아날로그 ±28°·삼각/보색 +110° / −70° 리본 색을 합성해 단색·두 색 표지도 여러 빛깔 오로라 띠로 피어나요.
+   - **“앨범에는 보라+회색이 있는데 배경은 보라뿐” 수정** (`AlbumPalette.swift` `meshPalette`): 채도 낮은 픽셀(회색·실버·차콜·크림)을 버리지 않고 밝기 3단계 **중성 버킷**에 면적으로 쌓아, 중성 영역이 12% 이상이면 5색 중 **1~2자리를 중성색 몫으로 예약**해요. `vivid()`는 `s ≥ 0.16`인 색에만 채도를 부스트하고 **중성색은 낮은 채도를 그대로 지켜** 미스트 실버그레이로 빛나요(보라로 물들지 않음).
+2. **진짜 픽셀 색 굴절 · 프리즘 분산 물결 (`WaterRipple.metal`)** — “왜곡이 그림자만 있는 게 아니라 진짜로 색깔이 왜곡되면 좋겠음”
+   - 그림자·무거운 흰 테두리(스페큘러 림 0.22)를 **전부 제거**하고, 확장하는 파문 밴드(**링 폭 ~52pt**) 전체에서 UV를 실제로 밀어내요: `disp = normal × sin(phase) × band × 26pt × strength` (기본 1.2에서 최대 약 31pt).
+   - **RGB 크로마틱 분산**: R은 `disp × 1.18`, G는 `disp × 1.00`, B는 `disp × 0.82` 위치에서 샘플 → 파문 가장자리에 무지개빛 색 분산. 샘플 좌표는 화면 안으로 클램프해 검은 테두리 없음. 스페큘러는 **≤ 0.04**의 아주 옅은 유리 광택만, 밝기를 깎는 항은 0.
+   - CI 워크플로에 **`default.metallib` · `syncnotchWaterRipple` MTLB 검증** 단계를 추가했어요.
+3. **잠금하자마자 가짜 “지문 틀림” 완전 차단** (`LockScreenManager.swift`)
+   - 잠금 직후 유예 **1.5 → 3.0초**, 로그 줄에 찍힌 시각이 `잠금 시작 + 1.0초`보다 이르면 무시, `/usr/bin/log stream` 감시를 잠금 **1.8초 뒤에 시작**(해제 즉시 취소). Touch ID 전원 버튼으로 잠글 때 0.5~2.5초 뒤에 찍히는 `APEventTouchIDNoMatch`를 아예 듣지 않아요.
+4. **`기본` HUD 상단 들뜸 수정** (`NotchStyle.swift` `PillSilhouette` · `NotchRootView.swift`)
+   - 검은 알약을 이제 **절대 변하지 않는 패널 캔버스(`fixedPanelFrame`) 위에** 그리고, `width · height · bottomRadius · topEarRadius`만 `animatableData`로 보간해 **경로만** 애니메이션해요. 알약 윗변은 항상 `rect.minY`(화면 맨 위)에 못 박혀 있어 표준 HUD 높이 스프링의 모든 프레임에서 들뜨지 않아요. 보조 알약 내용의 등장 스케일도 `anchor: .top`으로 고정.
+5. **자동 실행(로그인) 시 아무 창도 열지 않음** (`AppDelegate.swift` · `LaunchAtLoginManager.swift`)
+   - LaunchAgent plist가 `--launched-at-login` 인자를 넘기고, `kAEOpenApplication` + `keyAELaunchedAsLogInItem` AppleEvent도 감지해요. 로그인 자동 실행이면 설정 창 없이 노치·엔진·리스너만 조용히 시작하고, Finder·Spotlight·Dock으로 직접 열 때만 설정 창을 보여 줘요.
+6. **키보드 입력 소스(한/영) 노치 반짝 표시** (`InputSourceMonitor.swift` · `NotchRootView.swift` `InputSourceNotchView` · `NotchController.swift` `PillAux.inputSource`)
+   - `kTISNotifySelectedKeyboardInputSourceChanged`(Carbon, 권한 0)를 듣고 실제로 바뀔 때만 약 **1.1초** 노치 높이 그대로 넓어져요 — 왼쪽 하늘빛 `globe`, 오른쪽 흰색 12pt semibold **`두벌` / `세벌` / `ABC`**. 설정 → 일반 → 토글(기본 켜짐, 첫 상태 이벤트는 무시).
+
+---
+
 ## 💥 v2.5.4 — 강한 트랙패드 햅틱(물리 강도 1.0) + 펼침 모션 블러 7.5pt
 
 1. **강한 트랙패드 햅틱** (`StrongHapticEngine.swift` · `SettingsStore.swift` · `Constants.swift` · `NotchController.swift` · `NotchStyle.swift` · `LockScreenNowPlayingView.swift` — "햅틱 더 세게")

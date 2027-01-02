@@ -143,6 +143,8 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     let breathClock = AmbientBreathClock()
     /// v2.4.0 — 배경 스타일 (기본 흐르는 색 메시).
     @Published var backgroundStyle: WallpaperBackgroundStyle = .fluidMesh
+    /// v2.5.5 — 흐르는 색 메시 색감 — 앨범 색 다채롭게(album, 기본) / 오로라·보색 확장(aurora).
+    @Published var meshRichness: WallpaperMeshRichness = .album
     /// v2.4.0 — 흐르는 색 메시 움직임 ON/OFF (기본 켜짐). 끄면 그 자리에서 멈춘다.
     @Published var motionEnabled: Bool = true
     /// v2.4.0 — 물방울 물결 왜곡 ON/OFF (기본 켜짐).
@@ -219,9 +221,18 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
         // v2.4.0 — 바탕화면 배경 옵션(색 메시 / 블러 표지 · 움직임 · 물결 왜곡 · 강도)을 모델에 연결
         model.backgroundStyle = settings.wallpaperBackgroundStyle
+        model.meshRichness = settings.wallpaperMeshRichness
         model.motionEnabled = settings.wallpaperMotionEnabled
         model.rippleEnabled = settings.wallpaperRippleEnabled
         model.rippleStrength = min(2.0, max(0.2, settings.wallpaperRippleStrength))
+
+        // v2.5.5 — 흐르는 색 메시 색감(앨범 색 다채롭게 ↔ 오로라·보색 확장) 변경 → 배경에 바로 반영
+        settings.$wallpaperMeshRichness.receive(on: RunLoop.main).sink { [weak self] mode in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.model.meshRichness != mode { self.model.meshRichness = mode }
+            }
+        }.store(in: &cancellables)
 
         settings.$wallpaperBackgroundStyle.receive(on: RunLoop.main).sink { [weak self] style in
             Task { @MainActor [weak self] in
@@ -1091,14 +1102,16 @@ private struct AmbientWallpaperBackground: View {
         Group {
             if model.backgroundStyle == .fluidMesh {
                 rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
-                                                   size: viewSize, animating: motionAnimating))
+                                                   size: viewSize, animating: motionAnimating,
+                                                   richness: model.meshRichness))
             } else if let bg = model.ambientImage {
                 rippleApplied(BreathingAmbientImage(image: bg, clock: model.breathClock,
                                                     size: viewSize, animating: motionAnimating))
             } else {
                 // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
                 rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
-                                                   size: viewSize, animating: motionAnimating))
+                                                   size: viewSize, animating: motionAnimating,
+                                                   richness: model.meshRichness))
             }
         }
     }
@@ -1150,81 +1163,159 @@ private struct BreathingAmbientImage: View {
     }
 }
 
-/// v2.4.4 — 앨범 표지에서 뽑은 5색(예: 《전설》의 노랑 + 파랑)이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**.
-/// - 정적인 블러 사진이 아니라 색들이 살아 움직인다 — Canvas 한 장에 5개의 큰 방사형 그라데이션 블롭이
-///   서로 다른 궤도·속도로 돌며 경계 없이 섞인다.
-/// - v2.4.4: `Timer`를 체제거하고 `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가
-///   매 VSync 프레임 `FluidMeshClock.phase(at:)`를 진행시킨다 — 120Hz ProMotion에서 정확한 2:1(60fps)이라
-///   프레임 페이싱 저더가 없다. 멈춰 있으면 TimelineView가 paused라 0 fps다.
-/// - v2.4.4: 클록 속도 0.21 → 0.50 rad/s(약 2.4배) + 궤도·반경 확장으로 색들이 활발하게 교차·소용돌이친다.
-/// - v2.4.1: 표지에서 뽑은 서로 다른 5색이 한 색에 묻히지 않도록 채도를 살짝 올리고(×1.15),
-///   블롭 코어 불투명도·정지점을 올려 색 띠가 또렷하게 겹쳐 흐르게 했다.
+/// v2.5.5 — 앨범 표지에서 뽑은 색(보라·회색 포함)이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**.
+/// - **8개의 작고 진한 보석 방울**: 깊은 바탕 3개(`normal`) + 빛나는 강조 5개(`screen` / `plusLighter`).
+///   예전에는 큰 `0.57~0.66` 블롭 5개가 모두 `normal` 알파로 서로 위에 덧칠해져 뒤의 블롭이 앞을 덮어 버렸다.
+///   이제 Canvas의 **진짜 블렌드 모드**로 색이 섞이고 빛난다(반지름 0.31…0.48 · 알파 0.62…0.78).
+/// - **v2.5.5 채도 부스트는 색이 있는 색에만**: `s ≥ 0.16` 인 색은 채도 ×1.34, 회색·실버·차콜·크림 같은
+///   중성색(`s < 0.16`)은 채도를 지켜 미스트 실버그레이로 빛난다(보라로 물들지 않음). 밝기 바닥은 0.22.
+/// - **v2.5.5 `meshRichness`**: `album`(기본)은 표지에서 뽑은 색 그대로, `aurora`는 앨범의 지배 색상(H)에서
+///   아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색을 합성해 단색·두 색 표지도 여러 빛깔의 오로라 띠로 피어난다.
+/// - v2.4.4: `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가 매 VSync 프레임
+///   `FluidMeshClock.phase(at:)`를 진행시킨다 — 120Hz ProMotion에서 정확히 2:1(60fps). 멈춰 있으면 0 fps.
 private struct FluidMeshBackground: View {
     let colors: [Color]
     let clock: FluidMeshClock
     let size: CGSize
     let animating: Bool
+    /// v2.5.5 — 색감 모드 (앨범 색 다채롭게 / 오로라·보색 확장).
+    var richness: WallpaperMeshRichness = .album
 
-    // v2.4.4 — "더 활발하게": 궤도 반경을 넓혀 5색이 화면 가장자리 가까이까지 헤엄쳐 다니고,
-    // 클록 속도(×2.4)와 함께 색들이 서로 교차하며 활발히 소용돌이친다.
-    private static let orbitX: [CGFloat] = [0.43, 0.47, 0.41, 0.48, 0.44]
-    private static let orbitY: [CGFloat] = [0.36, 0.41, 0.43, 0.34, 0.39]
-    private static let speed: [Double] = [1.00, -0.80, 0.64, -0.90, 0.72]
-    private static let radiusScale: [CGFloat] = [0.66, 0.59, 0.62, 0.57, 0.60]
-    private static let alpha: [Double] = [0.96, 0.90, 0.88, 0.85, 0.86]
-    /// 색 메시 전용 채도 부스트(×1.15, 1.0으로 클램프) — 어두운 배경 위에서도 색이 죽지 않는다.
-    private static let saturationBoost: CGFloat = 1.15
+    // v2.5.5 — 8개의 작고 진한 보석 방울: 0…2 = 깊은 바탕(anchor, normal) · 3…7 = 빛나는 강조(accent, screen/plusLighter)
+    private static let blobCount = 8
+    private static let orbitX: [CGFloat] = [0.34, 0.40, 0.36, 0.44, 0.41, 0.38, 0.43, 0.37]
+    private static let orbitY: [CGFloat] = [0.27, 0.33, 0.34, 0.30, 0.35, 0.31, 0.26, 0.36]
+    private static let speed: [Double] = [0.92, -0.74, 0.58, -0.84, 0.68, -0.62, 0.78, -0.70]
+    private static let radiusScale: [CGFloat] = [0.48, 0.44, 0.40, 0.36, 0.34, 0.33, 0.32, 0.31]
+    private static let alpha: [Double] = [0.78, 0.74, 0.70, 0.70, 0.68, 0.66, 0.64, 0.62]
+    /// 깊은 바탕 3개는 normal, 빛나는 강조 5개는 screen / plusLighter 로 진짜 섞고 빛난다.
+    private static let blend: [GraphicsContext.BlendMode] = [.normal, .normal, .normal, .plusLighter, .screen, .screen, .plusLighter, .screen]
+    /// v2.5.5 — 색 메시 전용 채도 부스트(×1.34 — 색이 있는 색에만 적용).
+    private static let saturationBoost: CGFloat = 1.34
+    /// v2.5.5 — 이 채도 미만은 중성색(회색·실버·차콜·크림)으로 보고 채도를 부풀리지 않는다.
+    private static let neutralSaturationThreshold: CGFloat = 0.16
+    /// v2.5.5 — 밝기 바닥(어두운 파랑·보라도 또렷하게 빛나도록).
+    private static let brightnessFloor: CGFloat = 0.22
+    /// v2.5.5 — 오로라 모드 합성 각도(도): 아날로그 ±28°, 삼각·보색 +110° / −70°.
+    private static let auroraAnalogous: [Double] = [28, -28, 110, -70]
 
-    private func color(at index: Int) -> Color {
+    /// 표지에서 뽑은 원본 색(가공 전).
+    private func raw(_ index: Int) -> Color {
         guard !colors.isEmpty else { return Color(hexValue: 0x2A2A44) }
-        return Self.vivid(colors[index % colors.count])
+        return colors[index % colors.count]
     }
 
-    /// `Color`를 sRGB HSB로 바꿔 채도만 살짝 올린다(밝기는 최소 0.16 보장).
-    private static func vivid(_ color: Color) -> Color {
+    /// `Color`를 sRGB HSB로 바꿔 **색이 있는 색만** 채도를 올린다(×1.34).
+    /// - 중성색(`s < 0.16`)은 원래의 은은한 색조·낮은 채도를 그대로 두고 밝기만 최소 0.22로 올린다 —
+    ///   보라+회색 표지에서 회색이 보라로 물들지 않고 미스트 실버그레이로 빛난다.
+    private static func vivid(_ color: Color, brighten: CGFloat = 1.0) -> Color {
         guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return color }
         var h: CGFloat = 0
         var s: CGFloat = 0
         var b: CGFloat = 0
         var a: CGFloat = 0
         rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if s < neutralSaturationThreshold {
+            let liftedB = min(1.0, max(brightnessFloor, b * brighten))
+            return Color(hue: Double(h), saturation: Double(s), brightness: Double(liftedB), opacity: Double(a))
+        }
         let boostedS = min(1.0, max(0.0, s * saturationBoost))
-        let boostedB = min(1.0, max(0.16, b * 1.03))
-        return Color(hue: Double(h), saturation: Double(boostedS), brightness: Double(boostedB), opacity: Double(a))
+        let liftedB = min(1.0, max(brightnessFloor, b * 1.04 * brighten))
+        return Color(hue: Double(h), saturation: Double(boostedS), brightness: Double(liftedB), opacity: Double(a))
+    }
+
+    /// 지금 모드의 8방울 색 팔레트 (앞 3개 = 바탕 anchor, 뒤 5개 = 강조 accent).
+    private var palette: [Color] {
+        let base: [Color] = (0..<5).map { Self.vivid(raw($0)) }
+        let anchors: [Color] = [base[0], base[1], base[2]]
+        let accents: [Color]
+        switch richness {
+        case .album:
+            accents = [
+                Self.vivid(raw(3), brighten: 1.10),
+                Self.vivid(raw(4), brighten: 1.10),
+                Self.vivid(raw(0), brighten: 1.14),
+                Self.vivid(raw(3), brighten: 1.16),
+                Self.vivid(raw(4), brighten: 1.16)
+            ]
+        case .aurora:
+            accents = auroraAccents(from: base)
+        }
+        return anchors + accents
+    }
+
+    /// v2.5.5 — 오로라 모드: 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색 4개를
+    /// 합성하고, 남는 1자리에는 앨범 색(4번째)을 밝혀 넣는다. 회색뿐인 표지도 기본 보라로 폴백해 피어난다.
+    private func auroraAccents(from base: [Color]) -> [Color] {
+        var best: (h: CGFloat, s: CGFloat, b: CGFloat) = (0.72, 0.72, 0.86)
+        var bestScore: CGFloat = -1
+        for c in base {
+            guard let rgb = NSColor(c).usingColorSpace(.sRGB) else { continue }
+            var h: CGFloat = 0
+            var s: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
+            rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            if s < Self.neutralSaturationThreshold { continue }
+            let score = s * b
+            if score > bestScore { bestScore = score; best = (h, s, b) }
+        }
+        if bestScore < 0 { best = (0.72, 0.72, 0.86) }
+        let dominantHue = best.h
+        let dominantSat = min(1.0, max(0.55, best.s))
+        let dominantBri = min(1.0, max(0.60, best.b))
+        func ribbon(_ degrees: Double, _ satMul: CGFloat, _ briMul: CGFloat) -> Color {
+            let rawHue = dominantHue + CGFloat(degrees) / 360.0
+            let hue = ((rawHue.truncatingRemainder(dividingBy: 1.0)) + 1.0).truncatingRemainder(dividingBy: 1.0)
+            return Color(hue: Double(hue),
+                         saturation: Double(min(1.0, dominantSat * satMul)),
+                         brightness: Double(min(1.0, max(Self.brightnessFloor, dominantBri * briMul))),
+                         opacity: 1)
+        }
+        return [
+            ribbon(Self.auroraAnalogous[2], 0.95, 1.06),  // 삼각 +110°
+            ribbon(Self.auroraAnalogous[3], 0.95, 1.04),  // 삼각 −70° (보색 쪽)
+            ribbon(Self.auroraAnalogous[0], 1.00, 1.08),  // 아날로그 +28°
+            ribbon(Self.auroraAnalogous[1], 1.00, 1.04),  // 아날로그 −28°
+            Self.vivid(raw(3), brighten: 1.14)            // 앨범 색
+        ]
     }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating)) { timeline in
             let phase = clock.phase(at: timeline.date.timeIntervalSinceReferenceDate)
+            let blobs = palette
             Canvas { context, canvasSize in
                 let full = Path(CGRect(origin: .zero, size: canvasSize))
-                // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색)
+                // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색) — normal
+                context.blendMode = .normal
                 context.fill(full, with: .linearGradient(
-                    Gradient(colors: [color(at: 1), color(at: 2), color(at: 0)]),
+                    Gradient(colors: [blobs[1], blobs[2], blobs[0]]),
                     startPoint: .zero,
                     endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
-                // 2) 큰 컬러 블롭 5개가 서로 다른 궤도·속도로 활발하게 소용돌이치며 색을 섞는다
+                // 2) 작고 진한 보석 방울 8개가 서로 다른 궤도·속도로 소용돌이치며 블렌드 모드로 진짜 섞이고 빛난다
                 let maxSide = max(canvasSize.width, canvasSize.height)
-                for i in 0..<5 {
+                for i in 0..<Self.blobCount {
+                    let c = blobs[i % blobs.count]
                     let a = phase * Self.speed[i] + Double(i) * 1.37
                     let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * Self.orbitX[i]
                     let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * Self.orbitY[i]
-                    let breathe = 1.0 + 0.10 * sin(phase * 0.8 + Double(i) * 1.1)
+                    let breathe = 1.0 + 0.10 * sin(phase * 0.9 + Double(i) * 1.1)
                     let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
-                    let c = color(at: i)
                     let blobAlpha = Self.alpha[i]
-                    // v2.4.1 — 코어를 더 진하고 또렷하게, 가장자리는 부드럽게(색 띠가 서로 겹쳐 흐른다)
                     let gradient = Gradient(stops: [
                         .init(color: c.opacity(blobAlpha), location: 0.0),
                         .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
                         .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
                         .init(color: c.opacity(0.0), location: 1.0)
                     ])
+                    context.blendMode = Self.blend[i]
                     context.fill(full, with: .radialGradient(gradient,
                                                              center: CGPoint(x: cx, y: cy),
                                                              startRadius: 0,
                                                              endRadius: radius))
                 }
+                context.blendMode = .normal
             }
             .frame(width: size.width, height: size.height)
         }

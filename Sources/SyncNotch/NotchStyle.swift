@@ -168,6 +168,48 @@ struct CompactNotchShape: Shape {
     }
 }
 
+// MARK: - v2.5.5 고정 캔버스 알약 실루엣 (상단 들뜸 방지)
+
+/// v2.5.5 — **절대 변하지 않는 패널 캔버스(rect)** 위에서 꼭대기를 `rect.minY`(화면 맨 위)에 못 박고
+/// 그리는 노치 알약 실루엣. `width · height · bottomRadius · topEarRadius`를 `animatableData`로 보간해
+/// 경로만 바꾸므로, 높이 스프링이 도는 모든 프레임에서 검은 알약 윗변이 화면 맨 위에 그대로 붙어 있다.
+/// - 예전에는 `CompactNotchShape`를 `width × height` 프레임에 얹고 그 프레임 높이를 스프링으로 애니메이션했다.
+///   표준 HUD처럼 높이가 바뀌는 순간 프레임·마스크·배경 레이어가 따로 보간되며 알약 윗변이 1~2프레임
+///   아래로 처져 “상단 들뜸”으로 보였다. 이제 사각형 rect는 상수이고 경로만 애니메이션된다.
+struct PillSilhouette: Shape {
+    var width: CGFloat
+    var height: CGFloat
+    var bottomRadius: CGFloat
+    var topEarRadius: CGFloat
+    var roundTop: Bool = false
+
+    private var effectiveEar: CGFloat { roundTop ? 0 : max(0, topEarRadius) }
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(width, height), AnimatablePair(bottomRadius, topEarRadius)) }
+        set {
+            width = newValue.first.first
+            height = newValue.first.second
+            bottomRadius = newValue.second.first
+            topEarRadius = newValue.second.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let ear = effectiveEar
+        let silhouetteWidth = max(1, width + ear * 2)
+        let silhouetteHeight = max(1, height)
+        // 항상 캔버스 윗변(rect.minY)에서 시작하고 가로 가운데 정렬 — 윗변이 움직일 수 없다.
+        let r = CGRect(x: rect.midX - silhouetteWidth / 2, y: rect.minY, width: silhouetteWidth, height: silhouetteHeight)
+        if roundTop {
+            let radius = min(bottomRadius, min(r.width, r.height) / 2)
+            return Path(roundedRect: r, cornerRadius: radius)
+        }
+        return NotchSilhouettePath.path(in: r, bottomRadius: bottomRadius,
+                                        topEarRadius: ear, circularBottom: true)
+    }
+}
+
 /// 펼친 노치: 위는 화면에 flush, 아래 모서리가 크게 둥근 다이나믹 아일랜드 모양.
 /// v2.5.2 — `topEarRadius > 0`이면 위 좌우 모서리가 바깥 위쪽으로 오목하게 휘는 역라운드 이음새가 된다.
 struct ExpandedNotchShape: Shape {

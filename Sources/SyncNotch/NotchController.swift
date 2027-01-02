@@ -293,6 +293,13 @@ final class NotchController: ObservableObject {
                 if !on, let current = self.aux, case .charging = current { self.dismissAux() }
             }
         }.store(in: &cancellables)
+        // v2.5.5 — 한/영 입력 소스 표시를 끄면 떠 있던 입력 소스 알약도 바로 접는다.
+        settings.$showInputSourceIndicator.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !on, let current = self.aux, case .inputSource = current { self.dismissAux() }
+            }
+        }.store(in: &cancellables)
         engine.$barText.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$isLocked.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$presentation.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
@@ -803,6 +810,12 @@ final class NotchController: ObservableObject {
     func showCharging(_ notice: ChargingNotice) {
         guard let settings = settings, settings.chargingNoticeEnabled else { return }
         presentAux(.charging(notice), duration: Constants.chargingNoticeDuration)
+    }
+
+    /// v2.5.5 — 키보드 입력 소스(한/영) 전환 표시: 노치 높이 그대로 약 1.1초.
+    func showInputSource(label: String) {
+        guard let settings = settings, settings.showInputSourceIndicator else { return }
+        presentAux(.inputSource(label: label), duration: Constants.inputSourceNoticeDuration)
     }
 
     /// 충전 중 배터리 %가 바뀌면 떠 있는 충전 알약만 조용히 갱신한다.

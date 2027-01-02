@@ -172,6 +172,17 @@ extension AlbumPaletteExtractor {
         var binB = [Double](repeating: 0, count: hueBins)
         var binCos = [Double](repeating: 0, count: hueBins)
         var binSin = [Double](repeating: 0, count: hueBins)
+        // v2.5.5 — 중성(저채도) 픽셀 전용 버킷: 0 = 어두운 차콜(v < 0.30) · 1 = 중간 회색(0.30…0.68) · 2 = 밝은 실버·크림(≥ 0.68).
+        // 예전에는 `pow(s, 1.3)` 가중치가 회색·실버·차콜·크림을 통째로 0으로 만들어, 보라+회색 표지에서
+        // 보라가 5색을 독식하고 회색은 배경에 한 번도 나오지 않았다("앨범에 보라색 회색이 있는데 정작 배경은 보라색만 있다").
+        let neutralChromaticThreshold = 0.16
+        var neutralArea = [Double](repeating: 0, count: 3)
+        var neutralW = [Double](repeating: 0, count: 3)
+        var neutralR = [Double](repeating: 0, count: 3)
+        var neutralG = [Double](repeating: 0, count: 3)
+        var neutralB = [Double](repeating: 0, count: 3)
+        var opaqueCount = 0.0
+        var neutralPixels = 0.0
         var lums = [Double]()
         lums.reserveCapacity(w * h)
         var vibrantCount = 0
@@ -182,6 +193,7 @@ extension AlbumPaletteExtractor {
                 lums.append(0)
                 continue
             }
+            opaqueCount += 1
             // premultipliedLast → 알파를 풀어 원래 RGB로
             let inv = 1.0 / max(alpha, 0.001)
             let r = min(1.0, Double(pixels[i]) / 255.0 * inv)
@@ -194,8 +206,22 @@ extension AlbumPaletteExtractor {
             let s = maxc <= 0 ? 0 : d / maxc
             lums.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
 
-            // 검정·흰색·저채도 픽셀은 강조색 계산에서 건너뛴다.
-            if v < 0.16 || v > 0.97 || s < 0.14 { continue }
+            // v2.5.5 — 색이 있는 픽셀(채도 ≥ 0.16)만 24개 색상 버킷으로 보낸다.
+            // 채도가 낮은 픽셀(회색·실버·차콜·크림·검정·흰색)은 버리지 않고 밝기 3단계 중성 버킷에 면적으로 쌓는다.
+            let isChromatic = s >= neutralChromaticThreshold && v >= 0.16 && v <= 0.97
+            if !isChromatic {
+                let bucket: Int
+                if v < 0.30 { bucket = 0 } else if v < 0.68 { bucket = 1 } else { bucket = 2 }
+                // 가중 평균에서 검정에 가까운 픽셀은 덜 반영해, 회색·실버 같은 실제 중간 톤이 버킷 색을 이끌게 한다.
+                let nw = 0.35 + v
+                neutralArea[bucket] += 1
+                neutralW[bucket] += nw
+                neutralR[bucket] += r * nw
+                neutralG[bucket] += g * nw
+                neutralB[bucket] += b * nw
+                neutralPixels += 1
+                continue
+            }
 
             var hue = 0.0
             if d > 0.0001 {
@@ -230,6 +256,30 @@ extension AlbumPaletteExtractor {
         let totalWeight = binW.reduce(0, +)
         let vibrantFraction = Double(vibrantCount) / Double(w * h)
 
+        // v2.5.5 — 중성 영역이 표지의 12% 이상이면 5색 중 1~2자리를 중성색(회색·실버·차콜·크림) 몫으로 예약한다.
+        // 면적 4% 이상이고 밝기가 뚜렷이 다른(Δv ≥ 0.14) 중성 버킷을 면적 순으로 고른다(예: 차콜 + 실버).
+        var neutralPicks: [(r: Double, g: Double, b: Double, h: Double, s: Double, v: Double)] = []
+        if opaqueCount > 0, neutralPixels / opaqueCount >= 0.12 {
+            var neutralCandidates: [(r: Double, g: Double, b: Double, h: Double, s: Double, v: Double, fraction: Double)] = []
+            for bucket in 0..<3 where neutralW[bucket] > 0 {
+                let fraction = neutralArea[bucket] / opaqueCount
+                guard fraction >= 0.04 else { continue }
+                let nr = neutralR[bucket] / neutralW[bucket]
+                let ng = neutralG[bucket] / neutralW[bucket]
+                let nb = neutralB[bucket] / neutralW[bucket]
+                let hsv = hsbComponents((r: nr, g: ng, b: nb))
+                neutralCandidates.append((nr, ng, nb, hsv.h, hsv.s, hsv.v, fraction))
+            }
+            neutralCandidates.sort { $0.fraction > $1.fraction }
+            for cand in neutralCandidates where neutralPicks.count < 2 {
+                if neutralPicks.allSatisfy({ abs($0.v - cand.v) >= 0.14 }) {
+                    neutralPicks.append((cand.r, cand.g, cand.b, cand.h, cand.s, cand.v))
+                }
+            }
+        }
+        // 중성 슬롯이 들어갈 자리만큼 색상 계열 슬롯을 줄인다 (항상 합쳐서 5색).
+        let chromaticSlots = max(1, 5 - neutralPicks.count)
+
         // 흑백 표지(예: wave to earth 《0.1 flaws and all.》) → 중성 회색 톤 5단계.
         if vibrantFraction < 0.06 || totalWeight < 2.0 {
             return grayscaleMeshPalette(fromLuminances: lums)
@@ -256,7 +306,7 @@ extension AlbumPaletteExtractor {
         var used = [Bool](repeating: false, count: candidates.count)
 
         // 1차 — 색상환에서 뚜렷이 떨어진 색만 (Δhue ≥ 36°)
-        for (i, c) in candidates.enumerated() where selected.count < 5 {
+        for (i, c) in candidates.enumerated() where selected.count < chromaticSlots {
             guard c.weight >= totalWeight * 0.02 else { continue }
             if selected.allSatisfy({ hueDistanceDegrees(c.hue, $0.hue) >= 36.0 }) {
                 selected.append(c)
@@ -265,8 +315,8 @@ extension AlbumPaletteExtractor {
         }
 
         // 2차 — 같은 색상 계열이라도 지각적 거리(RGB ≥ 0.22)가 큰 보조 색
-        if selected.count < 5 {
-            for (i, c) in candidates.enumerated() where selected.count < 5 {
+        if selected.count < chromaticSlots {
+            for (i, c) in candidates.enumerated() where selected.count < chromaticSlots {
                 if used[i] || c.weight < totalWeight * 0.008 { continue }
                 if selected.allSatisfy({ rgbDistance(c, $0) >= 0.22 }) {
                     selected.append(c)
@@ -279,11 +329,11 @@ extension AlbumPaletteExtractor {
             return grayscaleMeshPalette(fromLuminances: lums)
         }
 
-        // 3차 — 남는 자리는 밝기·채도 변주로 채워 항상 5색이 서로 다른 블롭이 되게 한다.
+        // 3차 — 남는 자리는 밝기·채도 변주로 채워 항상 서로 다른 블롭이 되게 한다.
         var fills: [(r: Double, g: Double, b: Double, hue: Double)] = selected.map { (r: $0.r, g: $0.g, b: $0.b, hue: $0.hue) }
         let baseCount = fills.count
         var fillStep = 0
-        while fills.count < 5 && fillStep < 40 {
+        while fills.count < chromaticSlots && fillStep < 40 {
             let base = fills[fillStep % baseCount]
             let mode = (fillStep / baseCount) % 3
             fillStep += 1
@@ -303,19 +353,38 @@ extension AlbumPaletteExtractor {
                 fills.append((r: variant.r, g: variant.g, b: variant.b, hue: hsv.h))
             }
         }
-        while fills.count < 5 {
+        while fills.count < chromaticSlots {
             fills.append(fills[fills.count % baseCount])
         }
 
         // v2.4.1 — 추출된 색을 살짝만 보정해 어두운 배경 위에서도 색이 살아 있게(대표색은 조금 더).
-        var out: [NSColor] = []
-        out.reserveCapacity(5)
-        for (i, c) in fills.prefix(5).enumerated() {
+        // v2.5.5 — 색이 있는 색만 채도·밝기를 살짝 올리고, 중성색은 실제 은은한 색조·밝기를 그대로 지킨다
+        // (회색이 보라로 물들지 않고 실버·차콜·크림으로 빛나게).
+        var chromaticOut: [NSColor] = []
+        chromaticOut.reserveCapacity(chromaticSlots)
+        for (i, c) in fills.prefix(chromaticSlots).enumerated() {
             let hsv = hsbComponents((r: c.r, g: c.g, b: c.b))
-            let newV = min(1.0, max(0.20, hsv.v * (i == 0 ? 1.14 : 1.08)))
+            let newV = min(1.0, max(0.22, hsv.v * (i == 0 ? 1.14 : 1.08)))
             let newS = min(1.0, max(0.0, hsv.s * (i == 0 ? 1.18 : 1.14)))
             let rgb = rgbComponents(hue: hsv.h, saturation: newS, brightness: newV)
-            out.append(NSColor(srgbRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1))
+            chromaticOut.append(NSColor(srgbRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1))
+        }
+        var neutralOut: [NSColor] = []
+        for n in neutralPicks {
+            let sat = min(n.s, 0.15)
+            let bri = min(0.96, max(0.20, n.v))
+            let rgb = rgbComponents(hue: n.h, saturation: sat, brightness: bri)
+            neutralOut.append(NSColor(srgbRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1))
+        }
+        var out: [NSColor] = chromaticOut
+        for (k, nc) in neutralOut.enumerated() {
+            out.insert(nc, at: min(1 + k, out.count))
+        }
+        while out.count < 5 {
+            out.append(chromaticOut[out.count % max(1, chromaticOut.count)])
+        }
+        while out.count > 5 {
+            out.removeLast()
         }
 
         return AlbumMeshPalette(
