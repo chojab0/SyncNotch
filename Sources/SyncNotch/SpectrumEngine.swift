@@ -1,5 +1,6 @@
 import Foundation
 import QuartzCore
+import CoreGraphics
 import Combine
 
 /// 6밴드 스펙트럼 데이터 소스.
@@ -13,6 +14,14 @@ import Combine
 /// - 일시정지·무음에서 이미 휴지(rest) 상태면 같은 값을 다시 발행하지 않고, 시뮬레이션 타이머는 정착 즉시 멈춘다.
 /// - 일시정지가 4초 넘게 이어지면 ScreenCaptureKit 캡처(SCStream)를 깨끗이 멈추고,
 ///   다시 재생하면 자동으로 조용히 재시작한다.
+///
+/// v2.6.2 — 잠금/해제·잠자기 뒤 실시간 스펙트럼 복구:
+/// - 화면이 잠기거나 잠들면 SCStream을 깨끗이 멈추고 **오류·권한 경고를 띄우지 않는다**.
+/// - `com.apple.screenIsUnlocked` · `didWakeNotification` · `screensDidWakeNotification` 뒤
+///   약 0.8초 안정화 시간을 두고 실시간 캡처를 다시 잡는다.
+/// - 잠금 전환 중 `SCShareableContent`가 빈 디스플레이를 돌려주거나 `SCStream`이 스스로 멈춰도
+///   권한 문제로 단정하지 않고 0.8s → 2.0s → 4.0s 백오프로 다시 시도하며, 복구되면
+///   상태 메시지와 `lastError`를 실시간 모드로 되돌린다.
 @MainActor
 final class SpectrumEngine: ObservableObject {
 
@@ -23,6 +32,10 @@ final class SpectrumEngine: ObservableObject {
     private static let minPublishGap: Double = 1.0 / 26.0
     /// 일시정지 후 이 시간(초)이 지나도 계속 멈춰 있으면 ScreenCaptureKit 캡처를 잠시 멈춘다.
     private static let idleCaptureStopDelay: Double = 4.0
+    /// v2.6.2 — 잠금 해제·잠자기 깨어남 뒤 캡처를 다시 잡기까지의 안정화 지연(초).
+    private static let unlockSettleDelay: Double = 0.8
+    /// v2.6.2 — 일시적 캡처 실패(디스플레이 없음 · SCStream 중단) 자동 재시도 백오프(초). 마지막 값 반복.
+    private static let retryBackoff: [Double] = [0.8, 2.0, 4.0]
 
     @Published private(set) var bars: [Double] = SpectrumEngine.restBars
     @Published private(set) var isRealCapturing = false
@@ -40,22 +53,141 @@ final class SpectrumEngine: ObservableObject {
     private var idleStopWork: DispatchWorkItem?
     private var lastPublishTime: CFTimeInterval = 0
 
+    /// v2.6.2 — 화면 잠금·잠자기 중이라 캡처를 일부러 멈춘 상태(오류 아님).
+    private var systemSuspended = false
+    /// v2.6.2 — 자동 재시도 예약과 백오프 단계.
+    private var retryWork: DispatchWorkItem?
+    private var retryStep = 0
+    /// v2.6.2 — 진행 중인 start()를 무효화하는 세대 번호(잠금·중지가 겹쳐도 늦게 끝난 시작이 되살아나지 않게).
+    private var captureGeneration = 0
+    /// v2.6.2 — 해제/깨우기 알림이 겹쳐도 마지막 한 번만 재시작하도록 하는 세대 번호.
+    private var unlockGeneration = 0
+    /// v2.6.2 — 실제 오디오 밴드가 마지막으로 들어온 시각. 해제 직후 스트림이 살아 있는지 판단한다.
+    private var lastRealBandTime: CFTimeInterval = 0
+    /// v2.6.2 — 이번 세션에서 실시간 캡처가 한 번이라도 성공했는지.
+    /// (`CGPreflightScreenCaptureAccess()`가 권한을 막 부여한 직후 false로 남는 경우가 있어 보조 신호로 쓴다)
+    private var hadRealCapture = false
+    /// v2.6.2 — 잠금/해제·잠자기 알림 토큰.
+    private var distributedTokens: [NSObjectProtocol] = []
+    private var workspaceTokens: [NSObjectProtocol] = []
+
     init() {
         analyzer.onBands = { [weak self] bands in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isRealCapturing, bands.count == 6 else { return }
+                self.lastRealBandTime = CACurrentMediaTime()
                 self.accept(bands)
             }
         }
-        analyzer.onError = { [weak self] message in
+        // v2.6.2 — SCStream이 스스로 멈췄을 때. 잠금 중이면 조용히 기다리고,
+        // 잠금 상태가 아니면 일시적 오류로 보고 백오프 재시도한다(권한 오류로 단정하지 않음).
+        analyzer.onStreamStopped = { [weak self] message in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isRealCapturing = false
                 self.captureIdleStopped = false
-                self.lastError = message
-                self.statusMessage = "오디오 캡처가 멈춰 재생 반응 모드로 전환했어요."
                 self.updateSimTimer()
+                if self.systemSuspended || LockScreenManager.screenIsActuallyLocked() {
+                    self.lastError = nil
+                    if self.playing && self.realRequested {
+                        self.statusMessage = "화면 잠금 중 — 잠금을 풀면 실시간 스펙트럼을 다시 켤게요."
+                    }
+                    return
+                }
+                self.lastError = message
+                self.statusMessage = "실시간 스펙트럼을 다시 연결하는 중이에요…"
+                AppLogger.shared.log("실시간 오디오 캡처가 끊겨 자동 재연결 예약: \(message)")
+                self.retryStep = 0
+                self.scheduleCaptureRetry()
             }
+        }
+        observeLockAndWake()
+    }
+
+    // MARK: - v2.6.2 잠금/해제 · 잠자기 알림
+
+    private func observeLockAndWake() {
+        let dnc = DistributedNotificationCenter.default()
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleSystemWillSuspend() }
+        })
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleSystemDidResume() }
+        })
+        let wc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspaceTokens.append(wc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleSystemWillSuspend() }
+            })
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            workspaceTokens.append(wc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.handleSystemDidResume() }
+            })
+        }
+    }
+
+    /// 화면 잠금·잠자기 시작: SCStream을 깨끗이 멈추고 오류 메시지·권한 경고를 남기지 않는다.
+    private func handleSystemWillSuspend() {
+        systemSuspended = true
+        unlockGeneration += 1
+        cancelRetry()
+        cancelIdleStop()
+        lastError = nil
+        if startingCapture || isRealCapturing {
+            captureGeneration += 1
+            startingCapture = false
+            isRealCapturing = false
+            if playing && realRequested {
+                statusMessage = "화면 잠금 중 — 잠금을 풀면 실시간 스펙트럼을 다시 켤게요."
+            }
+            updateSimTimer()
+            Task { @MainActor [weak self] in
+                await self?.analyzer.stop()
+            }
+        }
+        AppLogger.shared.log("화면 잠금/잠자기 — 실시간 스펙트럼 캡처 일시 정지")
+    }
+
+    /// 잠금 해제·잠자기 깨어남: 안정화 시간 뒤 실시간 캡처를 다시 잡는다.
+    private func handleSystemDidResume() {
+        systemSuspended = false
+        guard realRequested else { return }
+        // 아직 잠금 화면이거나 디스플레이가 꺼져 있으면 다음 해제/깨우기 알림을 기다린다.
+        guard !LockScreenManager.screenIsActuallyLocked(), !CGDisplayIsAsleep(CGMainDisplayID()) else { return }
+        unlockGeneration += 1
+        let gen = unlockGeneration
+        cancelRetry()
+        retryStep = 0
+        if !playing {
+            // 일시정지 중이면 캡처를 지금 다시 열지 않고, 재생을 누르면 새로 연결한다.
+            captureIdleStopped = true
+            if startingCapture || isRealCapturing {
+                captureGeneration += 1
+                startingCapture = false
+                isRealCapturing = false
+                updateSimTimer()
+                Task { @MainActor [weak self] in await self?.analyzer.stop() }
+            }
+            return
+        }
+        // 잠금·잠자기 동안 SCStream이 말없이 멈췄을 수 있어, 살아 있든 아니든 한 번 깨끗이 정리하고
+        // 약 0.8초 안정화 뒤 새로 잡는다. 방금까지 실제 밴드가 들어오고 있었다면 그대로 둔다.
+        let streamHealthy = isRealCapturing && (CACurrentMediaTime() - lastRealBandTime) < 2.0
+        if streamHealthy { return }
+        statusMessage = "실시간 스펙트럼을 다시 연결하는 중이에요…"
+        Task { @MainActor [weak self] in
+            guard let self = self, gen == self.unlockGeneration else { return }
+            if self.startingCapture || self.isRealCapturing || self.analyzer.hasStream {
+                self.captureGeneration += 1
+                self.startingCapture = false
+                self.isRealCapturing = false
+                self.updateSimTimer()
+                await self.analyzer.stop()
+            }
+            guard gen == self.unlockGeneration else { return }
+            guard self.realRequested, self.playing, !self.systemSuspended else { return }
+            self.scheduleCaptureRetry(after: Self.unlockSettleDelay)
         }
     }
 
@@ -66,11 +198,13 @@ final class SpectrumEngine: ObservableObject {
         playing = isPlaying
         if isPlaying {
             cancelIdleStop()
-            if captureIdleStopped && realRequested {
-                // 일시정지 중 잠시 멈춰 둔 실시간 캡처를 조용히 다시 켠다.
+            if realRequested && !isRealCapturing && !startingCapture && !systemSuspended {
+                // 일시정지 중 잠시 멈춰 둔 캡처, 또는 잠금 중 끊긴 캡처를 다시 켠다.
                 captureIdleStopped = false
+                retryStep = 0
+                cancelRetry()
                 Task { @MainActor [weak self] in
-                    await self?.startRealCapture()
+                    _ = await self?.performStartCapture(autoRetry: true)
                 }
             }
         } else if wasPlaying && realRequested && isRealCapturing {
@@ -197,7 +331,9 @@ final class SpectrumEngine: ObservableObject {
     func setRealAudio(enabled: Bool) {
         realRequested = enabled
         cancelIdleStop()
+        cancelRetry()
         captureIdleStopped = false
+        retryStep = 0
         if enabled {
             Task { @MainActor [weak self] in
                 await self?.startRealCapture()
@@ -210,40 +346,136 @@ final class SpectrumEngine: ObservableObject {
     }
 
     func startRealCapture() async {
-        if isRealCapturing || startingCapture { return }
+        _ = await performStartCapture(autoRetry: false)
+    }
+
+    /// v2.6.2 — 캡처 시작 공통 경로.
+    /// - `autoRetry == false`: 사용자가 직접 켠 시도(권한 팝업 가능). 실패가 권한 문제인지 확인해 안내한다.
+    /// - `autoRetry == true`: 잠금 해제·중단 복구용 자동 시도. `CGPreflightScreenCaptureAccess()`로
+    ///   권한을 먼저 확인해 **TCC 팝업을 다시 띄우지 않고**, 디스플레이가 아직 없으면 백오프로 다시 시도한다.
+    @discardableResult
+    private func performStartCapture(autoRetry: Bool) async -> Bool {
+        if isRealCapturing || startingCapture { return isRealCapturing }
+        if systemSuspended || LockScreenManager.screenIsActuallyLocked() { return false }
+        if autoRetry && !hadRealCapture && !CGPreflightScreenCaptureAccess() {
+            // 권한이 없으면 start()를 부르지 않는다 — 불필요한 TCC 팝업 방지.
+            isRealCapturing = false
+            lastError = "화면 기록 권한이 필요해요."
+            statusMessage = "실시간 오디오 권한이 없어 기본 반응 모드로 동작해요."
+            updateSimTimer()
+            return false
+        }
         startingCapture = true
-        lastError = nil
-        statusMessage = "시스템 오디오 권한을 확인하는 중…"
+        captureGeneration += 1
+        let gen = captureGeneration
+        if !autoRetry { lastError = nil }
+        statusMessage = autoRetry ? "실시간 스펙트럼을 다시 연결하는 중이에요…" : "시스템 오디오 권한을 확인하는 중…"
         do {
             try await analyzer.start()
+            guard gen == captureGeneration else {
+                // 기다리는 사이 잠금·중지가 들어왔으면 방금 연 스트림을 바로 닫는다.
+                await analyzer.stop()
+                return false
+            }
             startingCapture = false
             isRealCapturing = true
+            hadRealCapture = true
             captureIdleStopped = false
             realRequested = true
             lastPublishTime = 0
+            lastRealBandTime = CACurrentMediaTime()
+            lastError = nil
+            retryStep = 0
             statusMessage = "실시간 시스템 오디오 반응 중 (FFT 6밴드)"
             stopSimTimer()
             AppLogger.shared.log("실시간 오디오 스펙트럼 캡처 시작")
+            return true
         } catch {
+            guard gen == captureGeneration else { return false }
             startingCapture = false
             isRealCapturing = false
             let message = error.localizedDescription
-            lastError = message
-            statusMessage = "실시간 오디오 권한이 없어 기본 반응 모드로 동작해요."
-            AppLogger.shared.log("실시간 오디오 캡처 시작 실패: \(message)")
+            if systemSuspended || LockScreenManager.screenIsActuallyLocked() {
+                // 잠금 전환 중 실패 — 오류로 단정하지 않는다. 해제 알림에서 다시 잡는다.
+                lastError = nil
+                if playing && realRequested {
+                    statusMessage = "화면 잠금 중 — 잠금을 풀면 실시간 스펙트럼을 다시 켤게요."
+                }
+                updateSimTimer()
+                return false
+            }
+            if hadRealCapture || CGPreflightScreenCaptureAccess() {
+                // v2.6.2 — 권한은 있는데 잠금/잠자기 전환 중 디스플레이를 못 찾았거나 스트림이 끊긴 경우.
+                // 영구 실패로 보지 않고 백오프로 다시 시도한다.
+                lastError = message
+                statusMessage = "실시간 스펙트럼을 다시 연결하는 중이에요…"
+                AppLogger.shared.log("실시간 오디오 캡처 일시 실패 — 재시도 예약: \(message)")
+                scheduleCaptureRetry()
+            } else {
+                lastError = message
+                statusMessage = "실시간 오디오 권한이 없어 기본 반응 모드로 동작해요."
+                AppLogger.shared.log("실시간 오디오 캡처 시작 실패: \(message)")
+            }
             updateSimTimer()
+            return false
         }
     }
 
     func stopRealCapture() async {
         cancelIdleStop()
+        cancelRetry()
         captureIdleStopped = false
-        if isRealCapturing {
+        captureGeneration += 1
+        startingCapture = false
+        if isRealCapturing || analyzer.hasStream {
             await analyzer.stop()
         }
         isRealCapturing = false
+        lastError = nil
         statusMessage = "기본 반응 모드 — Apple Music 재생에 맞춰 부드럽게 움직여요."
         updateSimTimer()
+    }
+
+    // MARK: - v2.6.2 자동 재시도 (0.8s → 2.0s → 4.0s 백오프)
+
+    private func cancelRetry() {
+        retryWork?.cancel()
+        retryWork = nil
+    }
+
+    /// 다음 백오프 간격으로 캡처 재시도를 예약한다. 재생 중이고 잠겨 있지 않을 때만.
+    private func scheduleCaptureRetry(after overrideDelay: TimeInterval? = nil) {
+        guard realRequested, playing, !systemSuspended else { return }
+        cancelRetry()
+        let delay: TimeInterval
+        if let overrideDelay = overrideDelay {
+            delay = overrideDelay
+        } else {
+            delay = Self.retryBackoff[min(retryStep, Self.retryBackoff.count - 1)]
+            retryStep += 1
+        }
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.retryWork = nil
+                await self?.runScheduledRetry()
+            }
+        }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func runScheduledRetry() async {
+        guard realRequested, playing, !systemSuspended else { return }
+        guard !LockScreenManager.screenIsActuallyLocked(), !CGDisplayIsAsleep(CGMainDisplayID()) else { return }
+        if isRealCapturing || startingCapture { return }
+        // 첫 시도(사용자가 켠 경우)와 달리 자동 재시도는 권한 팝업을 띄우지 않는다.
+        let started = await performStartCapture(autoRetry: true)
+        if !started, realRequested, playing, !systemSuspended, !isRealCapturing, !startingCapture {
+            // performStartCapture가 이미 다음 백오프를 예약하는 경우가 아니면 여기서 이어 간다.
+            if retryWork == nil, hadRealCapture || CGPreflightScreenCaptureAccess() {
+                scheduleCaptureRetry()
+            }
+        }
     }
 
     // MARK: - 일시정지 중 캡처 유휴 중단 (v2.4.0)

@@ -379,15 +379,8 @@ struct LockScreenNowPlayingView: View {
             }
             .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 52))
 
-            // AirPlay / 오디오 출력 — 기존 노치 카드의 airplayaudio 버튼과 같은 동작
-            Button(action: openAirPlayPicker) {
-                Image(systemName: "airplayaudio")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.56))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 50))
+            // AirPlay / 오디오 출력 — 전체 앨범 컨트롤 바와 같은 공용 버튼(v2.6.2)
+            LockCardAirPlayButton(height: LockCardLayout.controlsRowHeight)
         }
         .frame(height: LockCardLayout.controlsRowHeight)
     }
@@ -426,17 +419,6 @@ struct LockScreenNowPlayingView: View {
         .frame(height: LockCardLayout.volumeRowHeight)
     }
 
-    // MARK: - Actions
-
-    /// AirPlay/오디오 출력 선택기 — 기존 노치 카드(`NotchExpandedView`)의 airplayaudio 버튼과 동일하게
-    /// 사운드 설정의 출력 패널을 연다.
-    private func openAirPlayPicker() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-            NSWorkspace.shared.open(url)
-        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.sound") {
-            NSWorkspace.shared.open(url)
-        }
-    }
 }
 
 // MARK: - 캡슐 막대 (진행 막대 · 음량 막대 공용 · 드래그 가능)
@@ -851,50 +833,120 @@ struct LockFullArtBackdropView: View {
     }
 }
 
+// MARK: - AirPlay / 오디오 출력 공용 버튼 (v2.6.2 — 잠금 카드 · 전체 앨범 컨트롤 바 1:1 공유)
+
+/// 기존 노치 카드(`NotchExpandedView`)의 airplayaudio 버튼과 동일하게 사운드 설정의 출력 패널을 연다.
+/// 잠금 카드(`★ ◀◀ ❚❚ ▶▶ AirPlay`)와 전체 앨범 컨트롤 바가 **같은 버튼**을 써서 5칸 대칭을 맞춘다.
+private struct LockCardAirPlayButton: View {
+    var height: CGFloat = 44
+    var halo: CGFloat = 50
+
+    var body: some View {
+        Button(action: openAirPlayOutputPicker) {
+            Image(systemName: "airplayaudio")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.56))
+                .frame(width: 44, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: halo))
+        .accessibilityLabel("AirPlay 오디오 출력")
+    }
+}
+
+/// AirPlay/오디오 출력 선택기 — 사운드 설정의 출력 패널을 연다.
+private func openAirPlayOutputPicker() {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+        NSWorkspace.shared.open(url)
+    } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.sound") {
+        NSWorkspace.shared.open(url)
+    }
+}
+
 // MARK: - 왼쪽 열 컨트롤 바 (컴팩트 Liquid Glass)
 
+/// v2.6.2 — 잠금 카드와 같은 **대칭 5칸** 컨트롤 바.
+/// `★ · ◀◀ · ❚❚/▶ · ▶▶ · AirPlay` — 양쪽 끝 슬롯(★ · AirPlay)과 양옆 슬롯(◀◀ · ▶▶)이
+/// 같은 폭(44pt)이라, 가운데 재생 버튼(54pt)의 중심이 컨트롤 바의 **정확히 50%** 에 온다.
+/// 다섯 아이콘 모두 높이 46pt 프레임 안에서 세로 가운데 정렬된다.
 private struct FullArtControlBar: View {
     let engine: PlayerEngine
     @ObservedObject var model: FullArtLockModel
     let width: CGFloat
 
+    /// 다섯 버튼이 공유하는 세로 칸 높이 — 아이콘 세로 중심을 1pt도 어긋나지 않게 고정한다.
+    private static let controlHeight: CGFloat = 46
+    private static let horizontalPadding: CGFloat = 22
+    /// 기본 슬롯 폭 (1512×982에서 artSide ≈ 408pt → 안쪽 364pt에 여유롭게 들어간다).
+    private static let sideSlot: CGFloat = 44
+    private static let centerSlot: CGFloat = 54
+
+    /// 폭이 좁은 화면(artSide 240pt)에서도 넘치지 않도록 좌우 대칭을 유지한 채 슬롯을 균등하게 줄인다.
+    private var slots: (side: CGFloat, center: CGFloat) {
+        let inner = max(0, width - Self.horizontalPadding * 2)
+        let full = Self.sideSlot * 4 + Self.centerSlot
+        if inner >= full { return (Self.sideSlot, Self.centerSlot) }
+        let side = floor(max(24, inner / (4 + Self.centerSlot / Self.sideSlot)))
+        let center = max(28, min(Self.centerSlot, inner - side * 4))
+        return (side, center)
+    }
+
     var body: some View {
+        let slot = slots
         VStack(spacing: 12) {
             FullArtProgressRow(engine: engine, progress: model.progress)
-            HStack(spacing: 0) {
-                transportButton(system: "backward.fill", size: 22, width: 44, halo: 48) {
+            HStack(alignment: .center, spacing: 0) {
+                // 1) ★ 즐겨찾기 — 왼쪽 끝
+                Button(action: { engine.toggleLoved() }) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(model.isLoved ? Color(hexValue: 0xFFD60A) : Color.white.opacity(0.55))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: slot.side, height: Self.controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 50))
+                .accessibilityLabel(model.isLoved ? "즐겨찾기 해제" : "즐겨찾기")
+
+                Spacer(minLength: 0)
+
+                // 2) ◀◀ 이전 곡
+                transportButton(system: "backward.fill", size: 22, width: slot.side, halo: 48) {
                     engine.previousTrack()
                 }
-                Spacer(minLength: 2)
+                .accessibilityLabel("이전 곡")
+
+                Spacer(minLength: 0)
+
+                // 3) ❚❚ / ▶ 재생·일시정지 — 가운데 슬롯(정확히 50%)
                 Button(action: { engine.togglePlayPause() }) {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 31, weight: .bold))
                         .foregroundStyle(Color.white)
                         .contentTransition(.symbolEffect(.replace))
                         .offset(x: model.isPlaying ? 0 : 1.5)
-                        .frame(width: 54, height: 46)
+                        .frame(width: slot.center, height: Self.controlHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.86, haloSize: 66))
                 .accessibilityLabel(model.isPlaying ? "일시정지" : "재생")
-                Spacer(minLength: 2)
-                transportButton(system: "forward.fill", size: 22, width: 44, halo: 48) {
+
+                Spacer(minLength: 0)
+
+                // 4) ▶▶ 다음 곡
+                transportButton(system: "forward.fill", size: 22, width: slot.side, halo: 48) {
                     engine.nextTrack()
                 }
-                Spacer(minLength: 2)
-                Button(action: { engine.toggleLoved() }) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(model.isLoved ? Color(hexValue: 0xFFD60A) : Color.white.opacity(0.55))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 50))
-                .accessibilityLabel(model.isLoved ? "즐겨찾기 해제" : "즐겨찾기")
+                .accessibilityLabel("다음 곡")
+
+                Spacer(minLength: 0)
+
+                // 5) AirPlay — 잠금 카드와 같은 공용 버튼(오른쪽 끝)
+                LockCardAirPlayButton(height: Self.controlHeight, halo: 50)
             }
+            .frame(height: Self.controlHeight)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, Self.horizontalPadding)
         .padding(.vertical, 15)
         .frame(width: width)
         .background(glassBackdrop)
@@ -914,7 +966,7 @@ private struct FullArtControlBar: View {
             Image(systemName: system)
                 .font(.system(size: size, weight: .bold))
                 .foregroundStyle(Color.white)
-                .frame(width: width, height: 44)
+                .frame(width: width, height: Self.controlHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: halo))
@@ -922,10 +974,13 @@ private struct FullArtControlBar: View {
 }
 
 /// 진행 막대 한 줄 — 20fps 재생 위치는 `progress`만 구독하고, 드래그 탐색은 기존 `LockCapsuleBar`를 그대로 쓴다.
+/// v2.6.2 — 경과·남은 시간 라벨을 같은 폭(34pt)으로 잡아 진행 트랙이 컨트롤 바 안에서 좌우 대칭으로 놓이게 했다.
 private struct FullArtProgressRow: View {
     let engine: PlayerEngine
     @ObservedObject var progress: FullArtProgressModel
     @State private var scrubFraction: CGFloat?
+
+    private static let timeLabelWidth: CGFloat = 34
 
     private var duration: Double { max(0, progress.duration) }
     private var liveFraction: CGFloat {
@@ -943,7 +998,7 @@ private struct FullArtProgressRow: View {
             Text(formatClock(shownPosition))
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.72))
-                .frame(minWidth: 24, alignment: .leading)
+                .frame(width: Self.timeLabelWidth, alignment: .leading)
 
             LockCapsuleBar(
                 fraction: shownFraction,
@@ -963,7 +1018,7 @@ private struct FullArtProgressRow: View {
             Text("-\(formatClock(max(0, duration - shownPosition)))")
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.72))
-                .frame(minWidth: 30, alignment: .trailing)
+                .frame(width: Self.timeLabelWidth, alignment: .trailing)
         }
     }
 }

@@ -26,6 +26,17 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🧲 v2.6.2 — 풀배경 컨트롤 5칸 대칭 정렬 · 잠금/해제 뒤 실시간 스펙트럼 자동 복구 · Face ID 등록 미리보기 거울 모드
+
+1. **잠금화면 전체 앨범 컨트롤 바를 대칭 5칸으로 정렬** (`LockScreenNowPlayingView.swift` — "이거 아이콘들 왜 이래 정렬이 안되어있어")
+   - `★ · ◀◀ · ❚❚/▶ · ▶▶ · AirPlay` — 잠금 카드와 같은 공용 `LockCardAirPlayButton`을 써서 1:1로 맞췄다. 양끝·양옆 슬롯이 모두 44pt, 가운데 재생 버튼 54pt라 재생 버튼 중심이 컨트롤 바의 정확히 50%에 온다. 다섯 아이콘 모두 높이 46pt 프레임에서 세로 가운데 정렬.
+   - 진행 줄의 경과·남은 시간 라벨 폭을 똑같이 34pt로 맞춰 진행 트랙도 좌우 대칭. 폭이 좁은 화면에서는 대칭을 유지한 채 슬롯을 균등하게 줄인다.
+2. **잠금/해제·잠자기 뒤 실시간 스펙트럼 자동 복구** (`SpectrumEngine.swift` · `SystemAudioSpectrumAnalyzer.swift` — "자꾸 잠금하고풀면 스펙트럼 안된다고 기존으로 자꾸 돌아가")
+   - 화면 잠금·잠자기 시작 시 SCStream을 깨끗이 멈추고 오류·권한 경고를 띄우지 않는다. `com.apple.screenIsUnlocked` · `didWakeNotification` · `screensDidWakeNotification` 뒤 약 0.8초 안정화 후 실시간 캡처를 다시 잡는다.
+   - 잠금 전환 중 `SCShareableContent`가 디스플레이를 못 찾거나 `SCStream`이 스스로 멈춰도 권한 문제로 단정하지 않고 **0.8s → 2.0s → 4.0s 백오프**로 재시도하며, 복구되면 상태 메시지와 `lastError`를 실시간 모드로 되돌린다. 자동 재시도는 `CGPreflightScreenCaptureAccess()`로 권한을 먼저 확인해 TCC 팝업을 다시 띄우지 않는다.
+3. **Face ID 등록 화면 카메라 미리보기 거울 모드** (`LabsSettingsSection.swift` — "페이스아이디 이거 등록 할때 왜 좌우반전 됐어?")
+   - `AVCaptureVideoPreviewLayer`의 연결에 `automaticallyAdjustsVideoMirroring = false` · `isVideoMirrored = true`를 설정해 셀프카메라처럼 좌우가 자연스럽게 비치게 했다. 인식·등록에 쓰는 원본 픽셀은 그대로 둔다.
+
 ## 🧲 v2.6.1 — 풀배경 잠금화면(왼쪽 큰 앨범 + 오른쪽 싱크 가사) + 카드 드래그·자석 중앙 스냅 + 프레임 드랍 수정 + HUD 초고속 스프링
 
 1. **잠금화면 풀배경 — Apple Music 풀스크린 잠금 레이아웃** (`LockScreenNowPlayingView.swift` · `LockScreenNowPlayingController.swift` — "잠금화면에서 풀배경화면 하면 노치도 사라지고 ... 앨범이 왼쪽으로 가고 가사도 오른쪽에 있으면 좋겠는데")

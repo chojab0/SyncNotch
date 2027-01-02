@@ -10,9 +10,12 @@ import CoreMedia
 final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     var onBands: (([Double]) -> Void)?
-    var onError: ((String) -> Void)?
+    /// v2.6.2 — SCStream이 스스로 멈췄을 때(잠금·잠자기·디스플레이 전환 등) 알린다.
+    /// `start()` 실패(권한·디스플레이 없음)와 구분해 SpectrumEngine이 상황에 맞게 재시도한다.
+    var onStreamStopped: ((String) -> Void)?
 
     private var stream: SCStream?
+    private let streamLock = NSLock()
     private let audioQueue = DispatchQueue(label: "com.chojab.syncnotch.spectrum.capture")
     private let fftQueue = DispatchQueue(label: "com.chojab.syncnotch.spectrum.fft")
 
@@ -64,14 +67,26 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         try await stream.startCapture()
+        streamLock.lock()
         self.stream = stream
+        streamLock.unlock()
     }
 
     func stop() async {
-        if let stream = stream {
-            try? await stream.stopCapture()
-        }
+        streamLock.lock()
+        let current = stream
         stream = nil
+        streamLock.unlock()
+        if let current = current {
+            try? await current.stopCapture()
+        }
+    }
+
+    /// 지금 살아 있는(또는 정리되지 않은) SCStream을 들고 있는지.
+    var hasStream: Bool {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        return stream != nil
     }
 
     // MARK: - SCStreamOutput
@@ -95,8 +110,14 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        // v2.6.2 — 죽은 스트림을 깨끗이 비우고, 지금 쓰는 스트림이 멈춘 경우에만 알린다.
+        streamLock.lock()
+        let wasCurrent = (self.stream === stream)
+        if wasCurrent { self.stream = nil }
+        streamLock.unlock()
+        guard wasCurrent else { return }
         AppLogger.shared.log("SCStream 중단: \(error.localizedDescription)")
-        onError?(error.localizedDescription)
+        onStreamStopped?(error.localizedDescription)
     }
 
     // MARK: - 샘플 추출

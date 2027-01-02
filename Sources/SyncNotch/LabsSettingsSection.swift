@@ -324,6 +324,19 @@ final class FaceIDPreviewNSView: NSView {
     override func layout() {
         super.layout()
         layer?.frame = bounds
+        if let previewLayer = layer as? AVCaptureVideoPreviewLayer {
+            FaceIDPreviewMirroring.apply(to: previewLayer)
+        }
+    }
+}
+
+/// v2.6.2 — Face ID 등록 화면의 셀프카메라 미리보기를 거울 모드로 보여 준다.
+/// 미리보기 레이어 연결에만 좌우 반전을 걸고, 인식(등록)에 쓰는 원본 픽셀은 그대로 둔다.
+private enum FaceIDPreviewMirroring {
+    static func apply(to previewLayer: AVCaptureVideoPreviewLayer) {
+        guard let connection = previewLayer.connection, connection.isVideoMirroringSupported else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        connection.isVideoMirrored = true
     }
 }
 
@@ -337,6 +350,7 @@ struct FaceIDCameraPreview: NSViewRepresentable {
         previewLayer.videoGravity = .resizeAspectFill
         previewLayer.frame = view.bounds
         view.layer = previewLayer
+        FaceIDPreviewMirroring.apply(to: previewLayer)
         return view
     }
 
@@ -346,6 +360,7 @@ struct FaceIDCameraPreview: NSViewRepresentable {
                 previewLayer.session = session
             }
             previewLayer.frame = nsView.bounds
+            FaceIDPreviewMirroring.apply(to: previewLayer)
         }
     }
 }
