@@ -345,6 +345,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func setArtwork(_ image: NSImage, trackKey: String) {
+        // v2.7.0 — 이미 다른 곡으로 넘어갔는데 늦게 도착한 표지는 버린다(이전 곡 표지가 새 곡 배경을 덮지 않게).
+        let currentKey = snapshot.isActive ? snapshot.trackKey : ""
+        guard trackKey.isEmpty || currentKey == trackKey else { return }
         artworkLoader.store(image, trackKey: trackKey)
         artwork = image
         albumPalette = AlbumPaletteExtractor.palette(from: image)
@@ -354,11 +357,11 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// v2.6.8 — 표지가 있는데도 색 메시가 아직 폴백이면 표지에서 다시 뽑는다.
-    /// (시작 타이밍·표지 표현 차이로 폴백이 고착되는 것을 원천 차단)
+    /// v2.7.0 — 폴백뿐 아니라 **곡 키가 어긋난(이전 곡) 팔레트**도 지금 표지에서 다시 뽑아 바로잡는다.
     @discardableResult
     func ensureAlbumMesh() -> AlbumMeshPalette {
-        if albumMesh == .fallback, let art = artwork {
-            let key = snapshot.isActive ? snapshot.trackKey : ""
+        let key = snapshot.isActive ? snapshot.trackKey : ""
+        if let art = artwork, albumMesh == .fallback || (albumMeshTrackKey != key && !key.isEmpty) {
             let recomputed = AlbumPaletteExtractor.meshPalette(from: art)
             if recomputed != .fallback {
                 albumMeshTrackKey = key

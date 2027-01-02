@@ -377,20 +377,24 @@ final class LockScreenNowPlayingController: ObservableObject {
         guard let panel = panel, presented else { return }
         guard let settings = settings, let engine = engine, let locks = locks else { return }
         guard locks.isLocked, !locks.displayAsleep, settings.lockScreenNowPlayingEnabled, engine.hasTrack else { return }
+        // v2.7.0 — 이 창 순서 재확인은 **실제로 화면이 잠겨 있을 때만** 한다. 잠금 상태가 아닌데
+        // orderFrontRegardless로 창을 끌어올리면 Space 전환·포커스가 SyncNotch 쪽으로 튄다.
+        guard LockScreenManager.screenIsActuallyLocked() else { return }
         repositionWindow()
         panel.level = Self.lockLevel
         panel.collectionBehavior = Self.behavior
         if let backdrop = backdropPanel {
             backdrop.level = Self.lockLevel
             backdrop.collectionBehavior = Self.behavior
-            backdrop.orderFrontRegardless()
+            // v2.7.0 — 이미 보이는 창은 절대 다시 orderFrontRegardless하지 않는다(Space 이동 가로채기 방지).
+            if !backdrop.isVisible { backdrop.orderFrontRegardless() }
             // v2.6.1 — 전체 앨범 배경 중에는 노치 알약을 배경 위에 올려 둔다(앨범·가사만 보이고 노치는 그대로).
             if isFullArtExpanded {
                 raiseNotchAboveBackdrop(backdrop)
             }
         }
         if !isFullArtExpanded {
-            panel.orderFrontRegardless()
+            if !panel.isVisible { panel.orderFrontRegardless() }
             if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop.windowNumber) }
         }
         if LockScreenManager.screenIsActuallyLocked() {
@@ -475,7 +479,8 @@ final class LockScreenNowPlayingController: ObservableObject {
         backdrop.alphaValue = 0
         backdrop.level = Self.lockLevel
         backdrop.collectionBehavior = Self.behavior
-        backdrop.orderFrontRegardless()
+        // v2.7.0 — 숨어 있을 때만 올린다(이미 보이면 다시 orderFrontRegardless하지 않음).
+        if !backdrop.isVisible { backdrop.orderFrontRegardless() }
         // v2.6.1 — 전체 배경이 펼쳐진 동안에는 하단 카드 창을 내리고(내용은 왼쪽 열이 대신한다),
         // 잠금 화면 노치 알약은 배경 위에 그대로 남긴다.
         hideCardForFullArt()
@@ -534,7 +539,8 @@ final class LockScreenNowPlayingController: ObservableObject {
         panel.level = Self.lockLevel
         panel.collectionBehavior = Self.behavior
         panel.alphaValue = 1
-        panel.orderFrontRegardless()
+        // v2.7.0 — 숨어 있을 때만 올린다(이미 보이면 순서를 건드리지 않음).
+        if !panel.isVisible { panel.orderFrontRegardless() }
         if let backdrop = backdrop { panel.order(.above, relativeTo: backdrop.windowNumber) }
         if let locks = locks, locks.isLocked, !locks.displayAsleep, LockScreenManager.screenIsActuallyLocked() {
             delegateLockSpace(panel)

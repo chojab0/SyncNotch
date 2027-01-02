@@ -197,7 +197,8 @@ enum WallpaperRenderer {
     /// 정적 배경화면과 라이브 가사 바탕화면이 같은 렌더러를 쓴다.
     static func ambientCGImage(artwork: NSImage?, palette: NotchPalette, pixelSize: CGSize) -> CGImage? {
         let size = CGSize(width: max(pixelSize.width, 64), height: max(pixelSize.height, 64))
-        if let artwork = artwork, let artCG = artwork.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+        // v2.7.0 — `cgImage(forProposedRect:)`가 nil을 주는 표현(벡터·블록 기반 등)도 그릴 수 있게 공용 추출기를 쓴다.
+        if let artwork = artwork, let artCG = AlbumPaletteExtractor.extractCGImage(from: artwork) {
             return renderBlurred(artwork: artCG, pixelSize: size)
         }
         return renderGradient(palette: palette, pixelSize: size)

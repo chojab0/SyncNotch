@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.6.9"
+    static let appVersion = "2.7.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.6.6: Apple Music TTML 듀엣 `ttm:agent` 정렬을 저장하기 이전 캐시를 자동 폐기).
@@ -123,6 +123,8 @@ enum SettingsKey {
     static let edgeGlowThickness = "edgeGlowThickness"
     static let edgeGlowIntensity = "edgeGlowIntensity"
     static let edgeGlowBlur = "edgeGlowBlur"
+    /// v2.7.0 — 엣지 라이트 스타일: 기본(사방 은은한 빛) / 유성·체이스(시작점→끝부분).
+    static let edgeGlowStyle = "edgeGlowStyle"
     /// 엣지 라이트를 노치 알약 둘레에도 표시할지 (기본 꺼짐 — 배경화면 위에만).
     static let edgeGlowShowOnNotch = "edgeGlowShowOnNotch"
     /// 잠금화면 리퀴드 글래스 재생 카드 (v2.4.0, 기본 켜짐 — 재생 중이거나 일시정지된 곡이 있을 때만).

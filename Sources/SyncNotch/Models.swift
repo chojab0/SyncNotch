@@ -259,6 +259,34 @@ enum WallpaperBackgroundStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// v2.7.0 — 엣지 라이트 스타일 (설정 → 배경화면 → 엣지 라이트).
+/// "시작점과 끝부분이 있는 스타일" — 소리에 맞춰 엣지를 따라가는 속도가 빨라졌다 느려지는 유성/체이스.
+enum EdgeGlowStyle: String, CaseIterable, Identifiable {
+    /// 기본 — 화면 네 변에서 안쪽으로 스며드는 은은한 빛 비네트 + 회전 색 스윕 (기존).
+    case basic = "basic"
+    /// 유성 / 체이스 — 밝은 머리(시작점)가 긴 꼬리(끝부분)를 끌고 화면 둘레를 한 바퀴씩 달린다.
+    /// 음악 에너지가 클수록 빠르게, 조용하면 느리게 미끄러진다.
+    case comet = "comet"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .basic: return "기본 · 사방 은은한 빛"
+        case .comet: return "유성 체이스 · 시작점→끝부분"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .basic:
+            return "화면 네 변에서 안쪽으로 스며드는 부드러운 빛이 음악 에너지에 맞춰 밝아지고 색 스윕이 회전해요."
+        case .comet:
+            return "밝은 시작점(머리)과 부드럽게 사라지는 끝부분(꼬리)을 가진 빛 유성이 화면 가장자리를 따라 계속 달려요. 조용한 구간은 천천히, 킥·드롭에서는 빨라지고, 노치 둘레 빛도 같은 유성 박자에 맞춰 함께 달려요."
+        }
+    }
+}
+
 /// 스펙트럼 색상 모드.
 enum SpectrumColorMode: String, CaseIterable, Identifiable {
     case album = "album"

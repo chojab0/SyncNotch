@@ -366,11 +366,11 @@ struct LockScreenNowPlayingView: View {
 
     private var controlsRow: some View {
         HStack(spacing: 41) {
-            // ★ 즐겨찾기 — 평소엔 참고 화면처럼 회색 단색 별, 좋아요면 노란 별
+            // ★ 즐겨찾기 — v2.7.0: 다이나믹 아일랜드/리퀴드 글래스 모노크롬 컨트롤 — 활성이면 순수 흰색, 아니면 옅은 흰색.
             Button(action: { engine.toggleLoved() }) {
                 Image(systemName: "star.fill")
                     .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(engine.isLoved ? Color(hexValue: 0xFFD60A) : Color.white.opacity(0.56))
+                    .foregroundStyle(engine.isLoved ? Color.white : Color.white.opacity(0.55))
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -950,7 +950,8 @@ private struct FullArtControlBar: View {
                 Button(action: { engine.toggleLoved() }) {
                     Image(systemName: "star.fill")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(model.isLoved ? Color(hexValue: 0xFFD60A) : Color.white.opacity(0.55))
+                        // v2.7.0 — 즐겨찾기 별도 모노크롬 흰색(활성 흰색 · 비활성 옅은 흰색).
+                        .foregroundStyle(model.isLoved ? Color.white : Color.white.opacity(0.55))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: slot.side, height: Self.controlHeight)
                         .contentShape(Rectangle())
@@ -1224,7 +1225,8 @@ private struct FullArtLyricsColumn: View {
         let font = nsFont(fontSize)
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
         // v2.6.4 — 배경 보컬(x-bg)이 있는 줄은 그 아래 작은 글씨 높이만큼 행 높이를 늘린다.
-        let bgMeasureFont = NSFont.systemFont(ofSize: fontSize * 0.78, weight: .semibold)
+        // v2.7.0 — 배경 보컬 크기를 Apple Music처럼 본줄의 약 58%로 줄인다.
+        let bgMeasureFont = NSFont.systemFont(ofSize: fontSize * 0.58, weight: .semibold)
         let bgLineHeight = ceil(bgMeasureFont.ascender - bgMeasureFont.descender + bgMeasureFont.leading)
         let rowGap = fontSize * 0.58
         var heights: [CGFloat] = []
@@ -1241,7 +1243,7 @@ private struct FullArtLyricsColumn: View {
             case .always: showBg = hasBg
             case .timedOnly: showBg = hasBg && visibleBackingIndices.contains(i)
             }
-            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.58 * 0.20 : 0)
             // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
             let isInterludeLine = text == LyricDisplayList.interludeText
             let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h

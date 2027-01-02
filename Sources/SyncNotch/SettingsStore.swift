@@ -31,6 +31,8 @@ final class SettingsStore: ObservableObject {
     @Published var edgeGlowEnabled: Bool { didSet { defaults.set(edgeGlowEnabled, forKey: SettingsKey.edgeGlowEnabled) } }
     /// 엣지 라이트 색상 모드 — 앨범 표지 색 자동 / 직접 지정.
     @Published var edgeGlowColorMode: SpectrumColorMode { didSet { defaults.set(edgeGlowColorMode.rawValue, forKey: SettingsKey.edgeGlowColorMode) } }
+    /// v2.7.0 — 엣지 라이트 스타일 (기본 · 유성 체이스).
+    @Published var edgeGlowStyle: EdgeGlowStyle { didSet { defaults.set(edgeGlowStyle.rawValue, forKey: SettingsKey.edgeGlowStyle) } }
     /// 가사 소스 — LRCLIB/NetEase(기본) 또는 Apple Music 원본 TTML(1회 로그인).
     @Published var lyricsSource: LyricsSource { didSet { defaults.set(lyricsSource.rawValue, forKey: SettingsKey.lyricsSource) } }
     /// 앱을 켤 때 새 버전을 조용히 한 번 확인할지 (기본 켬).
@@ -137,6 +139,7 @@ final class SettingsStore: ObservableObject {
         lyricsOffsetSeconds = max(-3.0, min(3.0, defaults.object(forKey: SettingsKey.lyricsOffsetSeconds) as? Double ?? 0.0))
         edgeGlowEnabled = defaults.object(forKey: SettingsKey.edgeGlowEnabled) as? Bool ?? false
         edgeGlowColorMode = SpectrumColorMode(rawValue: defaults.string(forKey: SettingsKey.edgeGlowColorMode) ?? "") ?? .album
+        edgeGlowStyle = EdgeGlowStyle(rawValue: defaults.string(forKey: SettingsKey.edgeGlowStyle) ?? "") ?? .basic
         lyricsSource = LyricsSource(rawValue: defaults.string(forKey: SettingsKey.lyricsSource) ?? "") ?? .lrclib
         autoCheckUpdates = defaults.object(forKey: SettingsKey.autoCheckUpdates) as? Bool ?? true
         edgeGlowThickness = min(48, max(4, defaults.object(forKey: SettingsKey.edgeGlowThickness) as? Double ?? 20.0))

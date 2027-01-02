@@ -117,7 +117,8 @@ struct NowPlayingIslandView: View {
             Button(action: loveTapped) {
                 Image(systemName: engine.isLoved ? "star.fill" : "star")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(engine.isLoved ? Color(hexValue: 0xFFD60A) : Color(white: 0.56))
+                    // v2.7.0 — 다이나믹 아일랜드 모노크롬 컨트롤처럼: 활성이면 순수 흰색, 아니면 옅은 흰색.
+                    .foregroundStyle(engine.isLoved ? Color.white : Color.white.opacity(0.55))
                     .scaleEffect(starPulse ? 1.28 : 1.0)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 38, height: 36)

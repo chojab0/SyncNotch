@@ -765,6 +765,15 @@ struct WallpaperSectionView: View {
                     subtitle: "화면 네 변에서 안쪽으로 스며드는 부드러운 빛이 실시간 음악 에너지(서브베이스·전체 음량)에 맞춰 밝아지고, 회전하는 색 스윕이 빨라지거나 느려져요. 하드한 선 없이 빛으로만 번지고, 기본값에서는 배경화면 위(모든 앱 창 뒤)에만 살아요. 클릭 통과 창이라 다른 앱 조작을 막지 않아요.",
                     isOn: $settings.edgeGlowEnabled
                 )
+                // v2.7.0 — 엣지 스타일: 기본(사방 은은한 빛) / 유성 체이스(시작점→끝부분, 소리에 맞춰 빨라졌다 느려짐).
+                Picker("", selection: $settings.edgeGlowStyle) {
+                    ForEach(EdgeGlowStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                SettingsNoteText(settings.edgeGlowStyle.detail)
                 Picker("", selection: $settings.edgeGlowColorMode) {
                     ForEach(SpectrumColorMode.allCases) { mode in
                         Text(mode.label).tag(mode)
