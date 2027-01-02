@@ -221,6 +221,7 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     /// v2.6.8 — '구간에만 표시'에서 지금 자리를 차지하는 배경 보컬 줄 인덱스 — 가사 열 레이아웃이 구독한다.
     let backingVocal = LyricBackingVocalModel()
     /// v2.4.4 — 재생이 시작될 때 라이브 바탕화면이 살짝 줌인하며 나타나는 배율 (1.045 → 1.0, 0.65초 easeOut).
+    /// v2.6.9 — 퇴장은 그 정확한 역재생(1.0 → 1.045, 0.65초 easeIn, 살짝 줌아웃)으로 바뀐다.
     /// 페이드(불투명도)는 창의 `alphaValue`로 구동하므로 여기서는 줌 스케일만 다룬다.
     @Published var revealScale: Double = 1.0
     /// v2.4.0 — 바탕화면 창이 다른 앱 창에 **완전히 가려진** 상태. 가려진 동안 배경 애니메이션·물결 셰이더를 완전히 멈춘다.
@@ -265,7 +266,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
     /// 물방울이 떨어지는 듯한 여유 있는 간격(초) — v2.4.4: 0.48 → 0.36초로 줄여 박자감 있는 저음에 더 생동감 있게.
     private let rippleCooldown: TimeInterval = 0.36
 
-    // MARK: - v2.4.4 재생 중에만 보이는 라이브 바탕화면 (스르륵 페이드 + 살짝 줌인)
+    // MARK: - v2.4.4 재생 중에만 보이는 라이브 바탕화면 (스르륵 페이드 + 살짝 줌인 / v2.6.9 10초 유예 + 역재생 퇴장)
     private struct RevealTransition {
         enum Kind { case revealing, hiding }
         var kind: Kind
@@ -276,10 +277,16 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
     private var revealTimer: Timer?
     private var revealTransition: RevealTransition?
+    /// v2.6.9 — 일시정지·정지 10초 유예 타이머. 유예 안에 다시 재생하면 취소하고 배경을 그대로 유지한다.
+    private var pauseDismissWork: DispatchWorkItem?
+    /// v2.6.9 — 취소된 유예 타이머가 뒤늦게 깨어나도 무시하도록 하는 세대 번호.
+    private var pauseGraceGeneration: Int = 0
     /// 재생 시작 등장: 0.65초 easeOut · opacity 0→1 + scale 1.045→1.0.
     private static let revealDuration: TimeInterval = 0.65
-    /// 일시정지·정지 퇴장: 0.45초 페이드아웃 후 `orderOut`.
-    private static let hideDuration: TimeInterval = 0.45
+    /// v2.6.9 — 일시정지·정지 유예 시간(초) — 10초 동안 배경을 유지한 뒤 퇴장한다.
+    private static let pauseGraceDuration: TimeInterval = 10.0
+    /// v2.6.9 — 퇴장은 등장의 정확한 역재생: 0.65초 easeIn · opacity 1→0 + scale 1.0→1.045(살짝 줌아웃) 후 `orderOut`.
+    private static let hideDuration: TimeInterval = 0.65
     private static let revealStartScale: Double = 1.045
 
     func configure(settings: SettingsStore, engine: PlayerEngine, spectrum: SpectrumEngine) {
@@ -412,7 +419,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if self.enabled && !self.suspended { self.revealWindowsIfNeeded() }
+                // v2.6.9 — 화면 구성이 바뀌면 유예 타이머를 취소한다. 재생 중일 때만 다시 띄우고,
+                // 멈춘 상태라면 10초를 기다리지 않고 바로 숨긴다.
+                self.cancelPauseDismissWork()
+                if self.enabled && !self.suspended && self.model.isPlaying {
+                    self.revealWindowsIfNeeded()
+                } else {
+                    self.hideWindowsImmediately()
+                }
             }
         }
     }
@@ -433,9 +447,15 @@ final class LiveLyricsWallpaperController: ObservableObject {
         syncLyricsState()
         scheduleAmbientIfNeeded()
         // v2.4.4 — 재생 중일 때만 라이브 바탕화면을 보여 준다:
-        // 재생 시작(false→true) → 페이드 + 살짝 줌인으로 등장 / 일시정지·정지 → 0.45초 페이드아웃 후 orderOut.
+        // 재생 시작(false→true) → 페이드 + 살짝 줌인으로 등장.
+        // v2.6.9 — 일시정지·정지(true→false) → 10초 유예(모션·파문은 즉시 정지) 뒤 페이드아웃 + 살짝 줌아웃으로 퇴장.
         if playingChanged {
-            if playing { revealWindowsIfNeeded() } else { fadeOutWindows() }
+            if playing {
+                cancelPauseDismissWork()
+                revealWindowsIfNeeded()
+            } else {
+                schedulePauseDismissIfNeeded()
+            }
         }
     }
 
@@ -618,23 +638,30 @@ final class LiveLyricsWallpaperController: ObservableObject {
     // MARK: - 표시 상태 (v2.4.4 — 재생 중일 때만 보인다: 스르륵 페이드 + 살짝 줌인)
 
     /// 설정 토글 · 잠금 상태 · 화면 잠자기 상태에 따라 창을 보이거나 숨긴다.
-    /// v2.4.4 — 재생 중이 아니면 아무것도 띄우지 않는다: 이미 떠 있으면 0.45초 페이드아웃 후 `orderOut`(0% CPU/GPU).
+    /// v2.4.4 — 재생 중이 아니면 아무것도 띄우지 않는다: 이미 떠 있으면 페이드아웃 후 `orderOut`(0% CPU/GPU).
+    /// v2.6.9 — 일시정지·정지는 10초 유예 뒤 퇴장하고, 잠금/잠자기/설정 끔/화면 변경은 유예 없이 즉시 숨긴다.
     /// 재생이 시작되면 0.65초 easeOut으로 opacity 0→1 · scale 1.045→1.0 으로 부드럽게 나타난다.
     func setEnabled(_ enabled: Bool, suspended: Bool) {
         self.enabled = enabled
         self.suspended = suspended
         if !enabled {
+            // v2.6.9 — 사용자가 설정을 끄면 10초 유예 없이 즉시 닫는다.
+            cancelPauseDismissWork()
             model.ripples.clear()
             closeWindows()
             statusText = "꺼짐"
         } else if suspended {
+            // v2.6.9 — 화면 잠금·잠자기는 10초 유예 없이 즉시 숨긴다.
+            cancelPauseDismissWork()
             model.ripples.clear()
             cancelRevealTransition()
             hideWindowsImmediately()
             statusText = "잠금 중에는 숨겨요"
         } else if model.isPlaying {
+            cancelPauseDismissWork()
             revealWindowsIfNeeded()
         } else {
+            cancelPauseDismissWork()
             fadeOutWindows()
             if !isActive {
                 statusText = "재생 중일 때만 바탕화면에 표시해요"
@@ -645,7 +672,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
     /// 재생 시작(false→true) 때 부드럽게 등장: opacity 0→1 + scale 1.045→1.0, 0.65초 easeOut.
     private func revealWindowsIfNeeded() {
         guard engine != nil, enabled, !suspended, model.isPlaying else { return }
+        cancelPauseDismissWork()
         // 이미 보이고 있거나 등장 중이면 그대로 둔다. 퇴장 중이었다면 중단하고 다시 등장으로 전환한다.
+        // v2.6.9 — 일시정지 유예 중(이미 보이고 있음)에 다시 재생하면 여기서 끝나 페이드인 없이 그대로 유지된다.
         if isActive && revealTransition?.kind != .hiding { return }
 
         let wasHiding = revealTransition?.kind == .hiding
@@ -669,7 +698,34 @@ final class LiveLyricsWallpaperController: ObservableObject {
         startRevealTransition(kind: .revealing, fromOpacity: fromOpacity, fromScale: fromScale)
     }
 
-    /// 일시정지·정지 → 0.45초 페이드아웃 뒤 `orderOut` (그 뒤 0% CPU/GPU).
+    /// v2.6.9 — 일시정지·정지 유예: 배경을 보이는 상태로 10초 기다린다.
+    /// 유예 동안 `model.isPlaying`은 이미 false라 모션·물결 파문은 즉시 멈춰 CPU를 아낀다.
+    /// 10초 뒤에도 멈춰 있으면 `fadeOutWindows()`로 페이드아웃 + 살짝 줌아웃 퇴장을 시작한다.
+    private func schedulePauseDismissIfNeeded() {
+        cancelPauseDismissWork()
+        guard isActive, revealTransition?.kind != .hiding else { return }
+        pauseGraceGeneration &+= 1
+        let gen = pauseGraceGeneration
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, gen == self.pauseGraceGeneration else { return }
+                self.pauseDismissWork = nil
+                guard !self.model.isPlaying, self.enabled, !self.suspended else { return }
+                self.fadeOutWindows()
+            }
+        }
+        pauseDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pauseGraceDuration, execute: work)
+    }
+
+    /// v2.6.9 — 대기 중인 일시정지 유예 타이머를 취소한다(재생 재개·잠금·화면 변경·설정 끔·종료).
+    private func cancelPauseDismissWork() {
+        pauseDismissWork?.cancel()
+        pauseDismissWork = nil
+        pauseGraceGeneration &+= 1
+    }
+
+    /// 일시정지·정지 유예가 끝난 뒤 → 등장의 역재생(0.65초 easeIn 페이드아웃 + 살짝 줌아웃) 뒤 `orderOut` (그 뒤 0% CPU/GPU).
     private func fadeOutWindows() {
         guard isActive else { return }
         model.ripples.clear()
@@ -717,10 +773,12 @@ final class LiveLyricsWallpaperController: ObservableObject {
                 stopRevealTimer()
             }
         case .hiding:
-            // 0.45초 동안 smoothstep 페이드아웃 — 줌은 그대로 둔다.
-            let eased = raw * raw * (3.0 - 2.0 * raw)
+            // v2.6.9 — 등장(easeOutCubic · 1.045→1.0)의 정확한 역재생: easeInCubic · opacity→0 + scale 1.0→1.045(살짝 줌아웃).
+            let eased = raw * raw * raw
             let opacity = t.fromOpacity * (1.0 - eased)
+            let scale = t.fromScale + (Self.revealStartScale - t.fromScale) * eased
             for w in windows { w.alphaValue = CGFloat(opacity) }
+            if abs(model.revealScale - scale) > 0.0004 { model.revealScale = scale }
             if raw >= 1.0 {
                 finishHide()
             }
@@ -745,6 +803,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
     /// 잠금·화면 잠자기처럼 즉시 숨겨야 할 때 (애니메이션 없음).
     private func hideWindowsImmediately() {
+        cancelPauseDismissWork()
         stopRevealTimer()
         revealTransition = nil
         model.ripples.clear()
@@ -758,6 +817,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
 
     private func cancelRevealTransition() {
+        cancelPauseDismissWork()
         stopRevealTimer()
         revealTransition = nil
     }
@@ -780,6 +840,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
 
     private func closeWindows() {
+        cancelPauseDismissWork()
         stopRevealTimer()
         revealTransition = nil
         model.ripples.clear()
@@ -835,6 +896,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
 
     func shutdown() {
+        cancelPauseDismissWork()
         ambientTask?.cancel()
         ambientTask = nil
         let nc = NotificationCenter.default
@@ -928,6 +990,7 @@ struct LiveLyricsWallpaperView: View {
         }
         .ignoresSafeArea()
         // v2.4.4 — 재생 시작 시 1.045 → 1.0으로 부드럽게 줌인하며 등장 (창 alphaValue 페이드와 함께).
+        // v2.6.9 — 퇴장은 반대로 1.0 → 1.045로 살짝 줌아웃하며 페이드아웃.
         .scaleEffect(CGFloat(model.revealScale), anchor: .center)
     }
 
