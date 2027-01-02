@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import QuartzCore
 import CoreGraphics
 import Combine
@@ -154,7 +155,7 @@ final class SpectrumEngine: ObservableObject {
         systemSuspended = false
         guard realRequested else { return }
         // 아직 잠금 화면이거나 디스플레이가 꺼져 있으면 다음 해제/깨우기 알림을 기다린다.
-        guard !LockScreenManager.screenIsActuallyLocked(), !CGDisplayIsAsleep(CGMainDisplayID()) else { return }
+        guard !LockScreenManager.screenIsActuallyLocked(), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         unlockGeneration += 1
         let gen = unlockGeneration
         cancelRetry()
@@ -466,7 +467,7 @@ final class SpectrumEngine: ObservableObject {
 
     private func runScheduledRetry() async {
         guard realRequested, playing, !systemSuspended else { return }
-        guard !LockScreenManager.screenIsActuallyLocked(), !CGDisplayIsAsleep(CGMainDisplayID()) else { return }
+        guard !LockScreenManager.screenIsActuallyLocked(), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         if isRealCapturing || startingCapture { return }
         // 첫 시도(사용자가 켠 경우)와 달리 자동 재시도는 권한 팝업을 띄우지 않는다.
         let started = await performStartCapture(autoRetry: true)
