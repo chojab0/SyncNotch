@@ -2104,20 +2104,28 @@ struct LyricLineContent: View {
     /// v2.6.5 — Apple Music 스타일 간주 점 3개(`• • •`).
     /// 간주 구간에 들어오면 왼쪽 점부터 차례로 채워지고, 각 점은 진행률에 맞춰 밝아지며 아주 은은하게 숨 쉰다.
     private var interludeDotsRow: some View {
-        let dotSize = max(5, fontSize * 0.191)
-        let spacing = max(7, fontSize * 0.30)
-        return HStack(spacing: spacing) {
+        let dotSize: CGFloat = max(5, fontSize * 0.191)
+        let gap: CGFloat = max(7, fontSize * 0.30)
+        let verticalPad: CGFloat = fontSize * 0.10
+        return HStack(spacing: gap) {
             ForEach(0..<3, id: \.self) { i in
-                let fill = min(1.0, max(0.0, interludeProgress * 3.0 - Double(i)))
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: dotSize, height: dotSize)
-                    .opacity(0.26 + 0.74 * fill)
-                    .scaleEffect(CGFloat(0.92 + 0.08 * fill + 0.06 * interludeWave * fill))
+                interludeDot(at: i, size: dotSize)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, fontSize * 0.10)
+        .padding(.vertical, verticalPad)
+    }
+
+    /// 간주 점 하나 — 진행률이 오면 왼쪽부터 차례로 밝아지고 아주 은은하게 숨 쉰다.
+    private func interludeDot(at index: Int, size: CGFloat) -> some View {
+        let fill: Double = min(1.0, max(0.0, interludeProgress * 3.0 - Double(index)))
+        let dotOpacity: Double = 0.26 + 0.74 * fill
+        let dotScale: CGFloat = CGFloat(0.92 + 0.08 * fill + 0.06 * interludeWave * fill)
+        return Circle()
+            .fill(Color.white)
+            .frame(width: size, height: size)
+            .opacity(dotOpacity)
+            .scaleEffect(dotScale)
     }
 
     /// 단어별로 실제 불투명도가 다른 **연결된 `Text`** — 자연 줄바꿈(2줄)에서도 읽는 순서대로 음절별로 차오른다.
