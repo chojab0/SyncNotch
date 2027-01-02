@@ -13,6 +13,10 @@ import CoreGraphics
 /// - v2.5.5: 그림자·무거운 흰 테두리 없이 **진짜 픽셀 색 굴절** — 파문 밴드(~52pt) 전체에서 UV를 최대로
 ///   약 31pt(기본 1.2) 밀고, R/G/B를 각각 변위×1.18 / ×1.00 / ×0.82 위치에서 샘플하는 프리즘 분산을 한다.
 ///   `maxSampleOffset` 72pt는 60pt × 1.18 = 70.8pt를 담을 수 있어 그대로 72×72pt다.
+/// - v2.6.0: 프리즘 크로마틱 분산(3회 샘플)을 **완전히 제거**하고 beatpaper풍의 깨끗한
+///   **단일 샘플 방사형 사인파 물결**(`sin(freq·local) · 가우시안 포락선 · 감쇠`)로 교체했다.
+///   스페큘러는 양의 파동 마루에만 `+0.12 · crest`(어두운 그림자 링 없음). 최대 변위 26pt(기본 1.2)로
+///   `maxSampleOffset` 72pt 안에 여유 있게 들어온다. 파문이 없을 때는 `layerEffect` 자체를 건너뛴다.
 /// - `default.metallib`이 번들에 없거나(비정상 실행 환경) 좌표가 아직 준비되지 않았으면 `nil`을 돌려주고,
 ///   화면은 효과 없이 원본 배경을 그대로 그린다 — 앱이 크래시하지 않는다.
 enum WaterRippleShader {
@@ -20,7 +24,7 @@ enum WaterRippleShader {
     static let functionName = "syncnotchWaterRipple"
     /// 파문 하나의 수명(초) — `LiveWallpaperRippleModel`의 drop.duration과 같다.
     static let lifetime: Double = 1.65
-    /// 셰이더가 원본 레이어에서 최대 ±70.8pt(클램프 60pt × 분산 1.18)까지 샘플하므로 그보다 조금 넉넉한 경계 여유 (v2.5.5: 72 유지).
+    /// v2.6.0 — 단일 샘플 방사형 사인파 물결: 최대 변위 26pt × 2.0(강도 상한) = 52pt를 담을 수 있는 72×72pt 여유.
     static let maxSampleOffset = CGSize(width: 72, height: 72)
     /// 앨범 표지 모서리 반경 — 라이브 가사 바탕화면의 앨범 클립 모양(26pt)과 같다.
     static let albumCornerRadius: Double = 26

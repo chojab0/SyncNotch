@@ -26,6 +26,41 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🧪 v2.6.0 — 실험실 Face ID (Beta) + 잠금 날개 입장 안무 + 타이머·햅틱·모션 개편
+
+1. **설정 → 실험실 (Labs) 탭 — Glance풍 실험실 Face ID (Beta)** (`LabsSettingsSection.swift` · `FaceIDManager.swift` · `FaceIDKeychainStore.swift` · `FaceIDLockView.swift` — 기본 OFF · 보안 우선)
+   - **100% 온디바이스**: `AVFoundation` 카메라 프레임을 RAM에서만 `Vision`(`VNGenerateImageFeaturePrintRequest` · `VNDetectFaceLandmarksRequest` · `VNDetectRectanglesRequest`)으로 분석하고 즉시 버린다. 이미지 저장·전송 0.
+   - **AES-GCM 암호화 금고**: 256비트 열쇠를 macOS 키체인에 `kSecAccessControlBiometryAny`(Touch ID) 우선으로 저장(거부되면 키체인 + 앱 수준 Touch ID 게이트로 대체). 얼굴 특징점과 macOS 로그인 비밀번호는 이 열쇠로 AES-GCM 암호화해 `~/.syncnotch/FaceID/`(0600)에만 저장.
+   - **두 겹 생존 확인** (엄격도 `보통`/`강함`): 거부 단서 = 화면·사진 사각 테두리, 평면 반짝임. `강함`은 + 자연스러운 깜빡임(눈 EAR) 또는 고개·코 이동 시차 중 최소 1개.
+   - **권위 있는 잠금 게이트**: `CGSSessionScreenIsLocked == true`일 때만 `CGEvent`로 비밀번호 주입 · 잠금 사이클당 1회 · 일치/실패/시간 초과(20초) 즉시 카메라 끔.
+   - **잠금 화면 오른쪽 날개**: `faceid` 회전 스캔 링 → 흰색 `checkmark` 모프(일치) / `#FF453A` 레드 + 감쇠 흔들림(불일치·스푸핑). 왼쪽은 Apple `lock.fill → lock.open.fill` 그대로.
+   - **얼굴 등록 시트**: 라이브 카메라 미리보기 + 진행 링, 정면/좌/우/위/아래 5방향 자동 촬영(+수동 `지금 촬영`), 로그인 비밀번호 입력. **`모든 얼굴·비밀번호 데이터 삭제`** 버튼으로 키체인 열쇠·암호문 파일·캐시를 즉시 삭제. `NSCameraUsageDescription` 추가.
+2. **잠금 날개 입장 안무** (`LockScreenNotchView.swift` — "처음에 터치 아이디랑 잠금 아이콘이 나올때 노치랑 따라나와야하는데 그냥 뚝 그자리에서 나외")
+   - 잠금 화면이 처음 열릴 때 왼쪽 자물쇠와 오른쪽 Touch ID/Face ID/비밀번호 글리프가 안쪽(`offset ±18pt · scale 0.62 · opacity 0`)에서 시작해, 알약이 열리는 `NotchMotion.expand` 스프링과 정확히 같은 박자로 `CompactNotchShape` 안을 미끄러져 나온다.
+3. **짧고 또렷한 2~4ms 클릭 햅틱** (`StrongHapticEngine.swift` · `SettingsStore.swift` · `Constants.swift` — "이거 햅틱 너무 센데 / 소리가 좀 이상한거 같지")
+   - 12~18ms 사인파 묶음(‘드르륵’)을 2~4ms 단발 임펄스로 교체(호버 3ms · 틱 2ms · 포스 클릭 4ms). 기본 세기 1.0 → **0.45**, 슬라이더·저장 범위 **0.15…0.85**(예전 기본값 1.0은 자동 이전). 폴백은 `NSHapticFeedbackManager.alignment`.
+4. **타이머 눈금자 드래그 가드** (`NotchController.swift` · `TimerNotchView.swift` · `NotchExpandedView.swift` — "타이머 조절하다가 마우스가 딴데로 이동하면 노치가 꺼짐")
+   - 마우스 버튼을 누르고 있거나 눈금자 드래그 플래그(`setDragGuard`)가 켜진 동안에는 알약 밖으로 나가도 접지 않는다. 놓으면 평소 0.32초 지연대로 닫힌다.
+5. **아이폰 다이나믹 아일랜드 타이머** (`TimerNotchView.swift` — 참고 사진 `IMG_4856.jpg`)
+   - 왼쪽: 어두운 반투명 `#FF9F0A` 트랙 원 + 선명한 `#FF9F0A` 남은 시간 호 + 중심에서 호 끝을 가리키는 짧은 주황 시계바늘 틱. 오른쪽: 굵은 tabular `#FF9F0A` 시간, 한 자리 분에도 앞 0 없음(`0:48` · `4:12` · `12:05`).
+6. **알람 울림 테두리·헤일로 제거** (`NotchRootView.swift` — "끝나면 나오는 테두리 주황색 이거 없애줘")
+   - `TimerRingHalo` 앰버 헤일로와 `shape.stroke(Color.timerOrange…)` 키라인을 제거해, 울림 중에는 순수한 검은 다이나믹 아일랜드 알약 안에 흔들리는 종·카운트다운·원형 아이콘 버튼만 남는다.
+7. **펼침 ↔ 접힘 2단계 연속 안무** (`NotchController.swift` · `NotchRootView.swift` · `NotchStyle.swift` — "노치가 안쪽으로 사라짐 >> 펼쳐짐 / 노치가 없어짐 >> 노치가 표시됨")
+   - 펼치기: 컴팩트 날개 내용이 가운데로 오므라들며 사라짐(`NotchMotion.wingTuck` 0.11s) → 펼친 카드가 `NotchMotion.expand`(블러 7.5→0pt)로 피어남.
+   - 접기: 펼친 카드가 내용을 마스크 안에 남긴 채 `notchWidth`까지 닫힘(`NotchMotion.collapse`) → 0.26초 뒤 컴팩트 날개 내용이 `NotchMotion.wingReveal` 스프링으로 바깥으로 미끄러져 나옴(이중 고스팅·뚝 끊김 없음).
+8. **라이브 가사 바탕화면 렉·순간이동 수정** (`LiveLyricsWallpaperController.swift` — "가끔씩 배경인가 그거 좀 순간이동 되는 게 보이고 노래 틀고 배경 나오니깐 렉 걸려")
+   - GPU 절감: `FluidMeshBackground`를 **0.5× 내부 해상도** Canvas로 그려 GPU 바이쿨리어 업스케일(`renderScale = 0.5`)하고 `TimelineView`를 **30fps**(`1/30`)로 제한(정적 표지 호흡도 30fps). 파문이 하나도 없으면(`ripples.isEmpty`) `layerEffect`와 TimelineView를 **통째로 건너뛰어** 평소 재생 중 Metal 셰이더 비용 0%.
+   - 순간이동 제거: `FluidMeshClock`이 위상을 `2π`로 되감지 않고(비정수 방울 속도 때문에 약 12.6초마다 점프하던 원인) 앞으로만 누적하며, 일시정지·가리짐 복귀 시 `min(dt, 0.05)`로 이어 감. `meshColors` 교체는 `setMeshColors`로 **0.9초 easeInOut 크로스페이드**(하드 스냅 없음).
+   - 추가 다듬기: **모든 `.plusLighter` · `.screen` 가산 블렌드를 제거**하고 전부 부드러운 `.normal`로 바꿔 네온 핫스팟·눈부심을 없앴다. 같은 곡의 팔레트는 다시 계산·덮어쓰지 않고(폴백으로 되돌리지도 않는다), 곡이 실제로 바뀐 뒤 처음 오는 진짜 팔레트만 0.9초 크로스페이드한다.
+9. **깨끗한 단일 샘플 물결 왜곡** (`WaterRipple.metal` — "그리고 왜곡을 이렇게 하라는게 아닌데 / beatpaper에서 나오는 왜곡")
+   - v2.5.5의 R/G/B 프리즘 크로마틱 분산(3회 샘플 · 무지개 색테두리)을 **완전히 제거**하고, beatpaper풍의 깨끗한 **단일 샘플 방사형 사인파 물결**로 교체: `local = SDF − radius`, `env = exp(−local²/2σ²)`, `wave = sin(freq·local)·env·fade·exp(−decay·age)`, `layer.sample(clamp(pos + dir·wave·maxDisp·strength))`. 스페큘러는 **양의 파동 마루에만 `+0.12 · crest`**(어두운 그림자 링·음수 감쇠 0). 최대 변위 26pt(기본 1.2).
+10. **macOS Space(데스크톱) 전환 시 노치 "튀어나옴" 방지** (`NotchController.swift` — "가끔씩 데스크톱 이동할때 syncnotch가 튀어나와서 다시 돌아가져")
+   - 노치 패널 동작을 `[.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle, .transient]`로 고정(**`.moveToActiveSpace` 절대 없음**)하고, `activeSpaceDidChangeNotification` 직후와 90ms 뒤 두 번 `reassertSpacePinnedBehavior()`로 동작·프레임을 즉시 재고정한다.
+11. **잠금화면 재생 카드 — 순수 리퀴드 글라스 `.clear`** (`LockScreenNowPlayingView.swift` — "잠금화면 이거 카드가 좀 뿌얛게 보여" / "순수 리퀴드 글라스 써줘")
+   - macOS 26+에서 `NSGlassEffectView.style`을 뿌연 `.regular` → **결정처럼 맑은 `.clear`**로 바꾸고, 어두운 스크림·틴트·수동 흰 테두리·광택 오버레이를 모두 없앴다 — **100% 순수 Apple `NSGlassEffectView(.clear)`** 그 자체.
+
+---
+
 ## 🌈 v2.5.5 — 다채로운 블렌딩 색 메시 + 진짜 색 굴절 물결 + 회색 팔레트·기본 HUD·지문 오탐·한/영 표시
 
 1. **다채로운 블렌딩 색 메시 (`FluidMeshBackground` · `WallpaperMeshRichness`)** (`LiveLyricsWallpaperController.swift` · `Models.swift` · `SettingsStore.swift` · `Constants.swift` · `SettingsSections.swift`)

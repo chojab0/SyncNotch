@@ -72,10 +72,11 @@ final class LiveWallpaperRippleModel: ObservableObject {
 /// PlayerEngine의 20fps position 틱을 그대로 구독하지 않고, 가사 줄·트랙·재생 상태가
 /// 실제로 바뀔 때만 @Published 값을 갱신해 전체 화면 SwiftUI가 불필요하게 다시 그려지지 않는다.
 /// 흐르는 색 메시(fluid mesh) 배경 전용 위상 적분기 (v2.4.4 — Timer 제거, VSync TimelineView 구동).
-/// - 예전의 `Timer(36fps)`를 없애고, `FluidMeshBackground` 안의
-///   `TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating))`가 매 VSync 프레임마다
-///   `phase(at:)`를 불러 위상을 진행시킨다 — 120Hz ProMotion에서 정확히 2:1(60fps) 리듬이라 저더가 없다.
-/// - dt를 최대 0.05초로 제한해 일시정지·가려짐·잠금에서 돌아올 때 위상이 튀지 않고 그 자리에서 이어진다.
+/// - v2.6.0 — **순간이동(teleport) 완전 차단**: 예전에는 `truncatingRemainder(2π)`로 위상을 0으로 되감았는데,
+///   방울 속도(`speed[i]`)가 정수가 아니라(0.92 · -0.74 …) 매 `2π`마다(약 12.6초) 모든 방울이 다른 자리로
+///   점프했다. 이제 위상을 **감지 않고 앞으로만 계속 누적**한다(Double 정밀도로 수십 년을 더해도 끊김 없음).
+/// - 일시정지·가려짐·잠금에서 돌아올 때는 `min(dt, 0.05)`로 dt를 잘라 **그 자리에서 이어 간다** —
+///   절대 `now × speed`처럼 시각을 곱해 건너뛰지 않는다 (Strictly monotonic).
 /// - 멈춰 있을 때는 TimelineView 자체가 paused라 이 함수가 호출되지 않는다(0 fps).
 @MainActor
 final class FluidMeshClock {
@@ -84,15 +85,20 @@ final class FluidMeshClock {
     private var lastTime: Double?
     /// 초당 위상 변화량(rad/s) — v2.4.4: 기존 0.21의 약 2.4배(0.50 rad/s)로 색들이 더 활발하게 소용돌이친다.
     static let angularSpeed: Double = 0.50
+    /// 한 스텝에 더할 수 있는 최대 시간(초) — 일시정지·가려짐에서 돌아올 때의 큰 dt를 잘라 순간이동을 막는다.
+    static let maxStep: Double = 0.05
 
     /// 타임라인 프레임 시각(초, `Date.timeIntervalSinceReferenceDate`)을 받아 그 시점의 위상을 돌려준다.
     func phase(at time: Double) -> Double {
         let last = lastTime
-        if let last, time > last {
-            let dt = min(0.05, time - last)
-            phase = (phase + dt * Self.angularSpeed).truncatingRemainder(dividingBy: 2.0 * Double.pi)
+        if let last {
+            // v2.6.0 — 시간이 뒤로 가더라도 절대 음수 dt를 더하지 않는다 (strictly monotonic).
+            let dt = min(Self.maxStep, max(0.0, time - last))
+            if dt > 0 { phase += dt * Self.angularSpeed }
+            lastTime = max(last, time)
+        } else {
+            lastTime = time
         }
-        lastTime = max(last ?? time, time)
         return phase
     }
 }
@@ -137,7 +143,32 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     let ripples = LiveWallpaperRippleModel()
     /// v2.4.0 — 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 (v2.4.1: 색상 다양성 우선 양자화로 뽑은 서로 다른 5색).
     @Published var meshColors: [Color] = AlbumMeshPalette.fallback.colors.map { Color(nsColor: $0) }
-    /// v2.4.4 — 흐르는 색 메시 소용돌이 위상 적분기 — `FluidMeshBackground`의 TimelineView가 60fps로 구동한다.
+    /// v2.6.0 — 팔레트 교체 크로스페이드: 교체 직전의 색과 페이드 시작 시각.
+    /// 곡·표지가 바뀔 때 색이 뚝 끊기지 않고 0.9초 easeInOut으로 부드럽게 섞여 넘어간다.
+    @Published private(set) var meshColorsPrevious: [Color] = AlbumMeshPalette.fallback.colors.map { Color(nsColor: $0) }
+    @Published private(set) var meshColorFadeStart: Date = .distantPast
+    /// v2.6.0 — 팔레트 교체 크로스페이드 길이(초) — 0.9초 easeInOut.
+    static let meshColorFadeDuration: Double = 0.9
+
+    /// v2.6.0 — 컨트롤러가 방금 팔레트를 어느 곡 기준으로 받아들였는지 기록한다.
+    func noteMeshColorsApplied(trackKey: String, isFallback: Bool) {
+        meshColorsTrackKey = trackKey
+        meshColorsAreFallback = isFallback
+    }
+
+    /// v2.6.0 — 새 팔레트를 **절대 뚝 끊지 않고** 0.9초 easeInOut 크로스페이드로 교체한다.
+    func setMeshColors(_ colors: [Color]) {
+        guard colors != meshColors else { return }
+        meshColorsPrevious = meshColors
+        meshColors = colors
+        meshColorFadeStart = Date()
+    }
+    /// v2.6.0 — 현재 `meshColors`가 어느 곡(trackKey)에서 나온 팔레트인지. 같은 곡 안에서 팔레트가 다시
+    /// 계산돼 색이 재배열·덮어쓰이며 배경이 '확' 바뀌는(순간이동처럼 보이는) 현상을 막는다.
+    private(set) var meshColorsTrackKey: String = ""
+    /// v2.6.0 — 현재 `meshColors`가 기본(폴백) 팔레트인지.
+    private(set) var meshColorsAreFallback: Bool = true
+    /// v2.4.4 — 흐르는 색 메시 소용돌이 위상 적분기 — `FluidMeshBackground`의 TimelineView가 구동한다.
     let meshClock = FluidMeshClock()
     /// v2.4.4 — 정적 블러 표지 배경의 아주 느린 회전·스케일 호흡 시간 적분기.
     let breathClock = AmbientBreathClock()
@@ -388,10 +419,26 @@ final class LiveLyricsWallpaperController: ObservableObject {
     }
 
     /// v2.4.0 — 표지에서 뽑은 5색 팔레트를 흐르는 색 메시 배경으로 옮긴다.
+    /// v2.6.0 — 하드 스냅 대신 `setMeshColors`로 0.9초 easeInOut 크로스페이드한다.
     private func updateMeshColors() {
         guard let engine = engine else { return }
-        let colors = engine.albumMesh.colors.map { Color(nsColor: $0) }
-        if model.meshColors != colors { model.meshColors = colors }
+        let key = engine.snapshot.isActive ? engine.snapshot.trackKey : ""
+        let palette = engine.albumMesh
+        let isFallback = palette == .fallback
+        // v2.6.0 — "가끔씩 배경이 확바뀌는데? / 순간이동같이" 수정:
+        // ① 같은 곡의 팔레트를 이미 갖고 있으면 다시 계산·덮어쓰지 않는다 (같은 곡 안 색 재배열 방지).
+        if key == model.meshColorsTrackKey {
+            if isFallback { return }                 // 같은 곡을 폴백으로 되돌리지 않는다
+            if !model.meshColorsAreFallback { return } // 이미 진짜 팔레트를 갖고 있다 → 그대로 유지
+        } else {
+            // ② 곡이 실제로 바뀜: 새 곡의 진짜 팔레트가 아직 없으면(폴백) 이전 곡 색을 그대로 두고 기다린다
+            //    — 폴백으로 한 번 튀었다가 다시 바뀌는 '확' 플립을 막는다.
+            if isFallback { return }
+        }
+        let colors = palette.colors.map { Color(nsColor: $0) }
+        model.noteMeshColorsApplied(trackKey: key, isFallback: isFallback)
+        // ③ 새 곡의 진짜 팔레트는 0.9초 easeInOut 크로스페이드로 부드럽게 섞여 넘어간다.
+        model.setMeshColors(colors)
     }
 
     // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 배경은 0 fps)
@@ -1082,9 +1129,13 @@ private struct AlbumFramePreferenceKey: PreferenceKey {
 ///   Metal `layerEffect`(진짜 물결 왜곡)를 적용한다 — 왜곡은 이 배경 레이어에만 적용되므로
 ///   앨범 표지·제목·가사는 항상 선명하다.
 /// - 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `TimelineView`가 paused로 완전히 멈춘다(0 fps).
-/// - v2.4.4: 배경 모션 자체도 안쪽 `TimelineView(.animation(minimumInterval: 1/60, paused: !motionAnimating))`가
-///   VSync 60fps로 구동한다 — 움직임 ON · 재생 중 · 화면에 보임일 때만 살아 움직이고,
-///   가려지거나 · 일시정지 · 움직임 OFF면 정확히 0 fps로 그 자리에 머문다.
+/// - v2.6.0: 배경 모션의 안쪽 `TimelineView`는 **30fps(`minimumInterval: 1/30`)**로 제한하고
+///   `FluidMeshBackground`를 **0.5× 내부 해상도**로 그려 GPU 부담을 크게 줄였다(부드러운 그라데이션은
+///   GPU 바이쿨리어 필터 업스케일로도 차이를 알 수 없다).
+/// - v2.6.0: 물결은 파문이 **실제로 퍼지는 동안만** 켜진다 — `ripples.isEmpty`이면 `layerEffect`와
+///   바깥 `TimelineView`를 통째로 거치지 않아 평소 재생 중 Metal 셰이더 비용이 **0**이다.
+/// - v2.4.4: 배경 모션 자체도 안쪽 `TimelineView`가 구동한다 — 움직임 ON · 재생 중 · 화면에 보임일 때만
+///   살아 움직이고, 가려지거나 · 일시정지 · 움직임 OFF면 정확히 0 fps로 그 자리에 머문다.
 /// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 원본 배경만 그린다 — 크래시 없음.
 private struct AmbientWallpaperBackground: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
@@ -1098,10 +1149,19 @@ private struct AmbientWallpaperBackground: View {
         model.motionEnabled && model.isPlaying && !model.occluded
     }
 
+    /// v2.6.0 — 물결 왜곡을 켜야 하는지: 파문이 실제로 퍼지고 있고 · 보이고 · 설정 ON · 셰이더 있음.
+    private var rippleActive: Bool {
+        WaterRippleShader.isAvailable && model.rippleEnabled && !model.occluded && !ripples.drops.isEmpty
+    }
+
     var body: some View {
         Group {
             if model.backgroundStyle == .fluidMesh {
-                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
+                rippleApplied(FluidMeshBackground(colors: model.meshColors,
+                                                   previousColors: model.meshColorsPrevious,
+                                                   fadeStart: model.meshColorFadeStart,
+                                                   fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                                   clock: model.meshClock,
                                                    size: viewSize, animating: motionAnimating,
                                                    richness: model.meshRichness))
             } else if let bg = model.ambientImage {
@@ -1109,16 +1169,22 @@ private struct AmbientWallpaperBackground: View {
                                                     size: viewSize, animating: motionAnimating))
             } else {
                 // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
-                rippleApplied(FluidMeshBackground(colors: model.meshColors, clock: model.meshClock,
+                rippleApplied(FluidMeshBackground(colors: model.meshColors,
+                                                   previousColors: model.meshColorsPrevious,
+                                                   fadeStart: model.meshColorFadeStart,
+                                                   fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                                   clock: model.meshClock,
                                                    size: viewSize, animating: motionAnimating,
                                                    richness: model.meshRichness))
             }
         }
     }
 
+    /// v2.6.0 — 파문이 하나도 없으면 **`layerEffect`와 TimelineView 자체를 통째로 건너뛴다** (`ripples.isEmpty` 바이패스, 유휴 비용 0%).
+    /// 파문이 실제로 퍼지는 동안에만 Metal 물결 왜곡을 입힌다.
     @ViewBuilder private func rippleApplied<Base: View>(_ base: Base) -> some View {
-        if WaterRippleShader.isAvailable && model.rippleEnabled {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: ripples.drops.isEmpty || model.occluded)) { timeline in
+        if rippleActive {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
                 let now = timeline.date.timeIntervalSinceReferenceDate
                 if !model.occluded, !ripples.drops.isEmpty,
                    let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
@@ -1148,7 +1214,8 @@ private struct BreathingAmbientImage: View {
     let animating: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating)) { timeline in
+        // v2.6.0 — 아주 느린 호흡이므로 30fps면 충분하다 (GPU·배터리 부담 감소).
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animating)) { timeline in
             let t = clock.elapsed(at: timeline.date.timeIntervalSinceReferenceDate)
             let angle = sin(t * 0.34) * 1.1
             let scale = CGFloat(1.085 + 0.020 * sin(t * 0.47 + 0.9))
@@ -1175,11 +1242,20 @@ private struct BreathingAmbientImage: View {
 ///   `FluidMeshClock.phase(at:)`를 진행시킨다 — 120Hz ProMotion에서 정확히 2:1(60fps). 멈춰 있으면 0 fps.
 private struct FluidMeshBackground: View {
     let colors: [Color]
+    /// v2.6.0 — 팔레트 크로스페이드: 이전 색 · 시작 시각 · 길이(초, 0.9s easeInOut).
+    var previousColors: [Color] = []
+    var fadeStart: Date = .distantPast
+    var fadeDuration: Double = 0.9
     let clock: FluidMeshClock
     let size: CGSize
     let animating: Bool
     /// v2.5.5 — 색감 모드 (앨범 색 다채롭게 / 오로라·보색 확장).
     var richness: WallpaperMeshRichness = .album
+
+    /// v2.6.0 — 내부 렌더링 해상도 배율 (0.45~0.5×) — GPU 비용을 4분의 1로.
+    static let renderScale: CGFloat = 0.5
+    /// v2.6.0 — 느리게 떠다니는 방울은 30fps면 60fps와 구분되지 않는다 (GPU 부담 절반).
+    static let frameInterval: Double = 1.0 / 30.0
 
     // v2.5.5 — 8개의 작고 진한 보석 방울: 0…2 = 깊은 바탕(anchor, normal) · 3…7 = 빛나는 강조(accent, screen/plusLighter)
     private static let blobCount = 8
@@ -1188,8 +1264,9 @@ private struct FluidMeshBackground: View {
     private static let speed: [Double] = [0.92, -0.74, 0.58, -0.84, 0.68, -0.62, 0.78, -0.70]
     private static let radiusScale: [CGFloat] = [0.48, 0.44, 0.40, 0.36, 0.34, 0.33, 0.32, 0.31]
     private static let alpha: [Double] = [0.78, 0.74, 0.70, 0.70, 0.68, 0.66, 0.64, 0.62]
-    /// 깊은 바탕 3개는 normal, 빛나는 강조 5개는 screen / plusLighter 로 진짜 섞고 빛난다.
-    private static let blend: [GraphicsContext.BlendMode] = [.normal, .normal, .normal, .plusLighter, .screen, .screen, .plusLighter, .screen]
+    /// v2.6.0 — "부담스럽기도 하고…" 수정: `.plusLighter` · `.screen` 가산 블렌드는 밝은 네온 핫스팟을 만들어
+    /// 눈부셨다 → **전부 부드러운 `.normal`**(벨벳처럼 겹쳐 섞임)으로 바꿨다 — 번쩍임·네온 핫스팟 없음.
+    private static let blend: [GraphicsContext.BlendMode] = [.normal, .normal, .normal, .normal, .normal, .normal, .normal, .normal]
     /// v2.5.5 — 색 메시 전용 채도 부스트(×1.34 — 색이 있는 색에만 적용).
     private static let saturationBoost: CGFloat = 1.34
     /// v2.5.5 — 이 채도 미만은 중성색(회색·실버·차콜·크림)으로 보고 채도를 부풀리지 않는다.
@@ -1200,9 +1277,9 @@ private struct FluidMeshBackground: View {
     private static let auroraAnalogous: [Double] = [28, -28, 110, -70]
 
     /// 표지에서 뽑은 원본 색(가공 전).
-    private func raw(_ index: Int) -> Color {
-        guard !colors.isEmpty else { return Color(hexValue: 0x2A2A44) }
-        return colors[index % colors.count]
+    private func raw(_ index: Int, in source: [Color]) -> Color {
+        guard !source.isEmpty else { return Color(hexValue: 0x2A2A44) }
+        return source[index % source.count]
     }
 
     /// `Color`를 sRGB HSB로 바꿔 **색이 있는 색만** 채도를 올린다(×1.34).
@@ -1225,28 +1302,52 @@ private struct FluidMeshBackground: View {
     }
 
     /// 지금 모드의 8방울 색 팔레트 (앞 3개 = 바탕 anchor, 뒤 5개 = 강조 accent).
-    private var palette: [Color] {
-        let base: [Color] = (0..<5).map { Self.vivid(raw($0)) }
+    private func palette(for source: [Color]) -> [Color] {
+        let base: [Color] = (0..<5).map { Self.vivid(raw($0, in: source)) }
         let anchors: [Color] = [base[0], base[1], base[2]]
         let accents: [Color]
         switch richness {
         case .album:
             accents = [
-                Self.vivid(raw(3), brighten: 1.10),
-                Self.vivid(raw(4), brighten: 1.10),
-                Self.vivid(raw(0), brighten: 1.14),
-                Self.vivid(raw(3), brighten: 1.16),
-                Self.vivid(raw(4), brighten: 1.16)
+                Self.vivid(raw(3, in: source), brighten: 1.10),
+                Self.vivid(raw(4, in: source), brighten: 1.10),
+                Self.vivid(raw(0, in: source), brighten: 1.14),
+                Self.vivid(raw(3, in: source), brighten: 1.16),
+                Self.vivid(raw(4, in: source), brighten: 1.16)
             ]
         case .aurora:
-            accents = auroraAccents(from: base)
+            accents = auroraAccents(from: base, source: source)
         }
         return anchors + accents
     }
 
+    /// v2.6.0 — 이전 팔레트 → 새 팔레트를 0.9초 easeInOut(smoothstep)으로 색 보간한다.
+    /// 교체 직후가 아니면(평소) 새 팔레트를 그대로 돌려준다.
+    private func blendedPalette(at now: Double) -> [Color] {
+        let target = palette(for: colors)
+        guard fadeDuration > 0.01, !previousColors.isEmpty, previousColors != colors else { return target }
+        let elapsed = now - fadeStart.timeIntervalSinceReferenceDate
+        guard elapsed >= 0, elapsed < fadeDuration else { return target }
+        let t = min(1.0, max(0.0, elapsed / fadeDuration))
+        let eased = t * t * (3.0 - 2.0 * t)   // easeInOut
+        let from = palette(for: previousColors)
+        return zip(from, target).map { Self.mixColor($0, $1, eased) }
+    }
+
+    /// 두 `Color`를 sRGB에서 성분별로 선형 보간한다.
+    private static func mixColor(_ a: Color, _ b: Color, _ t: Double) -> Color {
+        guard let na = NSColor(a).usingColorSpace(.sRGB), let nb = NSColor(b).usingColorSpace(.sRGB) else { return b }
+        let k = CGFloat(min(1.0, max(0.0, t)))
+        return Color(.sRGB,
+                     red: Double(na.redComponent + (nb.redComponent - na.redComponent) * k),
+                     green: Double(na.greenComponent + (nb.greenComponent - na.greenComponent) * k),
+                     blue: Double(na.blueComponent + (nb.blueComponent - na.blueComponent) * k),
+                     opacity: Double(na.alphaComponent + (nb.alphaComponent - na.alphaComponent) * k))
+    }
+
     /// v2.5.5 — 오로라 모드: 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색 4개를
     /// 합성하고, 남는 1자리에는 앨범 색(4번째)을 밝혀 넣는다. 회색뿐인 표지도 기본 보라로 폴백해 피어난다.
-    private func auroraAccents(from base: [Color]) -> [Color] {
+    private func auroraAccents(from base: [Color], source: [Color]) -> [Color] {
         var best: (h: CGFloat, s: CGFloat, b: CGFloat) = (0.72, 0.72, 0.86)
         var bestScore: CGFloat = -1
         for c in base {
@@ -1277,14 +1378,18 @@ private struct FluidMeshBackground: View {
             ribbon(Self.auroraAnalogous[3], 0.95, 1.04),  // 삼각 −70° (보색 쪽)
             ribbon(Self.auroraAnalogous[0], 1.00, 1.08),  // 아날로그 +28°
             ribbon(Self.auroraAnalogous[1], 1.00, 1.04),  // 아날로그 −28°
-            Self.vivid(raw(3), brighten: 1.14)            // 앨범 색
+            Self.vivid(raw(3, in: source), brighten: 1.14)            // 앨범 색
         ]
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animating)) { timeline in
-            let phase = clock.phase(at: timeline.date.timeIntervalSinceReferenceDate)
-            let blobs = palette
+        // v2.6.0 — 30fps TimelineView + 0.5× 내부 해상도 Canvas → GPU 바이쿨리어 업스케일.
+        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: !animating)) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            let phase = clock.phase(at: now)
+            let blobs = blendedPalette(at: now)
+            let low = CGSize(width: max(1, size.width * Self.renderScale),
+                             height: max(1, size.height * Self.renderScale))
             Canvas { context, canvasSize in
                 let full = Path(CGRect(origin: .zero, size: canvasSize))
                 // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색) — normal
@@ -1317,8 +1422,13 @@ private struct FluidMeshBackground: View {
                 }
                 context.blendMode = .normal
             }
+            .frame(width: low.width, height: low.height)
+            // 0.5×로 그린 Canvas를 GPU가 부드럽게(바이쿨리어) 2× 업스케일해 화면을 채운다.
+            .scaleEffect(1.0 / Self.renderScale, anchor: .center)
             .frame(width: size.width, height: size.height)
+            .clipped()
         }
+        .frame(width: size.width, height: size.height)
     }
 }
 

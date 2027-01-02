@@ -62,7 +62,17 @@ func formatTimerDuration(_ duration: TimeInterval) -> String {
     return String(format: "%02d:%02d", s / 60, s % 60)
 }
 
-/// 스톱워치 경과 — 0.1초까지 `01:23.4` (1시간 넘으면 `1:02:03.4`).
+/// v2.6.0 — 컴팩트 노치 타이머 카운트다운 — **분이 한 자리여도 앞에 0을 붙이지 않는다** (`0:48`, `4:12`, `12:05`).
+/// (참고 사진 `IMG_4856.jpg` — 아이폰 다이나믹 아일랜드 라이브 액티비티 타이머)
+func formatTimerCompactClock(_ remaining: TimeInterval) -> String {
+    let s = max(0, Int(ceil(max(0, remaining) - 0.0001)))
+    if s >= 3600 {
+        return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+    }
+    return String(format: "%d:%02d", s / 60, s % 60)
+}
+
+/// 스톱워치 경과 — 0.1초까지 `00:01.4` (1시간 넘으면 `1:02:03.4`).
 func formatStopwatchElapsed(_ elapsed: TimeInterval) -> String {
     let tenths = Int(max(0, elapsed) * 10)
     let t = tenths % 10
@@ -210,11 +220,13 @@ enum TimerBellSwing {
 
 // MARK: - 원형 진행 링
 
-/// 컴팩트 노치 왼쪽 날개의 주황색 원형 진행 링 — 남은 시간이 줄면 호가 함께 줄어든다.
+/// v2.6.0 — 아이폰 다이나믹 아일랜드 라이브 액티비티 타이머 링 (참고 사진 `IMG_4856.jpg`).
+/// - 어둡게 깔린 반투명 주황 트랙 원 + 선명한 `#FF9F0A` 남은 시간 호
+/// - 호의 끝(남은 시간이 끝나는 지점)을 가리키는 **짧은 주황 시계바늘 틱** — 링 중심에서 호 끝 방향으로 뻗는다.
 struct TimerProgressRing: View {
     /// 경과 비율 0…1 (링은 `1 - progress` 만큼 남는다).
     var progress: Double
-    var lineWidth: CGFloat = 2.4
+    var lineWidth: CGFloat = 2.2
     var size: CGFloat = 20
     var paused: Bool = false
     var glow: Bool = true
@@ -223,20 +235,39 @@ struct TimerProgressRing: View {
         CGFloat(min(1, max(0.0001, 1 - progress)))
     }
 
+    /// 시계바늘 틱의 각도(도) — 12시(-90°)에서 남은 호를 따라 시계 방향으로 끝까지.
+    private var handAngle: Double {
+        -90 + 360 * Double(remainingFraction)
+    }
+
+    /// 시계바늘 틱 길이 — 링 중심에서 반지름의 약 70%까지.
+    private var handLength: CGFloat {
+        max(4, (size / 2 - lineWidth / 2) * 0.72)
+    }
+
     var body: some View {
         ZStack {
+            // 어두운 반투명 트랙 원
             Circle()
-                .stroke(Color.timerOrange.opacity(0.22), lineWidth: lineWidth)
+                .stroke(Color.timerOrange.opacity(0.24), lineWidth: lineWidth)
+            // 남은 시간 호
             Circle()
                 .trim(from: 0, to: remainingFraction)
                 .stroke(Color.timerOrange.opacity(paused ? 0.55 : 1.0),
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .shadow(color: Color.timerOrange.opacity(glow && !paused ? 0.65 : 0), radius: 3.5)
+                .shadow(color: Color.timerOrange.opacity(glow && !paused ? 0.45 : 0), radius: 2.5)
             if paused {
                 Image(systemName: "pause.fill")
                     .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(Color.timerOrange.opacity(0.85))
+                    .foregroundStyle(Color.timerOrange.opacity(0.9))
+            } else {
+                // 시계바늘 틱 — 중심에서 호 끝 방향으로 짧게 뻗는다.
+                Capsule(style: .continuous)
+                    .fill(Color.timerOrange)
+                    .frame(width: handLength, height: max(1.8, lineWidth * 0.9))
+                    .offset(x: handLength / 2)
+                    .rotationEffect(.degrees(handAngle))
             }
         }
         .frame(width: size, height: size)
@@ -301,7 +332,7 @@ struct TimerCompactNotchView: View {
                     .foregroundStyle(Color.timerOrange.opacity(data.paused ? 0.6 : 1.0))
                     .shadow(color: Color.timerOrange.opacity(data.paused ? 0 : 0.55), radius: 4)
             } else {
-                TimerProgressRing(progress: data.progress, lineWidth: 2.4, size: 20, paused: data.paused)
+                TimerProgressRing(progress: data.progress, lineWidth: 2.2, size: 20, paused: data.paused)
             }
         } else {
             Color.clear
@@ -310,10 +341,11 @@ struct TimerCompactNotchView: View {
 
     @ViewBuilder private func trailing(data: TimerDisplayData?) -> some View {
         if let data = data {
+            // v2.6.0 — 굵은 tabular `#FF9F0A` 시간, 한 자리 분에는 앞 0을 붙이지 않는다 (`0:48` · `4:12` · `12:05`).
             Text(data.kind == .stopwatch
                  ? formatStopwatchElapsed(data.elapsed)
-                 : formatTimerCountdown(data.remaining))
-                .font(.system(size: data.kind == .stopwatch ? 11 : 12, weight: .semibold).monospacedDigit())
+                 : formatTimerCompactClock(data.remaining))
+                .font(.system(size: data.kind == .stopwatch ? 11 : 13, weight: .bold).monospacedDigit())
                 .foregroundStyle(Color.timerOrange.opacity(data.paused ? 0.62 : 1.0))
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -439,56 +471,11 @@ struct TimerRingingView: View {
     }
 }
 
-/// 알약 뒤로 번지는 앰버 헤일로 (울림 중에만).
-struct TimerRingHalo: View {
-    let width: CGFloat
-    let height: CGFloat
-    let radius: CGFloat
-    let roundTop: Bool
-    /// v2.5.2 — 상단 역라운드 이음새 반지름(0 = 기존 직각).
-    var topEarRadius: CGFloat = 0
-    /// v2.5.2 — 화면 맨 위에서 헤일로를 지워 하드웨어 노치와 만나는 부분이 번지지 않게 하는 높이(보통 하드웨어 노치 높이).
-    var notchHeight: CGFloat = 30
-    let pulse: Double
+// MARK: - v2.6.0 알람 테두리 제거
 
-    var body: some View {
-        CompactNotchShape(bottomRadius: radius, roundTop: roundTop, topEarRadius: topEarRadius)
-            .stroke(Color.timerOrange.opacity(0.45 + 0.35 * pulse), lineWidth: 11)
-            .blur(radius: 12)
-            .frame(width: width + topEarRadius * 2, height: height)
-            .shadow(color: Color.timerAmber.opacity(0.55 + 0.3 * pulse), radius: 22)
-            // v2.5.2 — 화면 맨 위(하드웨어 노치·카메라 자리)에서는 헤일로가 0으로 사라지고,
-            // 좌우 낮은 변과 아래쪽에서만 주황빛이 번진다.
-            .mask(alignment: .top) {
-                RingTopFadeMask(height: height, notchHeight: notchHeight)
-            }
-            .allowsHitTesting(false)
-    }
-}
-
-/// v2.5.2 — 알람 카드의 주황 키라인·헤일로가 화면 맨 위의 기존 하드웨어 노치와 만나는 부분에서
-/// 깨끗이 사라지도록 하는 세로 알파 마스크.
-/// 위에서부터 `notchHeight * 0.45`까지는 완전 투명 → `notchHeight * 0.95`에서 가득 찬다.
-struct RingTopFadeMask: View {
-    let height: CGFloat
-    let notchHeight: CGFloat
-
-    var body: some View {
-        let h = max(height, 1)
-        let clearEnd = min(1, max(0, (notchHeight * 0.45) / h))
-        let fullStart = min(1, max(clearEnd, (notchHeight * 0.95) / h))
-        LinearGradient(
-            stops: [
-                .init(color: Color.black.opacity(0), location: 0),
-                .init(color: Color.black.opacity(0), location: clearEnd),
-                .init(color: Color.black, location: fullStart),
-                .init(color: Color.black, location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-}
+/// v2.6.0 — 알람(울림) 카드에서는 주황 키라인 테두리·앰버 헤일로를 없앴다("끝나면 나오는 테두리 주황색 이거 없얔줘").
+/// 순수한 검은 다이나믹 아일랜드 알약 안에 흔들리는 종·카운트다운·원형 아이콘 버튼만 남는다.
+/// (예전 `TimerRingHalo` · `RingTopFadeMask`는 `NotchRootView`에서 사용을 제거해 삭제했다.)
 
 // MARK: - 펼친 카드: 타이머 탭
 
@@ -500,6 +487,8 @@ struct TimerExpandedIslandView: View {
 
     /// v2.5.4 — 눈금자 슬라이더로 고른 분 (1…60, 기본 5분).
     @State private var quickStartMinutes: Int = 5
+    /// v2.6.0 — 타이머 눈금자를 드래그하는 동안 노치가 접히지 않도록 알려 주는 콜백.
+    var onDragActive: (Bool) -> Void = { _ in }
 
     private var hasActive: Bool {
         timer.phase == .running || timer.phase == .paused || timer.stopwatchActive
@@ -733,7 +722,7 @@ struct TimerExpandedIslandView: View {
                 .buttonStyle(TimerPressButtonStyle())
                 .help("\(minutes)분 타이머 시작")
             }
-            TimerMinuteRuler(minutes: $quickStartMinutes)
+            TimerMinuteRuler(minutes: $quickStartMinutes, onDragActive: onDragActive)
                 .frame(height: 36)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -750,14 +739,18 @@ struct TimerMinuteRuler: View {
     @Binding var minutes: Int
     var range: ClosedRange<Int> = 1...60
     var spacing: CGFloat = 9
+    /// v2.6.0 — 드래그 시작(true)/끝(false) 알림 — 드래그 중 마우스가 노치 밖으로 나가도 접히지 않는 가드.
+    var onDragActive: (Bool) -> Void = { _ in }
 
     @State private var dragValue: CGFloat
     @State private var dragStartValue: CGFloat? = nil
 
-    init(minutes: Binding<Int>, range: ClosedRange<Int> = 1...60, spacing: CGFloat = 9) {
+    init(minutes: Binding<Int>, range: ClosedRange<Int> = 1...60, spacing: CGFloat = 9,
+         onDragActive: @escaping (Bool) -> Void = { _ in }) {
         self._minutes = minutes
         self.range = range
         self.spacing = spacing
+        self.onDragActive = onDragActive
         self._dragValue = State(initialValue: CGFloat(min(range.upperBound, max(range.lowerBound, minutes.wrappedValue))))
     }
 
@@ -821,7 +814,11 @@ struct TimerMinuteRuler: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
-                        if dragStartValue == nil { dragStartValue = dragValue }
+                        if dragStartValue == nil {
+                            dragStartValue = dragValue
+                            // v2.6.0 — 드래그 시작: 마우스가 노치 밖으로 나가도 접힘 방지
+                            onDragActive(true)
+                        }
                         let start = dragStartValue ?? dragValue
                         // 왼쪽으로 끌면 눈금이 왼쪽으로 흐르며 분이 커진다 (실제 눈금자 스크롤).
                         let raw = start - g.translation.width / spacing
@@ -842,6 +839,8 @@ struct TimerMinuteRuler: View {
                         let snapped = CGFloat(min(range.upperBound, max(range.lowerBound, Int(dragValue.rounded()))))
                         dragValue = snapped
                         if minutes != Int(snapped) { minutes = Int(snapped) }
+                        // v2.6.0 — 드래그 끝: 이제 마우스가 바깥에 있으면 평소 접힘 지연대로 닫힌다.
+                        onDragActive(false)
                     }
             )
         }

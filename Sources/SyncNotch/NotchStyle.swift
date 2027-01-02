@@ -54,6 +54,18 @@ enum NotchMotion {
     static let seamless = Animation.spring(response: 0.32, dampingFraction: 0.96)
     /// 펼침 시작 직전, 접힌 날개의 작은 앨범 아트·스펙트럼을 순식간에 집어넣는 ease-in (v2.3)
     static let wingRecede = Animation.easeIn(duration: 0.075)
+    /// v2.6.0 — 펼치기 1단계: 컴팩트 날개 내용(아트·스펙트럼 또는 타이머 링·시간)이 가운데로 오므라들며 사라지는 ease-in (~0.11초).
+    /// 이 동작이 끝난 뒤에야 펼친 카드가 바깥으로 피어난다 ("노치가 안쪽으로 사라짐 >> 펼쳐짐").
+    static let wingTuck = Animation.easeIn(duration: 0.11)
+    /// v2.6.0 — 접기 2단계: 카드가 notchWidth까지 닫힌 뒤 컴팩트 날개 내용이 바깥으로 미끄러져 나오는 스프링 (~0.12초).
+    static let wingReveal = Animation.spring(response: 0.22, dampingFraction: 0.80)
+    /// v2.6.0 — 펼치기 1단계(날개 오므라들기) 지속 시간(초).
+    static let wingTuckDuration: Double = 0.11
+    /// v2.6.0 — 접기 1단계: 펼친 카드가 notchWidth까지 닫히는 `collapse` 스프링이 정착할 때까지 기다리는 시간(초).
+    /// 이 시간 뒤에야 컴팩트 날개 내용이 다시 나타난다 ("노치가 없어짐 >> 노치가 표시됨").
+    static let collapseSettleDelay: Double = 0.26
+    /// v2.6.0 — 접기 2단계 날개 등장 스프링이 끝난 뒤 `.visible`로 정리하기까지의 시간(초).
+    static let wingRevealSettleDelay: Double = 0.20
     /// 펼칠 때만 7.5pt → 0pt로 걷히는 초점 모션 블러 (v2.5.4 — 120Hz에서도 눈에 보이도록 7.5pt · 0.28초 ease-out)
     static let expandFocusBlur = Animation.easeOut(duration: 0.28)
     /// 펼침 시작 후 날개 내용이 다시 드러나기까지의 짧은 지연(초)

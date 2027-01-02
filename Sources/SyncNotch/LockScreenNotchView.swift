@@ -123,9 +123,18 @@ struct LockScreenNotchView: View {
     @ObservedObject var locks: LockScreenManager
     /// v2.4.3 — '키 입력 시 비밀번호 애니메이션으로 전환' 설정값.
     var autoSwitchToPasswordOnType: Bool = true
+    /// v2.6.0 — 실험실 Face ID (Beta) — 오른쪽 날개를 Apple Face ID 연출로 그린다.
+    @ObservedObject var faceID: FaceIDManager
+    /// v2.6.0 — 실험실 Face ID 켜짐 설정(기본 꺼짐).
+    var faceIDEnabled: Bool = false
     /// v2.5.3 — 검은 알약과 **똑같은 실루엣**으로 자르기 위한 상단 역라운드(이음새) 반지름.
     /// `NotchRootView`가 알약과 같은 `NotchEar.radius(...)` 값을 넘긴다(노치 없는 디스플레이·직각 옵션이면 0).
     var topEarRadius: CGFloat = 0
+
+    /// v2.6.0 — 처음 잠금 화면(.locked)이 열릴 때 왼쪽 자물쇠·오른쪽 지문/Face ID 날개가
+    /// 알약의 열림 스프링(`NotchMotion.expand`)과 **같은 박자로** 하드웨어 노치 안쪽에서 바깥으로 미끄러져 나온다.
+    @State private var wingsRevealed = false
+    @State private var wingEntranceToken = 0
 
     private var stage: LockScreenManager.LockPresentation.Stage { presentation.stage }
     /// v2.5.3 — 해제 직후 알약이 맨 하드웨어 노치까지 닫히는 단계.
@@ -145,6 +154,48 @@ struct LockScreenNotchView: View {
 
     /// v2.5.3 — 접힐 때 각 아이콘이 가운데(하드웨어 노치 안)로 들어가는 가로 이동량(pt).
     private var retractDX: CGFloat { metrics.wingWidth * 0.9 }
+
+    /// v2.6.0 — 잠금 화면이 처음 열릴 때 날개가 안쪽에서 시작하는 가로 이동량(pt) · 배율 · 투명도.
+    private var entranceDX: CGFloat { 18 }
+    private var entranceScale: CGFloat { 0.62 }
+
+    /// 왼쪽 날개의 가로 이동 — 닫힘(안쪽으로 0.9 wingWidth) 또는 열림 입장(안쪽으로 18pt) → 제자리(0).
+    private var leftWingDX: CGFloat {
+        if collapsed { return retractDX }
+        return wingsRevealed ? 0 : entranceDX
+    }
+
+    /// 오른쪽 날개의 가로 이동 — 왼쪽의 반대 방향.
+    private var rightWingDX: CGFloat {
+        if collapsed { return -retractDX }
+        return wingsRevealed ? 0 : -entranceDX
+    }
+
+    private var wingScale: CGFloat {
+        wingsRevealed ? 1.0 : entranceScale
+    }
+
+    private var wingOpacity: Double {
+        wingsRevealed ? 1.0 : 0.0
+    }
+
+    /// v2.6.0 — 잠금 입장 안무: 알약이 하드웨어 노치에서 열리는 `NotchMotion.expand` 스프링과 같은 박자.
+    private func startWingEntranceIfNeeded() {
+        guard stage == .locked else {
+            wingsRevealed = true
+            return
+        }
+        wingEntranceToken += 1
+        let token = wingEntranceToken
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { wingsRevealed = false }
+        // 한 틱 뒤(접힌 날개 상태가 먼저 그려진 뒤) 알약 열림 스프링과 함께 바깥으로 미끄러진다.
+        DispatchQueue.main.async {
+            guard token == wingEntranceToken else { return }
+            withAnimation(NotchMotion.expand) { wingsRevealed = true }
+        }
+    }
 
     /// v2.5.3 — 접힘(`.postUnlockClosed`)은 알약이 닫히는 `NotchMotion.collapse`와 같은 커브를 쓴다.
     private var stageAnimation: Animation {
@@ -167,20 +218,30 @@ struct LockScreenNotchView: View {
             HStack(spacing: 0) {
                 // 왼쪽 (v2.3.1): 진짜 Apple SF Symbol 자물쇠 — 잠김 `lock.fill` → 해제 `lock.open.fill`.
                 // v2.5.3: 닫힐 때 알약과 같이 안쪽으로 밀려 들어가며 사라진다.
+                // v2.6.0: 처음 열릴 때 하드웨어 노치 안쪽(18pt)에서 scale 0.62 · opacity 0으로 시작해
+                //         알약 열림 스프링(NotchMotion.expand)과 함께 바깥 날개 자리로 미끄러져 나온다.
                 ZStack {
                     ApplePadlockView(stage: stage)
                         .frame(width: 22, height: 22)
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
-                .offset(x: collapsed ? retractDX : 0)
+                .offset(x: leftWingDX)
+                .scaleEffect(wingScale)
+                .opacity(wingOpacity)
+                .animation(NotchMotion.expand, value: wingsRevealed)
 
                 Spacer(minLength: 0)
 
                 // 오른쪽: iPhone Duo Touch ID 지문 / 비밀번호 글리프 → 해제 순간 흰 체크
                 // v2.4.3: 잠금 중 키 입력이 감지되면(autoSwitchToPasswordOnType) Touch ID 소나 대신
                 // 비밀번호 마스크 글리프로 부드럽게 교차 전환한다.
+                // v2.6.0: 실험실 Face ID가 켜져 있고 얼굴이 등록돼 있으면 Apple Face ID 연출을 그린다.
                 ZStack {
-                    if stage == .flash {
+                    let useFaceID = faceIDEnabled && faceID.hasTemplates
+                    if useFaceID {
+                        FaceIDLockView(stage: stage, state: faceID.state)
+                            .transition(.opacity)
+                    } else if stage == .flash {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(Color.white)
@@ -220,7 +281,10 @@ struct LockScreenNotchView: View {
                 }
                 .frame(width: m.wingWidth, height: m.notchHeight)
                 .animation(.spring(response: 0.32, dampingFraction: 0.80), value: stage)
-                .offset(x: collapsed ? -retractDX : 0)
+                .offset(x: rightWingDX)
+                .scaleEffect(wingScale)
+                .opacity(wingOpacity)
+                .animation(NotchMotion.expand, value: wingsRevealed)
             }
             .frame(width: m.compactWidth, height: m.notchHeight)
             .scaleEffect(contentScale, anchor: .top)
@@ -233,6 +297,11 @@ struct LockScreenNotchView: View {
         .frame(width: silhouetteWidth, height: m.notchHeight, alignment: .top)
         .clipShape(silhouette)
         .animation(stageAnimation, value: stage)
+        .onAppear { startWingEntranceIfNeeded() }
+        .onChange(of: stage) { _, newStage in
+            // 새 잠금 사이클(.locked로 다시 시작)일 때만 입장 안무를 다시 재생한다.
+            if newStage == .locked { startWingEntranceIfNeeded() }
+        }
     }
 }
 

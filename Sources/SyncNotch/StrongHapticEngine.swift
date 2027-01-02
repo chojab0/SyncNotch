@@ -2,59 +2,65 @@ import Foundation
 import AppKit
 import QuartzCore
 
-/// v2.5.4 — 강한 트랙패드 햅틱 ("햅틱 더 세게" · 물리 강도 1.0).
+/// v2.6.0 — **짧고 또렷한 Apple풍 2~4ms 클릭 햅틱** ("이거 햅틱 너무 센데" · "이거 왜 햅틱 소리가 좀 이상한거 같지").
+///
+/// v2.5.4의 12–18ms 사인파 묶음(155–260Hz · 1.0 세기)은 모터가 ‘드르륵!’ 하고 길게 울리는 소리로 들렸다.
+/// 이제 모든 두드림은 2~4ms **단발 임펄스**(톤 하나 · 저주파 혼합 없음)로 바꿔 ‘톡’ 하는 짧은 기계식 클릭만 남긴다.
+/// - `hapticStrength` 기본값 1.0 → **0.45**, 슬라이더/저장 범위 **0.15…0.85** (트랙패드를 거칠게 흔들지 못하게).
+/// - `NSHapticFeedbackManager.levelChange` 대신 더 또렷한 `.alignment`로 대체한다.
 ///
 /// MultitouchSupport.framework(비공개)의 Force Touch 액추에이터를
 /// `dlopen`/`dlsym`으로 동적 로드해(`MTActuatorCreateFromDeviceID` · `MTActuatorOpen` ·
 /// `MTActuationCreateFromDictionary` · `MTActuatorActuate` · `MTActuatorClose`) macOS 기본
-/// `NSHapticFeedbackManager.levelChange`보다 훨씬 또렷하고 묵직한 "물리 클릭"을 만든다.
+/// `NSHapticFeedbackManager`보다 또렷한 “톡” 클릭을 만든다.
 /// 비공개 프레임워크를 링크하지 않으므로 빌드·서명 오류가 없다.
 ///
 /// 안전 한계 — 어떤 경우에도 넘지 않는다:
-///   · 모터 출력(level)은 0.0…1.0(`maxLevel`)으로 항상 클램프. 사용자 세기(0.2…1.0)는 그 안에서만 곱해진다.
-///   · 한 번의 구동은 8–18ms(최대 18ms) — 짧은 단발 펄스라 모터가 과열되지 않는다.
+///   · 모터 출력(level)은 0.0…0.85로 항상 클램프.
+///   · 한 번의 구동은 **2–4ms** 단발 임펄스 — 짧은 클릭이라 모터가 과열되지 않는다.
 ///   · 연속 호출은 30ms 간격으로 제한하고, 호버 진입은 호출부(NotchController)의 0.18초 디바운스를 그대로 지킨다.
-///   · 주파수는 진동에 잘 느껴지는 120–320Hz 대역 안으로 클램프한다.
+///   · 주파수는 저역 클릭 대역(120–320Hz) 안으로 클램프한다.
 ///   · 트랙패드가 없거나 액추에이터를 열지 못하거나 반환값이 0이 아니면 즉시
-///     순정 `NSHapticFeedbackManager.levelChange`로 자동 대체한다(크래시 없음).
+///     순정 `NSHapticFeedbackManager.alignment`로 자동 대체한다(크래시 없음).
 ///   · 앱 종료 시 `shutdown()`이 `MTActuatorClose`로 핸들을 바로 닫는다.
 final class StrongHapticEngine {
     static let shared = StrongHapticEngine()
 
     enum ThumpKind {
-        case hover       // 노치 호버 진입 — 0.85 × strength · 12ms
-        case scrubTick   // 진행 막대 정밀 감도 틱 — 0.65 × strength · 8ms
-        case forceClick  // 노치 세게 클릭(Force Click) — 1.0 × strength · 18ms
+        case hover       // 노치 호버 진입 — 0.85 × strength · 3ms 단발 클릭
+        case scrubTick   // 진행 막대·타이머 눈금러 틱 — 0.70 × strength · 2ms 단발 클릭
+        case forceClick  // 노치 세게 클릭(Force Click) — 1.0 × strength · 4ms 단발 클릭
     }
 
-    // MARK: 안전 상수
-    static let maxLevel: Float = 1.0
-    static let minStrength: Double = 0.2
-    static let maxStrength: Double = 1.0
-    static let minPulseMs: Double = 4.0
-    static let maxPulseMs: Double = 18.0
+    // MARK: 안전 상수 (v2.6.0 — 상한 0.85 · 임펄스 2–4ms)
+    static let maxLevel: Float = 0.85
+    static let minStrength: Double = 0.15
+    static let maxStrength: Double = 0.85
+    static let defaultStrength: Double = 0.45
+    static let minPulseMs: Double = 2.0
+    static let maxPulseMs: Double = 4.0
     static let minHz: Double = 120.0
     static let maxHz: Double = 320.0
     /// 연속 구동 최소 간격(초) — 실수로 연타해도 모터를 쉬게 한다.
-    static let minThumpInterval: TimeInterval = 0.03
+    static let minThumpInterval: TimeInterval = 0.028
     /// 액추에이터 열기 실패 후 다시 시도하기까지의 대기(초) — 트랙패드 핫플러그 대비.
     static let openRetryCooldown: TimeInterval = 5.0
 
     struct Pulse {
         let gain: Float          // strength에 곱하는 배율 (0…1)
-        let durationMs: Double   // 구동 시간 (ms)
+        let durationMs: Double   // 구동 시간 (ms) — v2.6.0은 2…4ms 단발 임펄스만
         let hz: Double           // 주 진동수 (120–320Hz)
     }
 
     static func pulse(for kind: ThumpKind) -> Pulse {
         switch kind {
-        case .hover:      return Pulse(gain: 0.85, durationMs: 12.0, hz: 215.0)
-        case .scrubTick:  return Pulse(gain: 0.65, durationMs: 8.0,  hz: 260.0)
-        case .forceClick: return Pulse(gain: 1.00, durationMs: 18.0, hz: 155.0)
+        case .hover:      return Pulse(gain: 0.85, durationMs: 3.0, hz: 220.0)
+        case .scrubTick:  return Pulse(gain: 0.70, durationMs: 2.0, hz: 280.0)
+        case .forceClick: return Pulse(gain: 1.00, durationMs: 4.0, hz: 160.0)
         }
     }
 
-    /// strength(0.2…1.0)와 배율을 곱한 최종 모터 출력. 항상 0…1.0 안으로 클램프한다.
+    /// strength(0.15…0.85)와 배율을 곱한 최종 모터 출력. 항상 0…maxLevel 안으로 클램프한다.
     static func clampedLevel(gain: Float, strength: Double) -> Float {
         let safeStrength = min(maxStrength, max(0.0, strength))
         let raw = Double(max(0.0, gain)) * safeStrength
@@ -134,7 +140,7 @@ final class StrongHapticEngine {
     // MARK: - 설정
 
     /// 설정 → 일반의 `strongHapticsEnabled` · `hapticStrength`를 그대로 반영한다.
-    /// 세기는 0.2…1.0 밖으로 나가지 않는다(하드웨어 안전 상한 1.0).
+    /// 세기는 0.15…0.85 밖으로 나가지 않는다(안전 상한 0.85).
     func configure(enabled: Bool, strength: Double) {
         self.enabled = enabled
         self.strength = min(StrongHapticEngine.maxStrength, max(StrongHapticEngine.minStrength, strength))
@@ -179,9 +185,9 @@ final class StrongHapticEngine {
         fallbackSystemFeedback()
     }
 
-    /// 순정 공개 API 촉각 — 비공개 액추에이터를 못 쓸 때의 안전한 대체.
+    /// 순정 공개 API 촉각 — 비공개 액추에이터를 못 쓸 때의 안전한 대체 (v2.6.0: 더 또렷한 `.alignment`).
     private func fallbackSystemFeedback() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
     // MARK: - Force Touch 액추에이터 열기 / 닫기
@@ -263,7 +269,12 @@ final class StrongHapticEngine {
 
     // MARK: - 구동
 
-    /// 액추에이터에 사인 톤 묶음을 `ms` 동안 `level`로 재생한다. (모든 값은 여기서 한 번 더 안전 클램프)
+    /// 액추에이터에 **2~4ms 단발 임펄스**를 `level`로 재생한다. (모든 값은 여기서 한 번 더 안전 클램프)
+    ///
+    /// v2.6.0 — 예전의 두 톤(주파수 + 0.5× 배음) 사인 묶음을 버리고 저역 단일 톤 하나만 2–4ms 동안 울린다.
+    /// 배음·긴 구동 시간이 ‘드르륵’ 소리의 원인이었다. 짧은 단일 임펄스는 트랙패드를 ‘톡’ 두드린 듯한
+    /// 기계식 클릭으로만 느껴진다. (내장 Apple actuation ID 1/2/3 직접 호출은 인자 규약(포인터/정수)을
+    /// 실기기로 검증할 수 없어 채택하지 않았다 — 잘못 부르면 매 호버에 크래시할 수 있다.)
     private func playActuation(hz: Double, ms: Double, level: Float) -> Bool {
         guard let actuationCreate = actuationCreate,
               let actuationActuate = actuationActuate,
@@ -272,18 +283,14 @@ final class StrongHapticEngine {
         let safeLevel = min(StrongHapticEngine.maxLevel, max(0.0, level))
         let safeMs = min(StrongHapticEngine.maxPulseMs, max(StrongHapticEngine.minPulseMs, ms))
         let primaryHz = min(StrongHapticEngine.maxHz, max(StrongHapticEngine.minHz, hz))
-        let secondHz = min(StrongHapticEngine.maxHz, max(StrongHapticEngine.minHz, primaryHz * 0.5))
-        let tones: [(hz: Double, amp: Double)] = [(hz: primaryHz, amp: 0.68), (hz: secondHz, amp: 0.32)]
-        let sum = max(tones.reduce(0.0) { $0 + $1.amp }, 0.0001)
-        let toneDicts: [[String: Any]] = tones.map { tone in
-            [
-                "Type": "Sine",
-                "Amplitude": tone.amp / sum,
-                "DurationMS": safeMs,
-                "DelayMS": 0.0,
-                "FrequencykHz": tone.hz / 1000.0
-            ]
-        }
+        // 단발 임펄스 — 톤 하나(진폭 1.0), 배음·두 번째 톤 없음.
+        let toneDicts: [[String: Any]] = [[
+            "Type": "Sine",
+            "Amplitude": 1.0,
+            "DurationMS": safeMs,
+            "DelayMS": 0.0,
+            "FrequencykHz": primaryHz / 1000.0
+        ]]
         let shape: [String: Any] = [
             "BaseWaveform": ["Type": "Gaussian", "Amplitude": 0.0, "DurationMS": safeMs],
             "Tones": toneDicts

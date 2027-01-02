@@ -36,7 +36,10 @@ struct NotchExpandedView: View {
 
             Group {
                 if controller.expandedTab == .timer {
-                    TimerExpandedIslandView(timer: timer, clockApp: clockApp)
+                    // v2.6.0 — 타이머 눈금자 드래그 중에는 마우스가 노치 밖으로 나가도 접히지 않는 가드.
+                    TimerExpandedIslandView(timer: timer, clockApp: clockApp, onDragActive: { active in
+                        controller.setDragGuard(active)
+                    })
                 } else {
                     NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
                                          showLyric: settings.showLyricBar && !engine.barText.isEmpty)

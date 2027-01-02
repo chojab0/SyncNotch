@@ -9,6 +9,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case lock
     case wallpaper
     case timer
+    case labs
     case general
 
     var id: String { rawValue }
@@ -22,6 +23,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .lock: return "잠금화면"
         case .wallpaper: return "배경화면"
         case .timer: return "타이머"
+        case .labs: return "실험실"
         case .general: return "일반"
         }
     }
@@ -35,6 +37,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .lock: return "lock.fill"
         case .wallpaper: return "photo.on.rectangle.angled"
         case .timer: return "timer"
+        case .labs: return "flask.fill"
         case .general: return "gearshape.fill"
         }
     }
@@ -48,6 +51,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .lock: return "잠금화면 노치 UI와 Glance 양보"
         case .wallpaper: return "앨범 아트 앰비언트 바탕화면"
         case .timer: return "내장 타이머 · 스톱워치 · 시계 앱 연동 · 알람 미리보기"
+        case .labs: return "실험실 Face ID (Beta) · 웅캠 얼굴 잠금 해제"
         case .general: return "로그인 시 자동 실행, 메뉴 막대, 키보드 청소"
         }
     }
@@ -82,6 +86,8 @@ struct SettingsRootView: View {
     @ObservedObject var appleMusic: AppleMusicLyricsService
     @ObservedObject var timer: BuiltInTimerStore
     @ObservedObject var clockApp: ClockAppMonitor
+    /// v2.6.0 — 실험실 Face ID (Beta).
+    @ObservedObject var faceID: FaceIDManager
     let actions: SettingsActions
 
     @State private var section: SettingsSection = .home
@@ -225,6 +231,8 @@ struct SettingsRootView: View {
             WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper, edgeGlow: edgeGlow)
         case .timer:
             TimerSectionView(settings: settings, timer: timer, clockApp: clockApp)
+        case .labs:
+            LabsSectionView(settings: settings, faceID: faceID)
         case .general:
             GeneralSectionView(settings: settings, login: login, keyboardClean: keyboardClean, updates: updates, actions: actions)
         }

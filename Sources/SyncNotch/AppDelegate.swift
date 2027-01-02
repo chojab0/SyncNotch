@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let clockApp = ClockAppMonitor()
     /// v2.5.5 — 키보드 입력 소스(한/영) 전환 감시 (권한 0 · Carbon TIS).
     let inputSourceMonitor = InputSourceMonitor()
+    /// v2.6.0 — 실험실 Face ID (Beta) — 기본 꺼짐 · 보안 우선 온디바이스 얼굴 잠금 해제.
+    let faceID = FaceIDManager.shared
 
     private var statusBar: StatusBarController?
     private var settingsWindow: SettingsWindowController?
@@ -42,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.edgeGlow = edgeGlow
         notch.configure(settings: settings, engine: engine, system: system, locks: locks,
                         login: login, keyboardClean: keyboardClean, spectrum: spectrum,
-                        timer: timer, clockApp: clockApp)
+                        timer: timer, clockApp: clockApp, faceID: faceID)
         // v2.4.3 — Force Click 압력 단계 공유 감시자 (노치 세게 클릭 동작 · 진행 막대 정밀 스크럽)
         ForceTouchMonitor.shared.start()
         // v2.5.4 — 강한 트랙패드 햅틱(MultitouchSupport Force Touch 액추에이터) 설정 반영
@@ -74,6 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         locks.autoSwitchProvider = { [weak self] in self?.settings.lockScreenAutoSwitchToPasswordOnType ?? true }
         lockCard.configure(settings: settings, engine: engine, locks: locks, spectrum: spectrum, system: system)
         locks.start()
+        // v2.6.0 — 실험실 Face ID (Beta) — 잠금 상태 감시 · 기본 꺼짐이라 설정 전에는 아무것도 하지 않는다.
+        faceID.configure(settings: settings, locks: locks)
 
         // 3) 시스템 볼륨/밝기 + Apple Music + 스펙트럼
         system.hudAllowedProvider = { [weak self] in
@@ -115,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             login: login, keyboardClean: keyboardClean, spectrum: spectrum,
             wallpaper: wallpaper, liveWallpaper: liveWallpaper, notch: notch, edgeGlow: edgeGlow,
             updates: updates, appleMusic: AppleMusicLyricsService.shared,
-            timer: timer, clockApp: clockApp,
+            timer: timer, clockApp: clockApp, faceID: faceID,
             actions: actions
         )
         settingsWindow = SettingsWindowController(rootView: AnyView(root))
@@ -271,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.stop()
         system.stop()
         locks.stop()
+        faceID.shutdown()
         clockApp.stop()
         timer.shutdown()
         ForceTouchMonitor.shared.stop()

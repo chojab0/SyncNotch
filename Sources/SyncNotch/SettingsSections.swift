@@ -843,11 +843,12 @@ struct GeneralSectionView: View {
             }
 
             // v2.5.4 — 강한 트랙패드 햅틱 (MultitouchSupport Force Touch 액추에이터)
+            // v2.6.0 — 2~4ms 단발 임펄스의 짧고 또렷한 클릭 · 기본 0.45 · 범위 0.15…0.85
             SettingsCard {
                 SettingsCardTitle(title: "트랙패드 햅틱", systemImage: "hand.tap.fill")
                 SettingsToggleRow(
-                    title: "강한 햅틱 (물리 강도 1.0)",
-                    subtitle: "노치에 마우스를 올릴 때·세게 클릭할 때·진행 막대 감도가 바뀔 때 macOS 기본 촉각보다 훨씬 또렷하고 묵직한 트랙패드 클릭을 울려요. 끄면 기존 순정 촉각(.levelChange)으로 돌아가요.",
+                    title: "강한 햅틱 (짧고 또렷한 2~4ms 클릭)",
+                    subtitle: "노치에 마우스를 올릴 때·세게 클릭할 때·진행 막대 감도가 바뀔 때 트랙패드 액추에이터를 2~4ms 단발 임펄스로 한 번 톡 울려요. 끄면 순정 촉각(.alignment)으로 돌아가요.",
                     isOn: $settings.strongHapticsEnabled
                 )
                 HapticStrengthSlider(settings: settings)
@@ -861,7 +862,7 @@ struct GeneralSectionView: View {
                     }
                     Spacer()
                 }
-                SettingsNoteText("호버 0.85×·12ms · 미세 틱 0.65×·8ms · 포스 클릭 1.0×·18ms — 모터 출력은 항상 1.0 이하로 클램프돼요. Force Touch 트랙패드가 없거나 액추에이터를 열지 못하면 자동으로 순정 촉각으로 대체해요.")
+                SettingsNoteText("v2.6.0 — 12~18ms 사인파 묶음이 ‘드르륵’ 소리로 들리던 것을 2~4ms 단발 임펄스로 바꿨어요: 호버 0.85×·3ms · 미세 틱 0.70×·2ms · 포스 클릭 1.0×·4ms. 기본 세기는 0.45이고 슬라이더·저장 범위는 0.15…0.85예요(예전 기본값 1.0은 자동으로 0.45로 이전). 모터 출력은 항상 0.85 이하로 클램프되고, Force Touch 트랙패드가 없거나 액추에이터를 열지 못하면 자동으로 순정 촉각(.alignment)으로 대체해요.")
             }
 
             // v2.4.3 — 노치 세게 클릭(Force Click) 동작 선택
@@ -1062,7 +1063,7 @@ struct EdgeGlowCustomColorRow: View {
     }
 }
 
-/// 강한 트랙패드 햅틱 세기 슬라이더 (v2.5.4 — 0.2…1.0, 기본 1.0, 상한 1.0 고정).
+/// 햅틱 세기 슬라이더 (v2.6.0 — 0.15…0.85, 기본 0.45, 상한 0.85 고정).
 struct HapticStrengthSlider: View {
     @ObservedObject var settings: SettingsStore
 
@@ -1072,15 +1073,15 @@ struct HapticStrengthSlider: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(width: 78, alignment: .leading)
-            Slider(value: $settings.hapticStrength, in: 0.2...1.0, step: 0.05)
+            Slider(value: $settings.hapticStrength, in: StrongHapticEngine.minStrength...StrongHapticEngine.maxStrength, step: 0.05)
                 .controlSize(.small)
                 .tint(Color.syncMint)
             Text(String(format: "%.2fx", settings.hapticStrength))
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
                 .frame(width: 46, alignment: .trailing)
-            SettingsButton(title: "최대 1.0", systemImage: "arrow.uturn.backward", enabled: abs(settings.hapticStrength - 1.0) > 0.001) {
-                settings.hapticStrength = 1.0
+            SettingsButton(title: "기본 0.45", systemImage: "arrow.uturn.backward", enabled: abs(settings.hapticStrength - StrongHapticEngine.defaultStrength) > 0.001) {
+                settings.hapticStrength = StrongHapticEngine.defaultStrength
             }
         }
         .opacity(settings.strongHapticsEnabled ? 1 : 0.45)

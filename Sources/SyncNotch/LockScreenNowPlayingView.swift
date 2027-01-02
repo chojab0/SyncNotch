@@ -80,7 +80,7 @@ enum LockCardMotion {
 }
 
 /// 잠금화면 리퀴드 글래스 Now Playing 카드 (v2.4.2 — 정품 Apple Liquid Glass · iOS 26 4행 레이아웃).
-/// - macOS 26+ 에서는 진짜 Apple Liquid Glass API(`NSGlassEffectView` · `.regular`)를 쓴다.
+/// - macOS 26+ 에서는 진짜 Apple Liquid Glass API(`NSGlassEffectView` · v2.6.0: 순수 `.clear` 스타일)를 쓴다.
 ///   짙은 스크림·틴트 박스를 걷어내 배경화면 색이 유리를 통해 밝고 선명하게 굴절된다.
 ///   macOS 14~15 에서는 `NSVisualEffectView(.hudWindow)` 폴백(기존 룩)으로 내려간다.
 /// - 행 1: 54pt 둥근 앨범 표지(cornerRadius 11) · 굵은 흰색 곡 제목 · 흰색 70% 가수 · 작은 흰색 6바 스펙트럼
@@ -517,15 +517,16 @@ private struct LockCapsuleBar: View {
 
 // MARK: - macOS 26+ 정품 Apple Liquid Glass 배경
 
-/// AppKit `NSGlassEffectView`(.regular) — macOS 26의 진짜 Liquid Glass API.
-/// 실제 배경화면을 굴절·블러해 iOS 26 잠금화면 '지금 재생 중' 카드처럼 밝고 맑게 비친다.
+/// AppKit `NSGlassEffectView`(.clear) — macOS 26/27의 진짜 Liquid Glass API.
+/// v2.6.0 — "잠금화면 이거 카드가 좀 뿌얛게 보여" / "순수 리퀴드 글라스 써줘":
+/// 뿌연 프로스티드 `.regular` 대신 **결정처럼 맑은 `.clear` 스타일**을 쓴다.
 @available(macOS 26.0, *)
 struct NativeLiquidGlassSurface: NSViewRepresentable {
     var cornerRadius: CGFloat
 
     func makeNSView(context: Context) -> NSGlassEffectView {
         let glass = NSGlassEffectView()
-        glass.style = .regular
+        glass.style = .clear
         glass.cornerRadius = cornerRadius
         glass.tintColor = nil
         return glass
@@ -536,42 +537,15 @@ struct NativeLiquidGlassSurface: NSViewRepresentable {
     }
 }
 
-/// macOS 26+ 카드 표면 — 정품 유리 위에 아주 옅은 가독성 그라데이션 + 윗면 스페큘러 광택
-/// + 선명한 헤어라인 스페큘러 엣지(0.8pt)만 얹는다. 짙은 스크림·틴트 박스는 없다.
+/// v2.6.0 — macOS 26+ 카드 표면은 **100% 순수 Apple `NSGlassEffectView(.clear)` 그 자체**다.
+/// 어두운 스크림·틴트·수동 흰 테두리·광택 오버레이를 모두 없앴다 — macOS Tahoe의 네이티브
+/// Liquid Glass가 스스로 말하게 둔다("순수 리퀴드 글라스 써줘").
 @available(macOS 26.0, *)
 private struct NativeGlassCardBackdrop: View {
     var cornerRadius: CGFloat
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return ZStack {
-            NativeLiquidGlassSurface(cornerRadius: cornerRadius)
-
-            // 아주 옅은 가독성 그라데이션 — 유리를 어둡게 덮지 않고 흰 글자만 살짝 받쳐 준다
-            LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.04)],
-                           startPoint: .top, endPoint: .bottom)
-                .clipShape(shape)
-
-            // 유리 윗면 스페큘러 광택
-            LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.0)],
-                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.28))
-                .clipShape(shape)
-
-            // 선명한 헤어라인 스페큘러 엣지
-            shape.strokeBorder(
-                LinearGradient(colors: [Color.white.opacity(0.34), Color.white.opacity(0.12), Color.white.opacity(0.07)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 0.8
-            )
-
-            // 안쪽 상단 모서리의 얇은 스페큘러 하이라이트 헤어라인
-            shape.inset(by: 1.0)
-                .stroke(
-                    LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.04), Color.white.opacity(0.0)],
-                                   startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.40)),
-                    lineWidth: 1
-                )
-        }
+        NativeLiquidGlassSurface(cornerRadius: cornerRadius)
     }
 }
 

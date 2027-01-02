@@ -11,6 +11,18 @@ import CoreGraphics
 @MainActor
 final class NotchController: ObservableObject {
 
+    /// v2.6.0 — 컴팩트 날개 내용의 2단계 전환 안무 상태.
+    /// - `visible`: 평상시 보임
+    /// - `tucking`: 펼치기 1단계 — 가운데로 오므라들며 사라지는 중 (~0.11s)
+    /// - `hidden`: 펼침 또는 접기 1단계 — 알약이 카드로/하드웨어 노치로 닫히는 동안 날개 내용 없음
+    /// - `revealing`: 접기 2단계 — 닫힌 카드에서 날개 내용이 바깥으로 미끄러져 나오는 중 (~0.12s)
+    enum CompactWingPhase: Equatable {
+        case visible
+        case tucking
+        case hidden
+        case revealing
+    }
+
     enum WindowMode: Equatable {
         case hidden
         case normal
@@ -37,6 +49,11 @@ final class NotchController: ObservableObject {
     @Published private(set) var isHovered = false
     /// v2.5.0 — 펼친 카드에서 지금 보고 있는 탭 (음악 ↔ 타이머).
     @Published private(set) var expandedTab: TimerExpandedTab = .music
+    /// v2.6.0 — 컴팩트 날개 내용의 2단계 안무 상태 (펼치기: 안쪽으로 사라짐 → 카드 / 접기: 카드 닫힘 → 날개 복귀).
+    @Published private(set) var compactWingPhase: CompactWingPhase = .visible
+    /// v2.6.0 — 접힘 1단계(펼친 카드가 notchWidth까지 닫히는 중)인 동안 true.
+    /// 펼친 카드 내용이 알약 마스크 안에 남아 카드와 함께 안쪽으로 닫힌다.
+    @Published private(set) var isCollapsing = false
     /// v2.4.4 — 호버 진입 햅틱 0.18초 디바운스.
     private var lastHoverEnterHapticAt: Date = .distantPast
     private static let hoverHapticCooldown: TimeInterval = 0.18
@@ -63,10 +80,16 @@ final class NotchController: ObservableObject {
     private var auxRevealWork: DispatchWorkItem?
     private var auxSettleWork: DispatchWorkItem?
 
-    // 펼침 시퀀스 (날개 집어넣기 → 펼침 → 큰 카드 날개 드러내기 → 초점 블러 걷기)
+    // 펼침 시퀀스 (v2.6.0: 1단계 날개 오므라들기 → 2단계 카드 피어남 → 초점 블러 걷기)
     private var expandWork: DispatchWorkItem?
+    private var tuckWork: DispatchWorkItem?
     private var wingRevealWork: DispatchWorkItem?
     private var blurWork: DispatchWorkItem?
+    // 접힘 시퀀스 (v2.6.0: 1단계 카드가 notchWidth까지 닫힘 → 0.26s 뒤 2단계 날개 바깥으로)
+    private var collapseWingWork: DispatchWorkItem?
+    private var wingRevealSettleWork: DispatchWorkItem?
+    /// v2.6.0 — 타이머 눈금자 등 안쪽 드래그가 진행 중이면 true — 드래그 중에는 마우스가 노치 밖으로 나가도 접지 않는다.
+    private var dragGuardActive = false
     /// 첫 등장을 기다리는 동안 도착한 최신 보조 알약 내용 (음량/밝기 연타 레이스 방지)
     private var pendingAux: PillAux?
 
@@ -91,6 +114,8 @@ final class NotchController: ObservableObject {
     /// v2.5.0 — 내장 타이머/스톱워치와 시계 앱 감시.
     private var timer: BuiltInTimerStore?
     private var clockApp: ClockAppMonitor?
+    /// v2.6.0 — 실험실 Face ID (Beta) — 잠금 화면 연출에 전달한다.
+    private var faceID: FaceIDManager?
     /// v2.5.0 — 지금 곡이 새로 재생되기 시작한 시각 (타이머와 "더 새로운 쪽" 비교용).
     private var musicActivityAt: Date = .distantPast
     private var lastMusicWasPlaying = false
@@ -129,7 +154,8 @@ final class NotchController: ObservableObject {
                    keyboardClean: KeyboardCleanController,
                    spectrum: SpectrumEngine,
                    timer: BuiltInTimerStore,
-                   clockApp: ClockAppMonitor) {
+                   clockApp: ClockAppMonitor,
+                   faceID: FaceIDManager? = nil) {
         self.settings = settings
         self.engine = engine
         self.system = system
@@ -139,6 +165,7 @@ final class NotchController: ObservableObject {
         self.spectrum = spectrum
         self.timer = timer
         self.clockApp = clockApp
+        self.faceID = faceID
 
         recomputeMetrics()
         setupPanel()
@@ -170,8 +197,13 @@ final class NotchController: ObservableObject {
         workspaceTokens.append(wc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.recomputeMetrics()
+                // v2.6.0 — 데스크톱(Space) 이동 때 노치가 옆 Space로 튀어나와 되돌아오는 현상("가끔씩 데스크톱 이동할때 syncnotch가 튀어나와서 다시 돌아가져") 방지:
+                // 모든 Space에 고정되는 동작(.canJoinAllSpaces + .stationary, .moveToActiveSpace 없음)을
+                // 전환 직후와 90ms 뒤 두 번 다시 못 박고 같은 프레임으로 즉시 재고정한다.
+                self?.reassertSpacePinnedBehavior()
                 try? await Task.sleep(nanoseconds: 90_000_000)
                 self?.recomputeMetrics()
+                self?.reassertSpacePinnedBehavior()
             }
         })
         refreshPresentation()
@@ -189,6 +221,7 @@ final class NotchController: ObservableObject {
         auxSettleWork?.cancel()
         auxSettleWork = nil
         cancelExpandSequence()
+        cancelCollapseSequence()
         lockReassertWork?.cancel()
         lockReassertWork = nil
         cancelPostUnlockReassert()
@@ -229,7 +262,7 @@ final class NotchController: ObservableObject {
         p.collectionBehavior = Self.behavior
         let root = NotchRootView(controller: self, settings: settings, engine: engine, locks: locks,
                                  system: system, login: login, keyboardClean: keyboardClean, spectrum: spectrum,
-                                 timer: timer, clockApp: clockApp)
+                                 timer: timer, clockApp: clockApp, faceID: faceID ?? FaceIDManager.shared)
         let host = NSHostingView(rootView: root)
         p.contentView = host
         panel = p
@@ -245,8 +278,29 @@ final class NotchController: ObservableObject {
     }
 
     /// `.transient` — Mission Control(스페이스 개요)에서 선택 가능한 미니어처 창으로 나타나지 않는다.
+    /// v2.4.0 — 노치 패널·잠금 UI 모두 같은 동작: 모든 Space에 고정(.canJoinAllSpaces · .stationary),
+    /// 전체 화면 위 보조(.fullScreenAuxiliary), 앱 전환 순환 제외(.ignoresCycle), Mission Control 미니어처 제외(.transient).
+    /// v2.6.0 — `.moveToActiveSpace`는 절대 넣지 않는다 (Space 이동 때 노치가 따라 튀어나왔다 돌아가는 원인).
     private static var behavior: NSWindow.CollectionBehavior {
-        [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle, .transient]
+        [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle, .transient]
+    }
+
+    /// v2.6.0 — macOS Space(데스크톱) 전환 때 노치 창이 슬라이드해 나갔다 되돌아오지 않도록
+    /// 모든 Space 고정 동작을 다시 못 박는다: [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle, .transient].
+    /// `.moveToActiveSpace`는 절대 넣지 않는다 — 넣으면 Space를 넘길 때 창이 따라 이동하며 '튀어나와 돌아가는' 현상이 생긴다.
+    private func reassertSpacePinnedBehavior() {
+        guard let panel = panel, windowMode != .hidden, !locksDisplayAsleep() else { return }
+        if panel.collectionBehavior != Self.behavior {
+            panel.collectionBehavior = Self.behavior
+        }
+        if windowMode == .normal {
+            applyFrame(fixedPanelFrame, force: true)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func locksDisplayAsleep() -> Bool {
+        locks?.displayAsleep ?? false
     }
 
     /// CoreGraphics 세션 서버가 알려 주는 "실제로 잠김" 상태 (분산 알림은 위조·누락 가능).
@@ -383,6 +437,12 @@ final class NotchController: ObservableObject {
 
     /// 컴팩트 알약의 호버/클릭 히트 영역 — 타이머 알약은 폭이 더 넓다.
     private func compactHitRect() -> CGRect {
+        // v2.6.0 — 접힘 1단계(날개 없는 하드웨어 노치 폭)에는 그 폭만 히트 영역이다.
+        if compactWingPhase == .hidden {
+            return CGRect(x: metrics.screenFrame.midX - metrics.notchWidth / 2,
+                          y: metrics.screenFrame.maxY - metrics.topOffset - metrics.notchHeight,
+                          width: metrics.notchWidth, height: metrics.notchHeight)
+        }
         if let state = timerCompactState() {
             let w = NotchGeometry.timerCompactWidth(metrics, kind: state.kind)
             return CGRect(x: metrics.screenFrame.midX - w / 2,
@@ -421,12 +481,10 @@ final class NotchController: ObservableObject {
             let enteringLock = (windowMode != .lock)
             if enteringLock { cancelPostUnlockReassert() }
             if expanded {
-                cancelExpandSequence()
                 withAnimation(NotchMotion.collapse) { expanded = false }
                 pinned = false
             }
-            if wingContentHidden { wingContentHidden = false }
-            expandBlur = 0
+            resetChoreography()
             lyricExtraInPanel = false
             clearAuxState()
             windowMode = .lock
@@ -497,13 +555,11 @@ final class NotchController: ObservableObject {
     }
 
     private func hidePanel() {
-        cancelExpandSequence()
         if expanded {
             expanded = false
-            pinned = false
         }
-        if wingContentHidden { wingContentHidden = false }
-        expandBlur = 0
+        pinned = false
+        resetChoreography()
         clearAuxState()
         cancelPostUnlockReassert()
         if let p = panel { undelegateLockSpace(p) }
@@ -665,10 +721,12 @@ final class NotchController: ObservableObject {
         }
     }
 
-    // MARK: - 펼치기 / 접기
+    // MARK: - 펼치기 / 접기 (v2.6.0 — 2단계 연속 안무)
 
-    /// 진행 중인 펼침 시퀀스(지연 작업)를 모두 취소하고 날개·블러를 제자리로 돌린다.
+    /// 진행 중인 펼침 시퀀스(날개 오므라들기 대기 포함)를 모두 취소하고 날개·블러를 제자리로 돌린다.
     private func cancelExpandSequence() {
+        tuckWork?.cancel()
+        tuckWork = nil
         expandWork?.cancel()
         expandWork = nil
         wingRevealWork?.cancel()
@@ -677,14 +735,58 @@ final class NotchController: ObservableObject {
         blurWork = nil
     }
 
+    /// v2.6.0 — 접기 2단계(날개 다시 나타나기) 예약 취소.
+    private func cancelCollapseSequence() {
+        collapseWingWork?.cancel()
+        collapseWingWork = nil
+        wingRevealSettleWork?.cancel()
+        wingRevealSettleWork = nil
+    }
+
+    /// v2.6.0 — 펼침/접힘 안무 상태를 즉시 초기 상태로 되돌린다 (숨김 · 잠금 진입 등).
+    private func resetChoreography() {
+        cancelExpandSequence()
+        cancelCollapseSequence()
+        isCollapsing = false
+        compactWingPhase = .visible
+        expandBlur = 0
+    }
+
+    /// v2.6.0 — 타이머 눈금자 등 안쪽 드래그 시작/끝. 드래그 중에는 마우스가 알약 밖으로 나가도 접지 않는다.
+    func setDragGuard(_ active: Bool) {
+        dragGuardActive = active
+        lastInsideExpanded = Date()
+    }
+
+    /// v2.6.0 — 컴팩트 날개 내용이 바깥으로 미끄러져 나오게 한다 (0.12s 스프링 → 끝나면 `.visible`).
+    private func revealCompactWings() {
+        guard compactWingPhase != .visible else { return }
+        if compactWingPhase == .hidden || compactWingPhase == .tucking {
+            withAnimation(NotchMotion.wingReveal) { compactWingPhase = .revealing }
+        } else if compactWingPhase == .revealing {
+            // 이미 스프링이 도는 중이면 정착 확인 작업만 다시 예약한다.
+        }
+        wingRevealSettleWork?.cancel()
+        let done = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.wingRevealSettleWork = nil
+                guard self.compactWingPhase == .revealing, !self.expanded else { return }
+                self.compactWingPhase = .visible
+            }
+        }
+        wingRevealSettleWork = done
+        DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingRevealSettleDelay, execute: done)
+    }
+
     func expand(pinned pin: Bool = false) {
         guard windowMode == .normal, panel != nil else { return }
         if expanded {
             if pin { self.pinned = true }
             return
         }
-        // 이미 펼침 시퀀스(날개 집어넣기 0.075초)가 진행 중이면 중복 시작하지 않는다.
-        if expandWork != nil {
+        // 이미 펼침 안무(1단계 날개 오므라들기 0.11초)가 진행 중이면 중복 시작하지 않는다.
+        if tuckWork != nil || expandWork != nil {
             if pin { self.pinned = true }
             return
         }
@@ -702,25 +804,39 @@ final class NotchController: ObservableObject {
         if !auxRevealed { auxRevealed = true }
         settleWork?.cancel()
         settleWork = nil
+        // 접힘 2단계(날개 복귀)가 예약돼 있었다면 취소하고 곧바로 펼침 안무로 이어 간다.
+        cancelCollapseSequence()
+        isCollapsing = false
 
         if pin { pinned = true }
 
-        // v2.5.2 — 날개 집어넣기 · 지연 없음: 앨범 아트·스펙트럼은 펼침이 시작되는 그 순간부터
-        // 알약 성장·제목·재생버·버튼과 **똑같은 하나의 expand 스프링**으로 접힌 자리 → 펼친 자리까지
-        // 끊김 없이 미끄러져 간다(중간에 사라졌다가 늦게 나타나지 않는다).
-        // 창을 펼친 영역으로 키우고 알약을 스프링으로 자라게 한다.
-        let work = DispatchWorkItem { [weak self] in
+        // 1단계 — 컴팩트 날개 내용(아트·스펙트럼 또는 타이머 링·시간)이 가운데로 오므라들며 사라진다 (~0.11s).
+        // 이 동작이 끝난 뒤에야 펼친 카드가 바깥으로 피어난다 ("노치가 안쪽으로 사라짐 >> 펼쳐짐").
+        withAnimation(NotchMotion.wingTuck) { compactWingPhase = .tucking }
+
+        let tuck = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                self.expandWork = nil
+                self.tuckWork = nil
                 guard self.windowMode == .normal, !self.expanded, let panel = self.panel else { return }
+                // 호버로 펼치는 중인데 그 사이 마우스가 알약 밖으로 나갔으면 펼치지 않고 날개만 되돌린다.
+                if !self.pinned {
+                    let inside = NotchGeometry.expandedShapeRect(self.metrics, lyricExtra: self.lyricBarVisible)
+                        .insetBy(dx: -4, dy: -4)
+                        .contains(NSEvent.mouseLocation)
+                    if !inside {
+                        self.revealCompactWings()
+                        return
+                    }
+                }
+                // 2단계 — 펼친 카드가 바깥으로 피어난다 (expand 스프링 + 7.5pt → 0pt 초점 모션 블러).
                 let extra = self.lyricBarVisible
                 self.lyricExtraInPanel = extra
                 // v2.5.3 — 창은 이미 고정 프레임(펼친 카드를 담을 만큼 넉넉)이라 리사이즈하지 않는다.
                 self.lastInsideExpanded = Date()
                 // v2.5.4 — 펼침 시작과 같은 순간에 7.5pt 모션 블러를 즉시 넣고, 아래 blur 작업이 0.28초 ease-out으로 0pt까지 걷는다.
-                // (여기서 0으로 되돌리지 않는다 — expandBlur를 0으로 만지는 곳은 blur 작업 · collapse · hidePanel 뿐)
                 self.expandBlur = NotchMotion.expandBlurRadius
+                self.compactWingPhase = .hidden
                 // 앨범 아트·스펙트럼·제목·아티스트·재생바·컨트롤·카드 껍데기 모두 이 하나의 스프링을 같이 쓴다.
                 withAnimation(NotchMotion.expand) {
                     self.expanded = true
@@ -742,12 +858,21 @@ final class NotchController: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.015, execute: blur)
             }
         }
-        expandWork = work
-        DispatchQueue.main.async(execute: work)
+        tuckWork = tuck
+        DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.wingTuckDuration, execute: tuck)
     }
 
     func collapse() {
-        // 펼침 대기 중에 접어 달라고 하면 펼치지 않고 그대로 둔다.
+        // 펼침 1단계(날개 오므라들기) 중에 접어 달라고 하면 아직 펼치지 않고 날개를 제자리로 돌린다.
+        if tuckWork != nil {
+            tuckWork?.cancel()
+            tuckWork = nil
+            if !expanded {
+                pinned = false
+                revealCompactWings()
+                return
+            }
+        }
         if expandWork != nil {
             cancelExpandSequence()
             if !expanded {
@@ -764,22 +889,42 @@ final class NotchController: ObservableObject {
         pinned = false
         // 접힐 때의 블러는 항상 0pt — 흐릿한 잔상 없이 깔끔하게 닫힌다.
         expandBlur = 0
-        let work = DispatchWorkItem { [weak self] in
+        cancelCollapseSequence()
+
+        // 1단계 — 펼친 카드가 notchWidth까지 안쪽으로 닫힌다 (NotchMotion.collapse).
+        // 접히는 동안 카드 내용은 알약 마스크 안에 그대로 남아 카드와 함께 안쪽으로 닫힌다 ("노치가 없어짐").
+        isCollapsing = true
+        compactWingPhase = .hidden
+        withAnimation(NotchMotion.collapse) {
+            expanded = false
+        }
+
+        let settle = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self, !self.expanded, self.windowMode == .normal, !self.isTimerRinging() else { return }
+                self.settleWork = nil
                 // v2.5.3 — 창 프레임은 고정(리사이즈 없음). 알약만 SwiftUI 스프링으로 접힌다.
                 self.applyFrame(self.fixedPanelFrame, force: false)
                 self.panel?.orderFrontRegardless()
                 self.refreshMousePassthrough()
             }
         }
-        settleWork = work
-        // 접힘은 실제 하드웨어 노치보다 좁아지지 않도록 오버슈트 없는 스프링(response 0.32 · damping 0.96).
-        // 스프링이 완전히 정착한 뒤(여유 0.62초) 창 앞으로 올리기·클릭 통과를 한 번 더 확인한다.
-        withAnimation(NotchMotion.collapse) {
-            expanded = false
+        settleWork = settle
+        // 접힘 스프링이 완전히 정착한 뒤(여유 0.62초) 창 앞으로 올리기·클릭 통과를 한 번 더 확인한다.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62, execute: settle)
+
+        // 2단계 — 카드가 notchWidth까지 닫힌 뒤(~0.26초) 컴팩트 날개 내용이 바깥으로 미끄러져 나온다 ("노치가 표시됨").
+        let reveal = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.collapseWingWork = nil
+                guard self.windowMode == .normal, !self.expanded, !self.isTimerRinging() else { return }
+                self.isCollapsing = false
+                self.revealCompactWings()
+            }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62, execute: work)
+        collapseWingWork = reveal
+        DispatchQueue.main.asyncAfter(deadline: .now() + NotchMotion.collapseSettleDelay, execute: reveal)
     }
 
     /// 메뉴/설정에서 노치 미리보기 등을 열 때: 잠금 상태가 아니면 펼쳐서 고정.
@@ -1003,7 +1148,12 @@ final class NotchController: ObservableObject {
         if expanded {
             let rect = NotchGeometry.expandedShapeRect(metrics, lyricExtra: lyricExtraInPanel).insetBy(dx: -4, dy: -4)
             let inside = rect.contains(mouse) || ForceTouchMonitor.shared.scrubBarActive
-            if inside {
+            // v2.6.0 — 타이머 눈금자를 조절하다가 마우스가 다른 곳으로 이동하면 노치가 꺼지던 문제 수정.
+            // 마우스 버튼을 누르고 있는 동안(또는 타이머 눈금자 드래그 플래그가 켜진 동안)에는
+            // 마우스가 카드 밖으로 나가도 접지 않는다. 버튼을 놓으면(플래그 해제) 평소 0.32초 지연대로 닫힌다.
+            if dragGuardActive && NSEvent.pressedMouseButtons == 0 { dragGuardActive = false }
+            let holdingPointer = dragGuardActive || NSEvent.pressedMouseButtons != 0
+            if inside || holdingPointer {
                 // v2.4.3 — 진행 막대를 미세 탐색하느라 마우스가 카드 밖으로 나가도 스크럽이 끝날 때까지 접지 않는다.
                 lastInsideExpanded = now
             } else if !pinned && now.timeIntervalSince(lastInsideExpanded) > 0.32 {
@@ -1049,6 +1199,10 @@ final class NotchController: ObservableObject {
                 let w = auxPillWidth(currentAux)
                 let h = NotchGeometry.auxPillHeight(m, aux: currentAux, hudStyle: hudStyle)
                 return centered(w, h)
+            }
+            // v2.6.0 — 접힘 1단계(카드가 notchWidth까지 닫히는 중)에는 하드웨어 노치 폭 그대로만 보인다.
+            if compactWingPhase == .hidden {
+                return centered(m.notchWidth, m.notchHeight)
             }
             if let state = timerCompactState() {
                 let w = NotchGeometry.timerCompactWidth(m, kind: state.kind)

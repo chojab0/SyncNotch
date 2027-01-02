@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.5.5"
+    static let appVersion = "2.6.0"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -159,6 +159,10 @@ enum SettingsKey {
     static let notchTopCornerStyle = "notchTopCornerStyle"
     /// 강한 트랙패드 햅틱 — MultitouchSupport Force Touch 액추에이터 (v2.5.4, 기본 켜짐).
     static let strongHapticsEnabled = "strongHapticsEnabled"
-    /// 강한 햅틱 세기 — 0.2…1.0, 하드웨어 안전 상한 1.0 (v2.5.4, 기본 1.0).
+    /// 햅틱 세기 — 0.15…0.85 (v2.6.0: 기본 0.45 · 슬라이더 상한 0.85로 안전 클램프 — 트랙패드를 거칠게 울리지 않게).
     static let hapticStrength = "hapticStrength"
+    /// v2.6.0 — 실험실 Face ID (Beta): 기본 꺼짐. 웹캠 얼굴 인식으로 잠금 화면을 풀어요.
+    static let faceIDEnabled = "faceIDEnabled"
+    /// v2.6.0 — 실험실 Face ID 생존 확인 엄격도: 보통(normal) / 강함(strong · 깜빡임 또는 시선 이동 시차 필요).
+    static let faceIDStrictness = "faceIDStrictness"
 }

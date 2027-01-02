@@ -79,14 +79,18 @@ final class SettingsStore: ObservableObject {
     @Published var notchTopCornerStyle: NotchTopCornerStyle { didSet { defaults.set(notchTopCornerStyle.rawValue, forKey: SettingsKey.notchTopCornerStyle) } }
     /// 강한 트랙패드 햅틱 — MultitouchSupport Force Touch 액추에이터 (v2.5.4 — 기본 켜짐).
     @Published var strongHapticsEnabled: Bool { didSet { defaults.set(strongHapticsEnabled, forKey: SettingsKey.strongHapticsEnabled) } }
-    /// 강한 햅틱 세기 (0.2…1.0, 기본 1.0 — 하드웨어 안전 상한 1.0으로 항상 클램프).
+    /// 강한 햅틱 세기 (v2.6.0 — 0.15…0.85, 기본 0.45. 예전 기본값 1.0은 저장돼 있으면 0.45로 자동 이전).
     @Published var hapticStrength: Double {
         didSet {
-            let clamped = min(1.0, max(0.2, hapticStrength))
+            let clamped = min(StrongHapticEngine.maxStrength, max(StrongHapticEngine.minStrength, hapticStrength))
             if clamped != hapticStrength { hapticStrength = clamped }
             defaults.set(clamped, forKey: SettingsKey.hapticStrength)
         }
     }
+    /// v2.6.0 — 실험실 Face ID (Beta). 기본 꺼짐 — "대신에 그래도 보안은 챙겨주자".
+    @Published var faceIDEnabled: Bool { didSet { defaults.set(faceIDEnabled, forKey: SettingsKey.faceIDEnabled) } }
+    /// v2.6.0 — 실험실 Face ID 생존 확인 엄격도 (보통 / 강함).
+    @Published var faceIDStrictness: FaceIDStrictness { didSet { defaults.set(faceIDStrictness.rawValue, forKey: SettingsKey.faceIDStrictness) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -133,7 +137,15 @@ final class SettingsStore: ObservableObject {
         timerChimeEnabled = defaults.object(forKey: SettingsKey.timerChimeEnabled) as? Bool ?? true
         notchTopCornerStyle = NotchTopCornerStyle(rawValue: defaults.string(forKey: SettingsKey.notchTopCornerStyle) ?? "") ?? .smooth
         strongHapticsEnabled = defaults.object(forKey: SettingsKey.strongHapticsEnabled) as? Bool ?? true
-        hapticStrength = min(1.0, max(0.2, defaults.object(forKey: SettingsKey.hapticStrength) as? Double ?? 1.0))
+        // v2.6.0 — 기본 0.45 (0.15…0.85). v2.5.4의 예전 기본값 1.0이 저장돼 있으면 새 기본값 0.45로 이전한다.
+        if let stored = defaults.object(forKey: SettingsKey.hapticStrength) as? Double {
+            let migrated = stored >= 0.99 ? StrongHapticEngine.defaultStrength : stored
+            hapticStrength = min(StrongHapticEngine.maxStrength, max(StrongHapticEngine.minStrength, migrated))
+        } else {
+            hapticStrength = StrongHapticEngine.defaultStrength
+        }
+        faceIDEnabled = defaults.object(forKey: SettingsKey.faceIDEnabled) as? Bool ?? false
+        faceIDStrictness = FaceIDStrictness(rawValue: defaults.string(forKey: SettingsKey.faceIDStrictness) ?? "") ?? .normal
     }
 
     var customColor: Color {
