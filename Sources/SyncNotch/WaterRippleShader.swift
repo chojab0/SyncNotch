@@ -4,6 +4,11 @@ import CoreGraphics
 
 /// v2.4.0 — 라이브 가사 바탕화면의 **진짜 물결 왜곡(Metal `layerEffect`)** 셰이더 래퍼.
 ///
+/// v2.6.5 — **렌더링에서 퇴역**: 준우 실기기 확인에서 남은 프레임 드랍의 유일한 원인이던 `layerEffect` 파문
+/// 스테이지를 제거하고, 파문은 `LiveLyricsWallpaperController`의 순수 CoreAnimation `CAShapeLayer` 링으로 대체했다.
+/// 이 파일은 (1) 파문 수명(`lifetime`)·앨범 모서리 반경(`albumCornerRadius`) 상수와
+/// (2) `WaterRipple.metal` → 번들 `default.metallib`의 `syncnotchWaterRipple` 심볼(CI 빌드 검증 항목)을 위해 유지한다.
+///
 /// - `WaterRipple.metal`은 Xcode 빌드에서 앱 번들의 `Contents/Resources/default.metallib`로 컴파일된다.
 /// - SwiftUI의 `ShaderLibrary.default`(앱 번들 기본 Metal 라이브러리)에서 `syncnotchWaterRipple` 함수를
 ///   찾아 `layerEffect`로 적용한다.

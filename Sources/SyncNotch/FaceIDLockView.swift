@@ -3,16 +3,19 @@ import Combine
 
 /// v2.6.0 — 잠금 화면 노치 **오른쪽 날개의 Apple Face ID 연출** (실험실 Face ID · Beta).
 ///
-/// v2.6.2 — 실제 Apple Face ID 모션 비트로 다듬었다:
-/// - **기본 글리프**: 균일한 둥근 획의 네 모서리 브래킷 + 최소한의 얼굴(세로 눈 2개 · ㄱ자 코 · 살짝 웃는 입꼬리).
-/// - **스캔 중** (`ScanState.scanning`): 브래킷은 또렷한 흰색 단색으로 고정, 얼굴만 좌우로 ±3° 끄덕이며 ±2pt 미끄러진다(~1.5초 주기).
-/// - **일치** (`verified` · `.unlocking` · `.flash`): 얼굴이 0.7로 줄며 사라지고, 브래킷이 원형 링으로 모여들며(`trim 0→1` · easeOut),
-///   체크가 스스로 그려진다(`trim 0→1` · 0.42초 easeInOut).
-/// - **불일치·스푸핑** (`rejected`): 애플 레드(`#FF453A`) 획 + 기존 감쇠 사인 가로 흔들림.
+/// v2.6.5 — **iPhone 다이나믹 아일랜드 잠금화면 미니멀 Face ID** (준우 선택 ①):
+/// - **글리프**: 또렷한 흰색 단색 Face ID 글리프(둥근 네 모서리 브래킷 + 최소 얼굴)를 19pt 상자에 담았다.
+/// - **링**: 글리프를 감싸는 가늘고 차분한 애플 블루 원형 링(`#0A84FF` → `#04EEFF` 소프트 글로우).
+///   스캔 중에만 링이 2.6초 주기로 아주 잔잔하게 숨을 쉬고, 짧은 밝은 호가 3.2초에 한 바퀴 천천히 돈다.
+///   큰 스퀘어클 확장이나 요란한 애니메이션은 없다.
+/// - **스캔 중 얼굴 끄덕임**: ±1.8° 이내 · 2.4초 주기로 아주 미세하게(±1.1pt)만 움직인다.
+/// - **해제** (`unlockMethod == .faceID` · `.unlocking` · `.flash`): 얼굴이 사라지는 즉시 지문·비밀번호·듀얼과
+///   **똑같은 순백 체크**(`UnlockCheckFlash`: `checkmark.circle.fill` 17pt bold · `.symbolEffect(.bounce)`)로 모핑한다.
+/// - **불일치·스푸핑** (`rejected`): 애플 레드(`#FF453A`) 글리프 + 링 + 기존 감쇠 사인 가로 흔들림.
 ///
 /// v2.6.3 — **성공 연출은 `unlockMethod == .faceID`일 때만** 보여 준다.
 /// 얼굴을 스캔하는 도중에 지문(Touch ID)이나 비밀번호로 풀리면 그 해제는 Face ID 성공이 아니므로,
-/// 이 뷰는 링·체크로 넘어가지 않고 조용히 기본 글리프로 돌아간다.
+/// 이 뷰는 체크로 넘어가지 않고 조용히 기본 글리프로 돌아간다.
 ///
 /// 왼쪽 날개 자물쇠(`lock.fill → lock.open.fill`)는 `ApplePadlockView`가 그대로 담당한다.
 struct FaceIDLockView: View {
@@ -23,11 +26,11 @@ struct FaceIDLockView: View {
     /// v2.6.3 — 미리보기 타일처럼 실제 스캔 없이 스캔 연출을 보여 줄 때 강제로 `.scanning`으로 그린다.
     var forceScanning: Bool = false
 
-    /// 해제가 시작됐고, **그 해제가 우리 웹캠 얼굴 파이프라인이 일으킨 것**일 때만 성공 연출.
-    /// v2.6.4 — `.flash`는 모든 해제 방법이 똑같은 순백 체크(`UnlockCheckFlash`)로 마무리하므로
-    /// 여기서는 `.unlocking`(브래킷 → 링 → 체크 그리기)만 맡는다.
+    /// 해제가 시작됐고, **그 해제가 우리 웹캠 얼굴 파이프라인이 일으킨 것**일 때만 성공 체크.
+    /// v2.6.5 — `.unlocking`에서 곧바로 통합 순백 체크(`UnlockCheckFlash`)로 모핑하고,
+    /// `.flash`에서도 같은 체크가 이어진다(지문·비밀번호·듀얼과 1:1).
     private var isSuccess: Bool {
-        stage == .unlocking && unlockMethod == .faceID
+        (stage == .unlocking || stage == .flash) && unlockMethod == .faceID
     }
 
     private var rejectionDate: Date? {
@@ -49,19 +52,20 @@ struct FaceIDLockView: View {
     var body: some View {
         ZStack {
             if isSuccess {
-                FaceIDSuccessGlyph()
-                    .transition(.opacity)
+                // v2.6.5 — 미니멀 Face ID의 해제: 링·체크를 따로 그리지 않고 통합 순백 체크로 곧바로 모핑.
+                UnlockCheckFlash(stage: stage)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else if let date = rejectionDate, isRejected {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                     rejectedGlyph(at: timeline.date, failureDate: date)
                 }
             } else if isScanning {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    scanningGlyph(at: timeline.date)
+                    FaceIDMinimalGlyph(date: timeline.date, scanning: true)
                 }
             } else {
-                // idle · 시작 전 · 금고 잠김/카메라 없음 — 은은한 정적 글리프.
-                FaceIDGlyph(color: Color.white.opacity(0.82), bracketOpacity: 0.78)
+                // idle · 시작 전 · 금고 잠김/카메라 없음 — 은은한 정적 글리프 + 옅은 블루 링.
+                FaceIDMinimalGlyph(date: Date(timeIntervalSinceReferenceDate: 0), scanning: false, idle: true)
             }
         }
         .frame(width: 30, height: 30)
@@ -69,36 +73,16 @@ struct FaceIDLockView: View {
         .animation(.easeInOut(duration: 0.22), value: isScanning)
     }
 
-    // MARK: - 스캔 중 — 고정 브래킷 + 좌우로 살짝 끄덕이는 얼굴
-
-    private func scanningGlyph(at date: Date) -> some View {
-        let t = date.timeIntervalSinceReferenceDate
-        let phase = t * 2 * Double.pi / 1.5
-        let nod = CGFloat(sin(phase))
-        return ZStack {
-            FaceIDCornerBracketsShape()
-                .stroke(Color.white.opacity(0.96),
-                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-            FaceIDMinimalFaceShape()
-                .stroke(Color.white,
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                .offset(x: nod * 2.0)
-                .rotationEffect(.degrees(Double(nod) * 3.0))
-        }
-    }
-
-    // MARK: - 불일치·스푸핑 — Apple 레드 획 + 감쇠 사인 흔들림
+    // MARK: - 불일치·스푸핑 — Apple 레드 글리프 + 링 + 감쇠 사인 흔들림
 
     private func rejectedGlyph(at date: Date, failureDate: Date) -> some View {
-        let t = date.timeIntervalSince(failureDate)
-        let dx = CGFloat(6.5 * exp(-3.8 * t) * sin(2 * Double.pi * 4.2 * t))
         let red = LockScreenAuthFeedback.redAmount(at: date, failureDate: failureDate)
-        let glyphColor = LockScreenAuthFeedback.mix(LockScreenAuthFeedback.whiteRGB,
-                                                    LockScreenAuthFeedback.appleRedRGB,
-                                                    max(0.35, red))
-        return FaceIDGlyph(color: glyphColor, bracketOpacity: 1.0)
+        // 기존 감쇠 사인 흔들림(진폭 13pt의 절반 = 6.5pt)을 그대로 쓴다.
+        let dx = LockScreenAuthFeedback.shakeOffset(at: date, failureDate: failureDate) * 0.5
+        return FaceIDMinimalGlyph(date: date,
+                                  scanning: false,
+                                  redAmount: max(0.35, red))
             .offset(x: dx)
-            .shadow(color: LockScreenAuthFeedback.appleRed.opacity(0.6 * red), radius: 6)
     }
 }
 
@@ -111,8 +95,9 @@ struct FaceIDLockView: View {
 /// - v2.6.4 — **겹쳐 그리지 않는다**: 얼굴 브래킷과 지문을 한 위에 포개면 어수선했다("듀오 느낌 못해?").
 ///   이제 **약 2.2초씩 번갈아** 보여 준다 — Face ID 글리프(브래킷 호흡 + 얼굴) → 0.38초 scale+opacity 크로스페이드
 ///   → Touch ID 지문(애주르 블루 + 시안 소나 펄스) → 다시 얼굴 … 한 번에 하나만 또렷하게 보인다.
+///   v2.6.5 — 얼굴 쪽은 단독 Face ID와 **똑같은** 미니멀 블루 링 글리프(`FaceIDMinimalGlyph`)를 쓴다.
 /// - **해제 완료**: 잠금이 풀리는 순간 번갈아 보기 연출은 즉시 끝나고, 실제로 그 해제를 일으킨 방법 쪽으로 정리된다.
-///   · `.unlocking` + `.faceID` → 브래킷이 링으로 모이며 체크가 그려진다(`FaceIDSuccessGlyph`).
+///   · `.unlocking` + `.faceID` → 단독 모드와 같은 통합 순백 체크(`UnlockCheckFlash`)로 곧바로 모핑한다.
 ///   · `.unlocking` + `.touchID` → 지문이 순백으로 차오르며(완료) 살짝 부푼다.
 ///   · `.flash` → 얼굴·지문·비밀번호·듀얼 **모두 같은** 순백 체크 플래시(`UnlockCheckFlash`).
 /// - **실패**: 지문 불일치(`failureDate`) 또는 얼굴 거부(`state.rejected`)면 전체가 애플 레드(`#FF453A`)로 물들고
@@ -158,12 +143,11 @@ struct DualBiometricLockView: View {
     // MARK: 해제 완료 — 잠금이 풀리는 순간 번갈아 보기를 멈추고 실제 해제 방법으로 정리
 
     @ViewBuilder private var successView: some View {
-        if stage == .flash {
+        if stage == .flash || unlockMethod == .faceID {
             // v2.6.4 — 듀얼도 얼굴·지문·비밀번호와 **똑같은 순백 체크 플래시**로 마무리한다.
+            // v2.6.5 — Face ID로 풀린 순간(.unlocking)에도 단독 모드와 똑같이 이 체크로 곧바로 모핑한다.
             UnlockCheckFlash(stage: stage)
-        } else if unlockMethod == .faceID {
-            FaceIDSuccessGlyph()
-                .transition(.opacity)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
         } else if unlockMethod == .touchID {
             TouchIDDuoView(active: false, completing: true, failureDate: nil)
         } else {
@@ -208,21 +192,14 @@ struct DualBiometricLockView: View {
     }
 
     private func lockedGlyph(at date: Date, elapsed: Double) -> some View {
-        let t = date.timeIntervalSinceReferenceDate
         let scanning: Bool = {
             if forceScanning { return true }
             if case .scanning = state { return true }
             if case .verified = state { return true }
             return false
         }()
-        // 브래킷 밝기 호흡 — 아이폰 듀오 Face Unlock 연출(테두리 밝기가 오르내림).
-        let breath = 0.5 + 0.5 * sin(t * 2 * Double.pi / 1.5)
-        let bracketOpacity = scanning ? (0.60 + 0.34 * breath) : 0.82
         let activeFailure = faceIDRejectionDate ?? failureDate
         let red = LockScreenAuthFeedback.redAmount(at: date, failureDate: activeFailure)
-        let bracketColor = LockScreenAuthFeedback.mix(LockScreenAuthFeedback.whiteRGB,
-                                                      LockScreenAuthFeedback.appleRedRGB,
-                                                      red)
         // 얼굴 거부일 때만 이 뷰가 직접 흔든다(지문 실패는 알약 전체가 흔들림).
         let dx: CGFloat = faceIDRejectionDate.map {
             LockScreenAuthFeedback.shakeOffset(at: date, failureDate: $0) * 0.7
@@ -230,8 +207,11 @@ struct DualBiometricLockView: View {
         let w = dualWeights(elapsed: elapsed)
 
         return ZStack {
-            // 얼굴(Face ID) — 브래킷 + 미니멀 얼굴. 지문과 겹쳐 놓지 않고 번갈아 보여 준다.
-            FaceIDGlyph(color: bracketColor, bracketOpacity: bracketOpacity)
+            // 얼굴(Face ID) — v2.6.5 단독 모드와 똑같은 미니멀 블루 링 글리프. 지문과 번갈아 보여 준다.
+            FaceIDMinimalGlyph(date: date,
+                               scanning: scanning,
+                               redAmount: red,
+                               idle: !scanning)
                 .opacity(w.face)
                 .scaleEffect(w.faceScale)
             // 지문(Touch ID) — 애주르 블루 + 시안 소나 펄스.
@@ -246,22 +226,100 @@ struct DualBiometricLockView: View {
     }
 }
 
-// MARK: - v2.6.2 글리프 모양 (둥근 브래킷 + 최소 얼굴)
+// MARK: - v2.6.5 미니멀 다이나믹 아일랜드 Face ID 글리프 (단독 · 듀얼 공용)
 
-/// 기본·스캔·실패 상태가 함께 쓰는 브래킷 + 얼굴 한 쌍.
-private struct FaceIDGlyph: View {
-    let color: Color
-    let bracketOpacity: Double
+/// 잠금 화면 미니멀 Face ID — **흰색 단색 글리프(둥근 브래킷 + 최소 얼굴)를 감싸는 차분한 애플 블루 링**.
+///
+/// - 링: `#0A84FF` → `#04EEFF` 앵귤러 그라데이션의 가는 원형 링 + 아주 옅은 소프트 글로우.
+/// - `scanning`일 때만 — ① 링이 2.6초 주기로 잔잔하게 숨을 쉬고(굵기 1.35→1.6pt) ② 짧은 밝은 호(1/4 바퀴)가
+///   3.2초에 한 바퀴 천천히 돌며 ③ 얼굴이 ±1.8° 이내 · ±1.1pt로 미세하게 끄덕인다(2.4초 주기).
+/// - `redAmount`가 오르면 글리프·링이 애플 레드(`#FF453A`) 쪽으로 물든다(불일치·스푸핑).
+/// - 큰 스퀘어클 확장·요란한 움직임은 없다 — iPhone 잠금화면 Face ID처럼 절제된 연출.
+struct FaceIDMinimalGlyph: View {
+    /// 현재 시각 — TimelineView가 넘겨 준다(대기 상태에서는 상수 시각).
+    let date: Date
+    /// 스캔 중: 링 호흡 + 아크 스윕 + 얼굴 끄덕임.
+    var scanning: Bool = false
+    /// 실패 레드 강도(0…1).
+    var redAmount: Double = 0
+    /// 스캔 전 대기: 글리프·링을 한 톤 낮춰 조용히 둔다.
+    var idle: Bool = false
+
+    // Apple 시스템 블루 #0A84FF · 시안 #04EEFF / 실패 시 밝은 레드(터치 ID 연출과 같은 톤).
+    private static let appleBlueRGB: LockScreenAuthFeedback.RGB = (r: 10.0 / 255.0, g: 132.0 / 255.0, b: 1.0)
+    private static let cyanRGB: LockScreenAuthFeedback.RGB = (r: 4.0 / 255.0, g: 238.0 / 255.0, b: 1.0)
+    private static let redGlowRGB: LockScreenAuthFeedback.RGB = (r: 1.0, g: 0.560, b: 0.500)
+
+    /// 링 지름 · 링 안쪽 글리프 상자 크기 — 30pt 날개 안에 여유 있게 들어간다.
+    private static let ringSize: CGFloat = 28
+    private static let glyphSize: CGFloat = 19
 
     var body: some View {
-        ZStack {
-            FaceIDCornerBracketsShape()
-                .stroke(color.opacity(bracketOpacity),
-                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-            FaceIDMinimalFaceShape()
-                .stroke(color,
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        let k = min(1.0, max(0.0, redAmount))
+        let t = date.timeIntervalSinceReferenceDate
+
+        let glyphColor = LockScreenAuthFeedback.mix(LockScreenAuthFeedback.whiteRGB,
+                                                    LockScreenAuthFeedback.appleRedRGB,
+                                                    k)
+        let ringBlue = LockScreenAuthFeedback.mix(Self.appleBlueRGB, LockScreenAuthFeedback.appleRedRGB, k)
+        let ringCyan = LockScreenAuthFeedback.mix(Self.cyanRGB, Self.redGlowRGB, k)
+
+        // 링 호흡 — 2.6초 주기. 스캔 중에만 0.46 ↔ 0.86 사이로 잔잔하게 오르내린다.
+        let breath = 0.5 + 0.5 * sin(t * 2 * Double.pi / 2.6)
+        let ringOpacity: Double = scanning ? (0.46 + 0.40 * breath) : (idle ? 0.30 : 0.50)
+        let ringWidth: CGFloat = scanning ? 1.35 + 0.25 * CGFloat(breath) : 1.25
+
+        // 아크 스윕 — 스캔 중에만 3.2초에 한 바퀴 천천히 도는 짧은 호.
+        let sweepDegrees = (t.truncatingRemainder(dividingBy: 3.2) / 3.2) * 360.0
+
+        // 얼굴 끄덕임 — ±1.8° 이내 · 2.4초 주기로 아주 잔잔하게.
+        let nod: CGFloat = scanning ? CGFloat(sin(t * 2 * Double.pi / 2.4)) : 0
+        let glyphOpacity: Double = idle ? 0.82 : 0.97
+
+        return ZStack {
+            // 1) 소프트 글로우 — 링 뒤로 아주 옅게 번지는 블루/시안 빛.
+            Circle()
+                .stroke(ringCyan, lineWidth: 3.0)
+                .frame(width: Self.ringSize - 1, height: Self.ringSize - 1)
+                .blur(radius: 2.2)
+                .opacity(ringOpacity * 0.55)
+
+            // 2) 차분한 기본 링 — #0A84FF → #04EEFF 그라데이션.
+            Circle()
+                .stroke(
+                    AngularGradient(colors: [ringBlue, ringCyan, ringBlue, ringCyan, ringBlue],
+                                    center: .center),
+                    style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
+                )
+                .frame(width: Self.ringSize, height: Self.ringSize)
+                .opacity(ringOpacity)
+
+            // 3) 스캔 중 아크 스윕 — 링 위를 천천히 도는 밝은 호(약 1/4 바퀴).
+            if scanning {
+                Circle()
+                    .trim(from: 0, to: 0.24)
+                    .stroke(ringCyan, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                    .frame(width: Self.ringSize, height: Self.ringSize)
+                    .rotationEffect(.degrees(sweepDegrees - 90))
+                    .opacity(0.50 + 0.35 * breath)
+                    .shadow(color: ringCyan.opacity(0.65), radius: 2.4)
+            }
+
+            // 4) 단색 Face ID 글리프 — 브래킷은 고정, 얼굴만 아주 미세하게 끄덕인다.
+            ZStack {
+                FaceIDCornerBracketsShape()
+                    .stroke(glyphColor.opacity(glyphOpacity),
+                            style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+                FaceIDMinimalFaceShape()
+                    .stroke(glyphColor.opacity(glyphOpacity),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .rotationEffect(.degrees(Double(nod) * 1.8))
+                    .offset(x: nod * 1.1)
+            }
+            .frame(width: Self.glyphSize, height: Self.glyphSize)
         }
+        .frame(width: 30, height: 30)
+        .shadow(color: LockScreenAuthFeedback.appleRed.opacity(k * 0.55), radius: 6)
     }
 }
 
@@ -327,52 +385,6 @@ struct FaceIDCheckShape: Shape {
         p.addLine(to: pt(0.42, 0.73))
         p.addLine(to: pt(0.81, 0.29))
         return p
-    }
-}
-
-// MARK: - v2.6.2 성공 연출 — 브래킷 → 원형 링 + 그려지는 체크
-
-/// v2.6.3 — 단독 Face ID 연출과 듀얼 바이오메트릭의 Face ID 해제가 함께 쓰는 성공 글리프.
-struct FaceIDSuccessGlyph: View {
-    @State private var ringTrim: CGFloat = 0
-    @State private var checkTrim: CGFloat = 0
-    @State private var faceGone = false
-
-    var body: some View {
-        ZStack {
-            // 브래킷이 안쪽으로 모여들며 원형 링으로 이어진다.
-            FaceIDCornerBracketsShape()
-                .stroke(Color.white,
-                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                .scaleEffect(1.0 - 0.14 * ringTrim)
-                .opacity(Double(max(0, 1.0 - ringTrim * 1.7)))
-
-            // 얼굴은 0.7로 줄어들며 깔끔하게 사라진다.
-            FaceIDMinimalFaceShape()
-                .stroke(Color.white,
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                .scaleEffect(faceGone ? 0.70 : 1.0)
-                .opacity(faceGone ? 0.0 : 1.0)
-                .animation(.easeOut(duration: 0.20), value: faceGone)
-
-            // 원형 링 (trim 0→1 · easeOut 0.44초)
-            Circle()
-                .trim(from: 0, to: ringTrim)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
-                .frame(width: 25, height: 25)
-                .rotationEffect(.degrees(-90))
-
-            // 체크 (trim 0→1 · easeInOut 0.42초 — 링이 거의 다 그려질 무렵 시작)
-            FaceIDCheckShape()
-                .trim(from: 0, to: checkTrim)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
-                .frame(width: 23, height: 23)
-        }
-        .onAppear {
-            faceGone = true
-            withAnimation(.easeOut(duration: 0.44)) { ringTrim = 1 }
-            withAnimation(.easeInOut(duration: 0.42).delay(0.12)) { checkTrim = 1 }
-        }
     }
 }
 

@@ -337,13 +337,66 @@ struct ChargingNotice: Equatable {
     var onAC: Bool
 }
 
-/// 노치 알약에 잠깐 나타나는 보조 모드 (음량·밝기 HUD / 기기 연결 / 충전 / 한·영 입력 소스).
+/// 노치 알약에 잠깐 나타나는 보조 모드 (음량·밝기 HUD / 기기 연결 / 충전 / 입력 소스 / 집중 모드).
 enum PillAux: Equatable {
     case hud(HUDToast)
     case device(DeviceConnectNotice)
     case charging(ChargingNotice)
     /// v2.5.5 — 키보드 입력 소스 전환(한/영) 표시. 왼쪽 지구본 아이콘 + 오른쪽 짧은 이름(두벌 · ABC …).
     case inputSource(label: String)
+    /// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 알림. 왼쪽 집중 모드 아이콘(집중 모드 색) + 오른쪽 "켜짐"/"꺼짐".
+    case focus(FocusModeNotice)
+}
+
+/// v2.6.5 — macOS 집중 모드(Focus) 알림 한 건.
+/// - 왼쪽 날개: `symbol`(집중 모드의 실제 SF Symbol, 없으면 `moon.fill`)을 `tint` 색으로 그린다.
+/// - 오른쪽 날개: `isOn ? "켜짐" : "꺼짐"`.
+struct FocusModeNotice: Equatable, Sendable {
+    /// 집중 모드 이름 — "방해금지" · "업무" · "수면" · "개인" …
+    var modeName: String
+    /// SF Symbol 이름 (`ModeConfigurations.json`의 `symbolImageName`).
+    var symbol: String
+    /// 집중 모드의 시스템 틴트 색.
+    var tint: FocusModeTint
+    /// true = 집중 모드 켜짐, false = 꺼짐.
+    var isOn: Bool
+
+    /// 기본(방해금지) 모드 — 파일을 읽을 수 없거나 이름·아이콘이 없을 때의 안전한 폴백.
+    static let doNotDisturb = FocusModeNotice(modeName: "방해금지",
+                                              symbol: "moon.fill",
+                                              tint: .doNotDisturb,
+                                              isOn: true)
+}
+
+/// v2.6.5 — 집중 모드 틴트 색(0…1 sRGB). macOS `tintColorName`을 시스템 색으로 옮긴다.
+struct FocusModeTint: Equatable, Sendable {
+    var r: Double
+    var g: Double
+    var b: Double
+
+    /// 방해금지 기본 — 애플 시스템 인디고/퍼플.
+    static let doNotDisturb = FocusModeTint(r: 0.369, g: 0.361, b: 0.902)   // #5E5CE6 (systemIndigo)
+
+    /// macOS가 알려 주는 `tintColorName`(문자열)을 애플 시스템 색으로 바꾼다.
+    /// 모르는 이름이면 방해금지 인디고로 폴백한다.
+    static func named(_ name: String?) -> FocusModeTint {
+        switch (name ?? "").lowercased() {
+        case "red":    return FocusModeTint(r: 1.000, g: 0.271, b: 0.227) // #FF453A
+        case "orange": return FocusModeTint(r: 1.000, g: 0.624, b: 0.039) // #FF9F0A
+        case "yellow": return FocusModeTint(r: 1.000, g: 0.839, b: 0.039) // #FFD60A
+        case "green":  return FocusModeTint(r: 0.188, g: 0.820, b: 0.345) // #30D158
+        case "mint":   return FocusModeTint(r: 0.388, g: 0.902, b: 0.886) // #63E6E2
+        case "teal":   return FocusModeTint(r: 0.251, g: 0.784, b: 0.878) // #40C8E0
+        case "cyan":   return FocusModeTint(r: 0.392, g: 0.824, b: 1.000) // #64D2FF
+        case "blue":   return FocusModeTint(r: 0.039, g: 0.518, b: 1.000) // #0A84FF
+        case "indigo": return FocusModeTint(r: 0.369, g: 0.361, b: 0.902) // #5E5CE6
+        case "purple": return FocusModeTint(r: 0.749, g: 0.353, b: 0.949) // #BF5AF2
+        case "pink":   return FocusModeTint(r: 1.000, g: 0.216, b: 0.373) // #FF375F
+        case "brown":  return FocusModeTint(r: 0.675, g: 0.557, b: 0.408) // #AC8E68
+        case "gray", "grey": return FocusModeTint(r: 0.596, g: 0.596, b: 0.616) // #98989D
+        default:       return .doNotDisturb
+        }
+    }
 }
 
 /// v2.5.5 — 흐르는 색 메시(fluid mesh) 배경의 색감 모드 (설정 → 배경화면).
@@ -387,6 +440,40 @@ enum LyricsSource: String, CaseIterable, Identifiable {
         case .appleMusic: return "Apple Music 원본 (음절별, 1회 로그인)"
         }
     }
+}
+
+/// v2.6.5 — Apple Music TTML 배경 보컬(`ttm:role="x-bg"`) 표시 방식.
+/// "백보컬 항상 표시랑 그 구간에 표시? 그걸로 나눠줘" — 설정 → 음악 & 가사에서 고른다.
+enum BackingVocalDisplayMode: String, CaseIterable, Identifiable {
+    /// 본줄이 보이는 동안에는 언제나 본줄 아래에 함께 표시한다 (v2.6.4까지의 동작).
+    case always
+    /// 재생 위치가 배경 보컬이 실제로 들리는 구간에 들어올 때만 부드럽게 나타났다가 구간이 끝나면 사라진다.
+    case timedOnly
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .always: return "항상 표시"
+        case .timedOnly: return "구간에만 표시"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .always:
+            return "본줄이 보일 때마다 그 아래에 배경 보컬을 함께 보여 줘요."
+        case .timedOnly:
+            return "배경 보컬이 실제로 나오는 구간(첫 음절 0.15초 전 ~ 마지막 음절 끝 0.35초 후)에만 부드럽게 나타났다가 사라져요."
+        }
+    }
+
+    /// '구간에만 표시'의 앞뒤 여유(초) — 첫 배경 보컬 시작 0.15초 전 ~ 마지막 배경 보컬 끝 0.35초 후.
+    static let windowLead: Double = 0.15
+    static let windowTail: Double = 0.35
+    /// 구간에 들어올 때 페이드 인 · 나갈 때 페이드 아웃 길이(초).
+    static let fadeInDuration: Double = 0.16
+    static let fadeOutDuration: Double = 0.30
 }
 
 /// 노치 패널 안에서 보여 주는 페이지.

@@ -12,9 +12,18 @@ final class LiveLyricPlayhead: ObservableObject {
     @Published var position: Double = 0
 }
 
-/// 라이브 가사 바탕화면의 **앨범 테두리 물방울 파문** 상태 (v2.3.3 — 진짜 Metal 물결 왜곡).
-/// - 파문이 생길 때만 값을 발행하므로, 바탕화면 전체 뷰는 다시 그려지지 않고 배경 왜곡 레이어만 갱신된다.
-/// - 음악이 멈추거나 잠금·화면 잠자기·설정 OFF면 clear()로 모두 지워 TimelineView가 완전히 멈춘다.
+/// v2.6.5 — 지금 **자리를 차지하고 있는 간주 줄**(Apple Music 점 3개 `• • •`)의 인덱스.
+/// - 간주 줄은 재생 위치가 간주 구간 `[start, end)`에 들어올 때만 펼쳐지고, 벗어나면 0 높이로 접힌다.
+/// - 가사 열은 이 값이 바뀔 때만(간주당 두 번: 열림 · 끝) 레이아웃을 다시 계산해 스크롤 앵커를 정확히 맞춘다.
+///   (20fps 재생 위치와 분리된 아주 작은 ObservableObject)
+@MainActor
+final class LyricInterludeModel: ObservableObject {
+    @Published var openIndex: Int? = nil
+}
+
+/// 라이브 가사 바탕화면의 **앨범 테두리 물방울 파문** 상태 (v2.3.3 → v2.6.5 CoreAnimation 파문 링).
+/// - 파문이 생길 때만 값을 발행하므로, 바탕화면 전체 뷰는 다시 그려지지 않고 CoreAnimation 링 레이어만 갱신된다.
+/// - 음악이 멈추거나 잠금·화면 잠자기·설정 OFF면 clear()로 모두 지워 남은 링 레이어가 곧바로 사라진다(0 fps).
 @MainActor
 final class LiveWallpaperRippleModel: ObservableObject {
     struct Drop: Identifiable, Equatable {
@@ -169,7 +178,7 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     private(set) var meshColorsTrackKey: String = ""
     /// v2.6.0 — 현재 `meshColors`가 기본(폴백) 팔레트인지.
     private(set) var meshColorsAreFallback: Bool = true
-    /// v2.4.4 — 흐르는 색 메시 소용돌이 위상 적분기 — `FluidMeshBackground`의 TimelineView가 구동한다.
+    /// v2.4.4 — 흐르는 색 메시 소용돌이 위상 적분기 (v2.6.4부터는 CoreAnimation 배경이 직접 보간한다).
     let meshClock = FluidMeshClock()
     /// v2.4.4 — 정적 블러 표지 배경의 아주 느린 회전·스케일 호흡 시간 적분기.
     let breathClock = AmbientBreathClock()
@@ -183,6 +192,10 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var rippleEnabled: Bool = true
     /// v2.4.0 — 물결 왜곡 강도 (0.2…2.0, 기본 1.2).
     @Published var rippleStrength: Double = 1.2
+    /// v2.6.5 — Apple Music 배경 보컬(x-bg) 표시 방식 — 항상 표시(기본) / 구간에만 표시.
+    @Published var backingVocalMode: BackingVocalDisplayMode = .always
+    /// v2.6.5 — 지금 펼쳐져 있는 간주 줄 인덱스(Apple Music 점 3개) — 가사 열 레이아웃이 구독한다.
+    let interlude = LyricInterludeModel()
     /// v2.4.4 — 재생이 시작될 때 라이브 바탕화면이 살짝 줌인하며 나타나는 배율 (1.045 → 1.0, 0.65초 easeOut).
     /// 페이드(불투명도)는 창의 `alphaValue`로 구동하므로 여기서는 줌 스케일만 다룬다.
     @Published var revealScale: Double = 1.0
@@ -257,6 +270,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
         model.motionEnabled = settings.wallpaperMotionEnabled
         model.rippleEnabled = settings.wallpaperRippleEnabled
         model.rippleStrength = min(2.0, max(0.2, settings.wallpaperRippleStrength))
+        // v2.6.5 — 배경 보컬 표시 방식(항상 표시 ↔ 구간에만 표시)을 모델에 연결
+        model.backingVocalMode = settings.backingVocalDisplayMode
+        settings.$backingVocalDisplayMode.receive(on: RunLoop.main).sink { [weak self] mode in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.model.backingVocalMode != mode { self.model.backingVocalMode = mode }
+            }
+        }.store(in: &cancellables)
 
         // v2.5.5 — 흐르는 색 메시 색감(앨범 색 다채롭게 ↔ 오로라·보색 확장) 변경 → 배경에 바로 반영
         settings.$wallpaperMeshRichness.receive(on: RunLoop.main).sink { [weak self] mode in
@@ -397,6 +418,8 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.trackKey != key { model.trackKey = key }
         if !model.lines.isEmpty { model.lines = [] }
         if model.activeIndex != nil { model.activeIndex = nil }
+        // v2.6.5 — 곡이 바뀌면 이전 곡의 간주 펼침 상태를 지운다.
+        if model.interlude.openIndex != nil { model.interlude.openIndex = nil }
     }
 
     /// 스펙트럼 6밴드에서 **저음(서브베이스·베이스 = 킥·베이스라인)만** 읽어, 확 올라오는 **온셋 피크**에만
@@ -468,7 +491,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if nowOccluded && !model.ripples.drops.isEmpty { model.ripples.clear() }
     }
 
-    /// 앨범 팔레트의 밝은 색을 물결 왜곡의 옅은 스페큘러(코스틱) 하이라이트에 쓴다.
+    /// 앨범 팔레트의 밝은 색을 파문 링의 옅은 스페큘러(코스틱) 하이라이트에 쓴다.
     private func updateRippleTint() {
         guard let engine = engine else { return }
         let palette = engine.albumPalette
@@ -761,7 +784,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         w.level = Self.desktopLevel()
 
-        let hosting = NSHostingView(rootView: LiveLyricsWallpaperView(model: model, spectrum: spectrum))
+        let hosting = NSHostingView(rootView: LiveLyricsWallpaperView(model: model, spectrum: spectrum, interlude: model.interlude))
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         hosting.autoresizingMask = [.width, .height]
         w.contentView = hosting
@@ -795,6 +818,8 @@ struct LiveLyricsWallpaperView: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
     /// v2.3.1: 활성 가사 줄 호흡 스케일이 구독하는 스펙트럼 (없으면 조용히 비활성).
     let spectrum: SpectrumEngine?
+    /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(점 3개) — 바뀔 때만 가사 열 레이아웃을 다시 계산한다.
+    @ObservedObject var interlude: LyricInterludeModel
 
     /// v2.3.3: 앨범 표지의 실제 화면 프레임 — 물결 왜곡 셰이더의 라운드 사각형 SDF 중심·크기를
     /// 앨범이 왼쪽 ↔ 가운데로 미끄러질 때도 정확히 따라가게 한다.
@@ -818,7 +843,7 @@ struct LiveLyricsWallpaperView: View {
             ZStack {
                 // 1) 꽉 찬 배경 — v2.4.0: 기본은 앨범 5색이 천천히 소용돌이치는 **흐르는 색 메시**,
                 //    설정에서 바꾸면 예전의 정적 블러 앨범 표지. 어느 쪽이든 저음 파문이 살아 있을 때만
-                //    Metal `layerEffect`(진짜 물결 왜곡)가 이 배경 레이어에만 걸린다.
+                //    v2.6.5 — 파문도 이제 이 안의 CoreAnimation `CAShapeLayer` 링으로만 그린다(layerEffect 스테이지 퇴역).
                 AmbientWallpaperBackground(model: model, ripples: model.ripples, albumFrame: albumFrame, viewSize: size)
 
                 // 2) 어두운 앰비언트 스크림 (가독성 + 무드) — 색 메시일 때는 색이 살아 있도록 조금 더 옅게
@@ -931,17 +956,24 @@ struct LiveLyricsWallpaperView: View {
     private struct LyricsLayout {
         var fontSize: CGFloat
         var lineHeight: CGFloat
+        /// 각 줄의 최대 높이(간주 줄은 열렸을 때 높이 — 점 3개가 펼쳐질 목표 높이).
         var rowHeights: [CGFloat]
+        /// v2.6.5 — 지금 상태의 실제 높이(접힌 간주 줄 = 0) — 스크롤 앵커 계산에 쓴다.
+        var rowEffHeights: [CGFloat]
         var rowTops: [CGFloat]
         var columnWidth: CGFloat
 
         func centerY(of index: Int) -> CGFloat {
-            guard index >= 0, index < rowHeights.count else { return 0 }
-            return rowTops[index] + rowHeights[index] / 2
+            guard index >= 0, index < rowEffHeights.count else { return 0 }
+            return rowTops[index] + rowEffHeights[index] / 2
         }
     }
 
-    private func makeLayout(lines: [LyricLine], fontSize baseSize: CGFloat, columnWidth: CGFloat) -> LyricsLayout {
+    /// v2.6.5 — `openInterlude`: 지금 펼쳐져 있는 간주 줄 인덱스(없으면 nil).
+    /// 닫힌 간주 줄은 높이 0으로 접혀 다음 가사들이 자연스럽게 붙어 있고, 펼쳐진 간주만 제 높이를 차지해
+    /// 가사들을 아래로 부드럽게 밀어 낸다. `rowTops`·`centerY`는 이 실제 높이를 반영한다.
+    private func makeLayout(lines: [LyricLine], fontSize baseSize: CGFloat, columnWidth: CGFloat,
+                            openInterlude: Int? = nil) -> LyricsLayout {
         let width = max(80, columnWidth)
         func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
         func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
@@ -960,6 +992,7 @@ struct LiveLyricsWallpaperView: View {
         let bgLineHeight = ceil(bgMeasureFont.ascender - bgMeasureFont.descender + bgMeasureFont.leading)
         let rowGap = fontSize * 0.62
         var heights: [CGFloat] = []
+        var effHeights: [CGFloat] = []
         var tops: [CGFloat] = []
         var cursor: CGFloat = 0
         for (i, text) in cleaned.enumerated() {
@@ -967,11 +1000,16 @@ struct LiveLyricsWallpaperView: View {
             let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !((lines[i].bgWords ?? []).isEmpty)
             let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
+            // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
+            let isInterludeLine = text == LyricDisplayList.interludeText
+            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
             tops.append(cursor)
             heights.append(h)
-            cursor += h
+            effHeights.append(effH)
+            cursor += effH
         }
-        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights, rowTops: tops, columnWidth: width)
+        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights,
+                            rowEffHeights: effHeights, rowTops: tops, columnWidth: width)
     }
 
     /// Apple Music 풀스크린 가사처럼:
@@ -989,7 +1027,10 @@ struct LiveLyricsWallpaperView: View {
             let height = lgeo.size.height
             // 활성 줄이 놓이는 세로 초점 — 뷰포트 높이의 40% (앨범 아트 윗중앙과 나란한 위치)
             let anchorY = height * 0.40
-            let layout = makeLayout(lines: model.lines, fontSize: activeSize, columnWidth: width)
+            // v2.6.5 — 활성 줄 저음 호흡(1.06×)이 오른쪽 클립 경계에서 글자를 자르지 않도록 안쪽 여유를 둔다.
+            let trailingInset = LyricLineContent.trailingBreathInset(forWidth: width)
+            let layout = makeLayout(lines: model.lines, fontSize: activeSize, columnWidth: width - trailingInset,
+                                    openInterlude: interlude.openIndex)
             let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
             let scrollCenter = count > 0 ? layout.centerY(of: current) : 0
             let rowYOffset = anchorY - scrollCenter
@@ -1030,6 +1071,8 @@ struct LiveLyricsWallpaperView: View {
                                          fontSize: layout.fontSize,
                                          rowHeight: layout.rowHeights[i],
                                          width: width,
+                                         trailingInset: trailingInset,
+                                         interludeState: interlude,
                                          nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
                                          // v2.4.0: 바탕화면이 다른 앱 창에 가려지면 가사 호흡 구독을 끈다.
                                          spectrum: model.occluded ? nil : spectrum)
@@ -1040,7 +1083,7 @@ struct LiveLyricsWallpaperView: View {
                                     .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
                             } else {
                                 Color.clear
-                                    .frame(width: width, height: layout.rowHeights[i])
+                                    .frame(width: width, height: layout.rowEffHeights[i])
                             }
                         }
                     }
@@ -1063,21 +1106,30 @@ struct LiveLyricsWallpaperView: View {
     }
 
     private func lyricRow(index i: Int, isActive: Bool, rowOpacity: Double, rowScale: CGFloat,
-                          fontSize: CGFloat, rowHeight: CGFloat, width: CGFloat, nextTime: Double,
-                          spectrum: SpectrumEngine?) -> some View {
+                          fontSize: CGFloat, rowHeight: CGFloat, width: CGFloat, trailingInset: CGFloat,
+                          interludeState: LyricInterludeModel,
+                          nextTime: Double, spectrum: SpectrumEngine?) -> some View {
         let line = model.lines[i]
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
         // v2.6.4 — Apple Music 배경 보컬(x-bg): 본줄 아래 작은 글씨·카라오케 채움.
         let bgWords: [LyricWord]? = (line.bgWords?.isEmpty == false) ? line.bgWords : nil
+        // v2.6.5 — 간주 줄(`♪`)이면 실제 무음 구간을 넘겨 Apple Music 스타일 점 3개(`• • •`) 연출을 맡긴다.
+        let isInterlude = raw == LyricDisplayList.interludeText
+        let interlude = LyricDisplayList.interludeWindow(at: i, in: model.lines)
         // v2.3.3: 활성/비활성에 따라 뷰 종류를 갈아 끼우지 않는다 — 하나의 안정된 뷰 아이덴티티
         // (`LyricLineContent` + 항상 붙어 있는 `ActiveLineBreath`)가 색·불투명도·스케일만 부드럽게 바꾼다.
+        // v2.6.5 — 행 높이 프레임은 `LyricLineContent` 안으로 옮겼다(간주 줄이 0 ↔ rowHeight로 접히고 열린다).
         return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
                                 isActive: isActive, playhead: model.playhead,
-                                bgText: line.bgText, bgWords: bgWords)
-            .modifier(ActiveLineBreath(spectrum: spectrum, isActive: isActive))
+                                bgText: line.bgText, bgWords: bgWords,
+                                backingVocalMode: model.backingVocalMode,
+                                trailingInset: trailingInset,
+                                rowHeight: rowHeight,
+                                interludeStart: interlude?.start, interludeEnd: interlude?.end,
+                                interludeState: interludeState, interludeIndex: i)
+            .modifier(ActiveLineBreath(spectrum: isInterlude ? nil : spectrum, isActive: isActive))
             .frame(width: width, alignment: .leading)
-            .frame(height: rowHeight, alignment: .center)
             .scaleEffect(rowScale, anchor: .leading)
             .opacity(rowOpacity)
     }
@@ -1123,7 +1175,7 @@ private struct ActiveLineBreath: ViewModifier {
     }
 }
 
-/// v2.3.3 — 앨범 표지의 실제 프레임(전체 화면 좌표)을 물결 왜곡 배경 레이어로 전달한다.
+/// v2.3.3 — 앨범 표지의 실제 프레임(전체 화면 좌표)을 파문 링 레이어로 전달한다(v2.6.5 CoreAnimation 링).
 private struct AlbumFramePreferenceKey: PreferenceKey {
     static var defaultValue: CGRect = .zero
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
@@ -1137,12 +1189,15 @@ private struct AlbumFramePreferenceKey: PreferenceKey {
 ///   · 평상시 배경은 **순수 CoreAnimation 레이어**(바탕 `CAGradientLayer` + 방사형 방울 8개, 궤도 `CAKeyframeAnimation`
 ///     · 호흡 `CABasicAnimation`)를 렌더 서버(GPU)가 직접 보간한다 — 매 프레임 SwiftUI `Canvas`를 다시 그리지 않아
 ///     SyncNotch CPU 0%, WindowServer 합성 부담도 최소.
-///   · 저음 온셋 파문이 실제로 살아 있고 재생 중이며 화면에 보일 때만, 아주 낮은 해상도(0.24×)·20fps의
-///     얇은 Metal `layerEffect` 스테이지를 배경 위에 얹는다(별도 NSHostingView — AppKit 뷰 위 겹침 문제 없음).
-///   · 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `layerEffect`·`TimelineView` 자체가 사라진다(0 fps).
 ///   · 일시정지·가려짐·잠금·`wallpaperMotionEnabled == false`면 CoreAnimation 레이어 트리 `speed = 0` → 0 fps,
 ///     다시 켜면 멈춘 지점에서 끊김 없이 이어진다.
-/// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 배경만 그린다 — 크래시 없음.
+/// - v2.6.5 — **진짜 병목이던 파문 왜곡(`layerEffect`) 스테이지를 완전히 퇴역시켰다**:
+///   준우 실기기 확인 "흐르는 색 메시 아님 물결 왜곡 끄니깐 부드러운" — 흐르는 색 메시(CoreAnimation)는 이미
+///   버터처럼 부드럽고, 남은 프레임 드랍의 유일한 원인은 화면 전체를 덮는 SwiftUI `layerEffect` 파문 스테이지
+///   (`NSHostingView` + Metal `WaterRipple` 샘플링)였다. 이제 파문은 **순수 CoreAnimation `CAShapeLayer` 링**
+///   (앨범 테두리 둥근 사각형 → 바깥으로 퍼지는 `path` + `lineWidth` + `opacity` 그룹 애니메이션)만으로 그린다 —
+///   `NSHostingView`·`layerEffect`·WindowServer 셰이더 샘플링 0, SyncNotch CPU 0%.
+///   파문이 없거나 설정 OFF · 일시정지 · 가려짐(occluded) · 잠금이면 앱에 링이 하나도 남지 않는다(0 fps).
 private struct AmbientWallpaperBackground: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
     @ObservedObject var ripples: LiveWallpaperRippleModel
@@ -1155,10 +1210,10 @@ private struct AmbientWallpaperBackground: View {
         model.motionEnabled && model.isPlaying && !model.occluded
     }
 
-    /// 물결 왜곡을 켜야 하는지: 파문이 실제로 퍼지고 있고 · 재생 중 · 보이고 · 설정 ON · 셰이더 있음.
-    private var rippleActive: Bool {
-        WaterRippleShader.isAvailable && model.rippleEnabled && model.isPlaying
-            && !model.occluded && !ripples.drops.isEmpty
+    /// v2.6.5 — CoreAnimation 파문 링을 띄워도 되는지: 파문 설정 ON · 재생 중 · 화면에 보임.
+    /// (파문이 실제로 생기는 순간은 컨트롤러의 `handleSpectrum`이 저음 온셋에서만 `ripples.spawn()`으로 만든다.)
+    private var rippleAllowed: Bool {
+        model.rippleEnabled && model.isPlaying && !model.occluded
     }
 
     var body: some View {
@@ -1167,27 +1222,27 @@ private struct AmbientWallpaperBackground: View {
                                  richness: model.meshRichness,
                                  motionAnimating: motionAnimating,
                                  ambientImage: model.ambientImage,
-                                 rippleActive: rippleActive,
-                                 model: model,
-                                 ripples: ripples,
+                                 rippleDrops: rippleAllowed ? ripples.drops : [],
+                                 rippleStrength: CGFloat(model.rippleStrength),
+                                 rippleTint: model.rippleTintRGB,
                                  albumFrame: albumFrame,
                                  viewSize: viewSize)
             .frame(width: viewSize.width, height: viewSize.height)
     }
 }
 
-/// v2.6.4 — CoreAnimation 배경 레이어 + (파문이 살아 있을 때만) 저해상도 Metal `layerEffect` 오버레이를
-/// 한 AppKit 뷰 안에서 관리한다. AppKit 뷰(NSView)는 SwiftUI 형제보다 항상 위에 그려지므로,
-/// 파문 스테이지도 `NSHostingView`로 이 뷰의 맨 위에 얹어 z-순서를 보장한다.
+/// v2.6.4 — CoreAnimation 배경 레이어(바탕 그라데이션 + 방사형 방울 8개 + 정적 표지 호흡).
+/// v2.6.5 — 파문도 같은 AppKit 뷰 안의 **CoreAnimation `CAShapeLayer` 링**으로만 그린다.
+/// SwiftUI `layerEffect` 스테이지와 `NSHostingView` 오버레이는 완전히 사라졌다.
 private struct AmbientWallpaperHostView: NSViewRepresentable {
     let style: WallpaperBackgroundStyle
     let meshColors: [Color]
     let richness: WallpaperMeshRichness
     let motionAnimating: Bool
     let ambientImage: NSImage?
-    let rippleActive: Bool
-    let model: LiveLyricsWallpaperModel
-    let ripples: LiveWallpaperRippleModel
+    let rippleDrops: [LiveWallpaperRippleModel.Drop]
+    let rippleStrength: CGFloat
+    let rippleTint: SIMD3<Float>
     let albumFrame: CGRect
     let viewSize: CGSize
 
@@ -1198,7 +1253,7 @@ private struct AmbientWallpaperHostView: NSViewRepresentable {
     func updateNSView(_ nsView: AmbientWallpaperHostNSView, context: Context) {
         nsView.updateBackdrop(style: style, colors: meshColors, richness: richness,
                               animating: motionAnimating, image: ambientImage)
-        nsView.updateRipple(active: rippleActive, model: model, ripples: ripples,
+        nsView.updateRipple(drops: rippleDrops, strength: rippleStrength, tint: rippleTint,
                             albumFrame: albumFrame, viewSize: viewSize)
     }
 }
@@ -1208,6 +1263,8 @@ final class AmbientWallpaperHostNSView: NSView {
     private let meshBaseLayer = CAGradientLayer()
     private var meshBlobLayers: [CAGradientLayer] = []
     private let imageLayer = CALayer()
+    /// v2.6.5 — 앨범 테두리 파문 링 전용 컨테이너 레이어 (파문이 살아 있는 동안에만 링이 얹힌다).
+    private let rippleLayer = CALayer()
 
     private var sourceColors: [Color] = []
     private var richness: WallpaperMeshRichness = .album
@@ -1219,11 +1276,10 @@ final class AmbientWallpaperHostNSView: NSView {
     private var didSetup = false
     private var backdropPaletteApplied = false
 
-    // 파문 왜곡 오버레이 (파문이 살아 있는 동안에만)
-    private var rippleHost: NSHostingView<AmbientRippleStage>?
-    private var rippleOverlayActive = false
-    private var rippleAlbumFrame: CGRect = .zero
-    private var rippleViewSize: CGSize = .zero
+    // v2.6.5 — CoreAnimation 파문 링 상태
+    private var rippleRingLayers: [CAShapeLayer] = []
+    private var rippleDropIDs = Set<Int>()
+    private var rippleRingsAlive = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1268,6 +1324,11 @@ final class AmbientWallpaperHostNSView: NSView {
         imageLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         imageLayer.isHidden = true
         root.addSublayer(imageLayer)
+        // v2.6.5 — 파문 링은 배경·표지 위, 다른 어떤 것보다 위에 그린다.
+        rippleLayer.masksToBounds = false
+        rippleLayer.zPosition = 10
+        rippleLayer.contentsScale = scale
+        root.addSublayer(rippleLayer)
     }
 
     override var isOpaque: Bool { true }
@@ -1372,10 +1433,10 @@ final class AmbientWallpaperHostNSView: NSView {
         }
         imageLayer.bounds = CGRect(origin: .zero, size: size)
         imageLayer.position = center
+        rippleLayer.frame = CGRect(origin: .zero, size: size)
         CATransaction.commit()
         installMeshAnimations(center: center, size: size)
         installImageAnimations()
-        if let host = rippleHost { host.frame = bounds }
     }
 
     private func installMeshAnimations(center: CGPoint, size: CGSize) {
@@ -1434,10 +1495,10 @@ final class AmbientWallpaperHostNSView: NSView {
         imageLayer.add(scale, forKey: "breathScale")
     }
 
-    /// 배경 모션 또는 파문 오버레이가 살아 있을 때만 레이어 트리를 돌린다.
+    /// 배경 모션 또는 파문 링이 살아 있을 때만 레이어 트리를 돌린다.
     /// 멈출 때는 `speed = 0`으로 그 자리에 정확히 0 fps, 다시 켜면 멈춘 지점에서 끊김 없이 이어 간다(위상 순간이동 없음).
     private func syncRunningState() {
-        let shouldRun = backdropAnimating || rippleOverlayActive
+        let shouldRun = backdropAnimating || rippleRingsAlive
         guard runningState != shouldRun, let root = layer else { return }
         runningState = shouldRun
         let now = CACurrentMediaTime()
@@ -1455,111 +1516,166 @@ final class AmbientWallpaperHostNSView: NSView {
         }
     }
 
-    // MARK: - 파문 왜곡 오버레이 (파문이 살아 있는 동안에만)
+    // MARK: - v2.6.5 CoreAnimation 파문 링 (저음 온셋 · 0% CPU · NSHostingView/layerEffect 제거)
 
-    func updateRipple(active: Bool, model: LiveLyricsWallpaperModel, ripples: LiveWallpaperRippleModel,
-                      albumFrame: CGRect, viewSize: CGSize) {
-        if active {
-            if let host = rippleHost {
-                if albumFrame != rippleAlbumFrame || viewSize != rippleViewSize {
-                    rippleAlbumFrame = albumFrame
-                    rippleViewSize = viewSize
-                    host.rootView = AmbientRippleStage(model: model, ripples: ripples,
-                                                       albumFrame: albumFrame, viewSize: viewSize)
-                }
-                if host.frame != bounds { host.frame = bounds }
-            } else {
-                let host = NSHostingView(rootView: AmbientRippleStage(model: model, ripples: ripples,
-                                                                      albumFrame: albumFrame, viewSize: viewSize))
-                host.frame = bounds
-                host.autoresizingMask = [.width, .height]
-                host.wantsLayer = true
-                addSubview(host)
-                // AppKit 서브뷰 레이어가 배경 서브레이어들 위에 확실히 오도록.
-                host.layer?.zPosition = 10
-                rippleHost = host
-                rippleAlbumFrame = albumFrame
-                rippleViewSize = viewSize
-            }
-            rippleOverlayActive = true
-        } else if rippleHost != nil {
-            rippleHost?.removeFromSuperview()
-            rippleHost = nil
-            rippleOverlayActive = false
+    /// SwiftUI 좌표(왼쪽 위 원점 · y 아래로)의 앨범 프레임을 이 뷰의 레이어 좌표(왼쪽 아래 원점)로 바꾼다.
+    private func albumRectInLayer(_ albumFrame: CGRect) -> CGRect {
+        CGRect(x: albumFrame.minX,
+               y: bounds.height - albumFrame.maxY,
+               width: albumFrame.width,
+               height: albumFrame.height)
+    }
+
+    /// 파문이 생길 때마다 앨범 표지 테두리에 **둥근 사각형 링**(`CAShapeLayer`)을 얹고,
+    /// 순수 CoreAnimation(`CAAnimationGroup`: `path` + `lineWidth` + `opacity`)으로 바깥으로 퍼뜨린다.
+    /// - 배경 전체를 다시 그리는 SwiftUI `layerEffect` 스테이지가 사라져 CPU 0%, WindowServer 합성 부담도 거의 없다.
+    /// - 파문이 없거나 설정 OFF · 일시정지 · 가려짐(occluded) · 잠금이면 링을 모두 즉시 지운다.
+    func updateRipple(drops: [LiveWallpaperRippleModel.Drop],
+                      strength: CGFloat,
+                      tint: SIMD3<Float>,
+                      albumFrame: CGRect,
+                      viewSize: CGSize) {
+        setupLayersIfNeeded()
+        let rect = albumRectInLayer(albumFrame)
+
+        guard !drops.isEmpty, rect.width > 1, rect.height > 1 else {
+            clearRippleRings()
+            rippleDropIDs.removeAll()
+            return
         }
+
+        // 수명이 끝나 사라진 파문의 기록은 정리한다(링 레이어는 자기 애니메이션이 끝나면 스스로 빠진다).
+        let aliveIDs = Set(drops.map(\.id))
+        rippleDropIDs.formIntersection(aliveIDs)
+
+        let newDrops = drops.filter { !rippleDropIDs.contains($0.id) }
+        guard !newDrops.isEmpty else { return }
+
+        // 링이 살아 있는 동안에는 레이어 트리가 돌아야 한다(배경 모션이 꺼져 있어도).
+        if !rippleRingsAlive {
+            rippleRingsAlive = true
+            syncRunningState()
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        for drop in newDrops {
+            rippleDropIDs.insert(drop.id)
+            let age = max(0, now - drop.born)
+            let remaining = max(0.12, drop.duration - age)
+            addRippleRing(remaining: remaining, rect: rect, strength: strength, tint: tint)
+        }
+    }
+
+    /// 파문 하나 = 가늘고 또렷한 스페큘러 링 1장 + 넓고 옅은 광택 헤일로 1장.
+    /// 둘 다 앨범 테두리 둥근 사각형에서 시작해 바깥으로 퍼지며(`path` 보간), 빠르게 밝아졌다가 서서히 사라진다.
+    private func addRippleRing(remaining: Double, rect: CGRect, strength: CGFloat, tint: SIMD3<Float>) {
+        let s = min(2.0, max(0.2, strength))
+        // 퍼져 나가는 거리(pt) — 강도 슬라이더(0.2…2.0)에 비례한다.
+        let growth = 54 + 62 * s
+        let corner = CGFloat(WaterRippleShader.albumCornerRadius)
+        let startPath = CGPath(roundedRect: CGRect(origin: .zero, size: rect.size),
+                               cornerWidth: corner, cornerHeight: corner, transform: nil)
+        let expanded = CGRect(x: -growth, y: -growth,
+                              width: rect.width + growth * 2, height: rect.height + growth * 2)
+        let endPath = CGPath(roundedRect: expanded,
+                             cornerWidth: corner + growth, cornerHeight: corner + growth, transform: nil)
+
+        // 스페큘러 색 — 앨범 대표 색을 살짝 섞은 부드러운 흰빛.
+        let tr = CGFloat(min(1, max(0, tint.x)))
+        let tg = CGFloat(min(1, max(0, tint.y)))
+        let tb = CGFloat(min(1, max(0, tint.z)))
+        let specular = CGColor(srgbRed: 0.74 + 0.26 * tr,
+                               green: 0.74 + 0.26 * tg,
+                               blue: 0.74 + 0.26 * tb,
+                               alpha: 1)
+
+        // (시작 두께, 끝 두께, 최대 불투명도)
+        let sd = Double(s)
+        let rings: [(startWidth: CGFloat, endWidth: CGFloat, peak: Double)] = [
+            (16.0, 5.5, 0.055 + 0.045 * sd),   // 넓고 옅은 광택 헤일로
+            (2.6, 0.9, 0.24 + 0.20 * sd)       // 가늘고 또렷한 스페큘러 링
+        ]
+
+        var added: [CAShapeLayer] = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for spec in rings {
+            let ring = CAShapeLayer()
+            ring.bounds = CGRect(origin: .zero, size: rect.size)
+            ring.position = CGPoint(x: rect.midX, y: rect.midY)
+            ring.path = endPath
+            ring.fillColor = nil
+            ring.strokeColor = specular
+            ring.lineWidth = spec.endWidth
+            ring.lineCap = .round
+            ring.lineJoin = .round
+            ring.opacity = 0            // 모델 값은 투명 — 애니메이션이 끝나면 저절로 사라진다.
+            rippleLayer.addSublayer(ring)
+            rippleRingLayers.append(ring)
+            added.append(ring)
+
+            let expand = CABasicAnimation(keyPath: "path")
+            expand.fromValue = startPath
+            expand.toValue = endPath
+
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, spec.peak, spec.peak * 0.72, 0]
+            fade.keyTimes = [0, 0.10, 0.45, 1.0]
+            fade.timingFunctions = [CAMediaTimingFunction(name: .easeOut),
+                                    CAMediaTimingFunction(name: .easeInEaseOut),
+                                    CAMediaTimingFunction(name: .easeIn)]
+
+            let thin = CABasicAnimation(keyPath: "lineWidth")
+            thin.fromValue = spec.startWidth
+            thin.toValue = spec.endWidth
+
+            let group = CAAnimationGroup()
+            group.animations = [expand, fade, thin]
+            group.duration = remaining
+            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 0.62, 0.32, 1.0)
+            group.isRemovedOnCompletion = true
+            group.fillMode = .removed
+            ring.add(group, forKey: "ripple")
+        }
+        CATransaction.commit()
+
+        // 애니메이션이 끝나면 그 파문의 링 두 장을 레이어에서 뺀다.
+        let layers = added
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.05) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.removeRippleRings(layers)
+            }
+        }
+    }
+
+    private func removeRippleRings(_ layers: [CAShapeLayer]) {
+        for ring in layers {
+            ring.removeAllAnimations()
+            ring.removeFromSuperlayer()
+        }
+        rippleRingLayers.removeAll { existing in layers.contains { $0 === existing } }
+        if rippleRingLayers.isEmpty, rippleRingsAlive {
+            rippleRingsAlive = false
+            syncRunningState()
+        }
+    }
+
+    /// 남은 파문 링을 모두 즉시 지운다(일시정지 · 가려짐 · 잠금 · 설정 OFF).
+    private func clearRippleRings() {
+        guard !rippleRingLayers.isEmpty || rippleRingsAlive else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for ring in rippleRingLayers {
+            ring.removeAllAnimations()
+            ring.removeFromSuperlayer()
+        }
+        rippleRingLayers.removeAll()
+        CATransaction.commit()
+        rippleRingsAlive = false
         syncRunningState()
     }
 }
 
-/// v2.6.4 — 파문 왜곡(`layerEffect`) 스테이지. 파문이 살아 있는 동안에만 `NSHostingView`로 배경 위에 얹힌다.
-/// 낮은 해상도(0.24×)·20fps로만 돌고, 파문이 없으면 이 뷰 자체가 계층에서 빠진다(0 fps).
-private struct AmbientRippleStage: View {
-    @ObservedObject var model: LiveLyricsWallpaperModel
-    @ObservedObject var ripples: LiveWallpaperRippleModel
-    let albumFrame: CGRect
-    let viewSize: CGSize
-
-    private var motionAnimating: Bool {
-        model.motionEnabled && model.isPlaying && !model.occluded
-    }
-
-    var body: some View {
-        let rs = Self.rippleRenderScale
-        let low = CGSize(width: max(1, viewSize.width * rs), height: max(1, viewSize.height * rs))
-        TimelineView(.animation(minimumInterval: Self.rippleFrameInterval, paused: false)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
-            if !model.occluded, !ripples.drops.isEmpty,
-               let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
-                                                         viewSize: viewSize, albumFrame: albumFrame,
-                                                         tint: model.rippleTintRGB,
-                                                         strength: model.rippleStrength,
-                                                         renderScale: rs) {
-                rippleCanvasBase(size: low)
-                    .frame(width: low.width, height: low.height)
-                    .layerEffect(shader, maxSampleOffset: WaterRippleShader.scaledMaxSampleOffset(renderScale: rs), isEnabled: true)
-                    .scaleEffect(1.0 / rs, anchor: .center)
-                    .frame(width: viewSize.width, height: viewSize.height)
-                    .clipped()
-            } else {
-                rippleCanvasBase(size: viewSize)
-            }
-        }
-        .frame(width: viewSize.width, height: viewSize.height)
-    }
-
-    /// 파문 왜곡(`layerEffect`)은 SwiftUI가 그린 레이어만 샘플할 수 있어, 이 스테이지 안에서만
-    /// 낮은 해상도의 SwiftUI 메시/표지 캔버스를 쓴다 — 화면의 0.24 × 0.30 ≈ 7% 픽셀이라 CPU 부담이 거의 없다.
-    @ViewBuilder private func rippleCanvasBase(size: CGSize) -> some View {
-        if model.backgroundStyle == .fluidMesh {
-            FluidMeshBackground(colors: model.meshColors,
-                                previousColors: model.meshColorsPrevious,
-                                fadeStart: model.meshColorFadeStart,
-                                fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                clock: model.meshClock,
-                                size: size, animating: motionAnimating,
-                                richness: model.meshRichness)
-        } else if let bg = model.ambientImage {
-            BreathingAmbientImage(image: bg, clock: model.breathClock,
-                                  size: size, animating: motionAnimating)
-        } else {
-            FluidMeshBackground(colors: model.meshColors,
-                                previousColors: model.meshColorsPrevious,
-                                fadeStart: model.meshColorFadeStart,
-                                fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                clock: model.meshClock,
-                                size: size, animating: motionAnimating,
-                                richness: model.meshRichness)
-        }
-    }
-
-    // MARK: - v2.6.4 파문 왜곡 상수
-    /// 물결 왜곡 레이어의 렌더링 배율 — 0.24× (v2.6.1 0.5× → 0.24×: 셰이더 픽셀 약 4.3× 절감, 업스케일은 GPU 바이쿨리어).
-    static let rippleRenderScale: CGFloat = 0.24
-    /// 물결 왜곡 프레임 간격 — 20fps (v2.6.1 30fps → 20fps).
-    static let rippleFrameInterval: Double = 1.0 / 20.0
-}
-
-// MARK: - v2.6.4 흐르는 색 메시 팔레트 (CoreAnimation 배경 · Canvas 파문 스테이지 공용)
+// MARK: - v2.6.4 흐르는 색 메시 팔레트 (CoreAnimation 배경 전용)
 
 /// 앨범 표지에서 뽑은 색(보라·회색 포함)으로 8개의 보석 방울 색을 만든다.
 /// - **8개의 작고 진한 보석 방울**: 깊은 바탕 3개(anchor) + 빛나는 강조 5개(accent).
@@ -1674,110 +1790,6 @@ enum FluidMeshPalette {
     }
 }
 
-/// v2.4.4 — 정적 블러 앨범 표지 배경에 아주 느린 회전(±1.1°)과 스케일 호흡(1.065…1.105)을 더한다.
-/// v2.6.4 — 평상시에는 CoreAnimation(`AmbientWallpaperHostNSView.imageLayer`)이 맡고,
-/// 이 SwiftUI 버전은 파문 왜곡(layerEffect) 스테이지 안에서만 쓰인다(낮은 해상도 · 20fps).
-private struct BreathingAmbientImage: View {
-    let image: NSImage
-    let clock: AmbientBreathClock
-    let size: CGSize
-    let animating: Bool
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animating)) { timeline in
-            let t = clock.elapsed(at: timeline.date.timeIntervalSinceReferenceDate)
-            let angle = sin(t * 0.34) * 1.1
-            let scale = CGFloat(1.085 + 0.020 * sin(t * 0.47 + 0.9))
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size.width, height: size.height)
-                .scaleEffect(scale)
-                .rotationEffect(.degrees(angle))
-                .clipped()
-        }
-    }
-}
-
-/// v2.5.5 — 앨범 표지에서 뽑은 색이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**(SwiftUI Canvas 판).
-/// v2.6.4 — 평상시에는 CoreAnimation(`AmbientWallpaperHostNSView`)이 이 배경을 그리므로, 이 Canvas 판은
-/// 파문 왜곡(layerEffect) 스테이지 안에서만 낮은 해상도(0.30×)·20fps로 쓰인다.
-private struct FluidMeshBackground: View {
-    let colors: [Color]
-    var previousColors: [Color] = []
-    var fadeStart: Date = .distantPast
-    var fadeDuration: Double = 0.9
-    let clock: FluidMeshClock
-    let size: CGSize
-    let animating: Bool
-    var richness: WallpaperMeshRichness = .album
-
-    /// v2.6.4 — 내부 렌더링 해상도 배율 0.30× (파문 스테이지 0.24× 레이어 안 → 화면의 약 7% 픽셀).
-    static let renderScale: CGFloat = 0.30
-    /// v2.6.4 — 20fps.
-    static let frameInterval: Double = 1.0 / 20.0
-
-    /// 이전 팔레트 → 새 팔레트를 0.9초 easeInOut(smoothstep)으로 색 보간한다.
-    private func blendedPalette(at now: Double) -> [Color] {
-        let target = FluidMeshPalette.palette(for: colors, richness: richness)
-        guard fadeDuration > 0.01, !previousColors.isEmpty, previousColors != colors else { return target }
-        let elapsed = now - fadeStart.timeIntervalSinceReferenceDate
-        guard elapsed >= 0, elapsed < fadeDuration else { return target }
-        let t = min(1.0, max(0.0, elapsed / fadeDuration))
-        let eased = t * t * (3.0 - 2.0 * t)   // easeInOut
-        let from = FluidMeshPalette.palette(for: previousColors, richness: richness)
-        return zip(from, target).map { FluidMeshPalette.mixColor($0, $1, eased) }
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: !animating)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
-            let phase = clock.phase(at: now)
-            let blobs = blendedPalette(at: now)
-            let low = CGSize(width: max(1, size.width * Self.renderScale),
-                             height: max(1, size.height * Self.renderScale))
-            Canvas { context, canvasSize in
-                let full = Path(CGRect(origin: .zero, size: canvasSize))
-                // 1) 바탕: 위 → 아래 대각선 색 그라데이션 (강조색 → 보조색 → 대표색) — normal
-                context.blendMode = .normal
-                context.fill(full, with: .linearGradient(
-                    Gradient(colors: [blobs[1], blobs[2], blobs[0]]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
-                // 2) 작고 진한 보석 방울 8개가 서로 다른 궤도·속도로 소용돌이치며 섞이고 빛난다
-                let maxSide = max(canvasSize.width, canvasSize.height)
-                for i in 0..<FluidMeshPalette.blobCount {
-                    let c = blobs[i % blobs.count]
-                    let a = phase * FluidMeshPalette.speed[i] + Double(i) * 1.37
-                    let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * FluidMeshPalette.orbitX[i]
-                    let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * FluidMeshPalette.orbitY[i]
-                    let breathe = 1.0 + 0.10 * sin(phase * 0.9 + Double(i) * 1.1)
-                    let radius = maxSide * FluidMeshPalette.radiusScale[i] * CGFloat(breathe)
-                    let blobAlpha = FluidMeshPalette.alpha[i]
-                    let gradient = Gradient(stops: [
-                        .init(color: c.opacity(blobAlpha), location: 0.0),
-                        .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
-                        .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
-                        .init(color: c.opacity(0.0), location: 1.0)
-                    ])
-                    context.blendMode = .normal
-                    context.fill(full, with: .radialGradient(gradient,
-                                                             center: CGPoint(x: cx, y: cy),
-                                                             startRadius: 0,
-                                                             endRadius: radius))
-                }
-                context.blendMode = .normal
-            }
-            .frame(width: low.width, height: low.height)
-            // 0.30×로 그린 Canvas를 GPU가 부드럽게(바이쿨리어) 업스케일해 화면을 채운다.
-            .scaleEffect(1.0 / Self.renderScale, anchor: .center)
-            .frame(width: size.width, height: size.height)
-            .clipped()
-        }
-        .frame(width: size.width, height: size.height)
-    }
-}
-
 /// v2.3.3 — 가사 한 줄의 **안정된 단일 뷰**. 활성/비활성 전환 때 뷰를 갈아 끼우지 않는다.
 /// - 단어 타임스탬프가 있는 줄(Apple Music TTML · Enhanced LRC)은 단어/음절마다 실제 `[time, end]` 구간으로
 ///   불투명도가 차오른다: `0.35 + 0.65 * easeOut(p_i)`, `p_i = clamp((t - time) / max(0.05, end - time), 0, 1)`.
@@ -1787,6 +1799,15 @@ private struct FluidMeshBackground: View {
 /// - v2.6.1 — 잠금화면 풀배경(오른쪽 열) 가사에서도 같은 카리오케 채움을 쓰도록 파일 밖으로 공개한다.
 /// - v2.6.4 — Apple Music TTML `ttm:role="x-bg"` **배경 보컬**을 본줄 바로 아래에 Apple Music 스타일로 그린다:
 ///   약 78% 크기 · 부드러운 투명도(활성 0.42 → 채워지면 0.72, 비활성 0.60) · 단어 타임스탬프가 있으면 카라오케 채움.
+/// - v2.6.5 —
+///   · **배경 보컬 표시 방식**(`backingVocalMode`): `.always`는 늘 함께 보여 주고, `.timedOnly`는 배경 보컬 구간
+///     (첫 음절 −0.15초 ~ 마지막 음절 끝 +0.35초)에만 페이드 인/아웃으로 나타났다가 사라진다
+///     (타임스탬프가 없는 배경 보컬 텍스트는 그 줄이 활성일 때만 보여 준다).
+///   · **오른쪽 클리핑 수정**: 활성 줄 저음 호흡(scaleEffect 최대 1.06× · anchor .leading)이 오른쪽 클립 경계에서
+///     글자를 자르지 않도록 `trailingInset`(줄 폭의 6%)만큼 오른쪽 안쪽 여유를 둔다.
+///   · **Apple Music 간주 점 3개(`• • •`)**: `♪` 간주 줄은 점 3개로 그린다 — 간주 구간에 들어오면 스프링으로
+///     열려 아래 가사를 부드럽게 밀어 내리고, 구간 진행률만큼 왼쪽부터 차례로 채워지며(은은한 호흡 스케일),
+///     끝나기 직전에 접혀 다음 가사가 박자에 맞춰 올라온다.
 struct LyricLineContent: View {
     let text: String
     let fontSize: CGFloat
@@ -1798,15 +1819,39 @@ struct LyricLineContent: View {
     let bgText: String?
     /// v2.6.4 — 배경 보컬(x-bg) 음절/단어 타임스탬프.
     let bgWords: [LyricWord]?
+    /// v2.6.5 — 배경 보컬 표시 방식 (항상 표시 / 구간에만 표시).
+    let backingVocalMode: BackingVocalDisplayMode
+    /// v2.6.5 — 줄 오른쪽 안쪽 여유(pt) — 저음 호흡 확대가 클립 경계를 넘지 않게.
+    let trailingInset: CGFloat
+    /// v2.6.5 — 행 높이(pt). 0보다 크면 뷰가 스스로 `.frame(height:)`를 잡는다.
+    /// 간주 줄은 `interludeOpen`에 따라 0 ↔ rowHeight로 접히고 열린다.
+    let rowHeight: CGFloat
+    /// v2.6.5 — 간주 줄의 실제 무음 구간 `[start, end)`. 일반 가사 줄이면 nil.
+    let interludeStart: Double?
+    let interludeEnd: Double?
+    /// v2.6.5 — 간주 줄이 열려 있는 동안 인덱스를 알려 주는 가사 열 공용 상태(스크롤 앵커용).
+    let interludeState: LyricInterludeModel?
+    let interludeIndex: Int
 
     /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
     @State private var fills: [Double] = []
     /// v2.6.4 — 배경 보컬 단어별 채움 진행률.
     @State private var bgFills: [Double] = []
+    /// v2.6.5 — '구간에만 표시'에서 현재 재생 위치의 배경 보컬 노출 정도(0…1).
+    @State private var bgReveal: Double = 0
+    /// v2.6.5 — 간주 점 3개: 구간 안에서 열렸는지 · 구간 진행률(0…1) · 호흡 파형(-1…1).
+    @State private var interludeOpen = false
+    @State private var interludeProgress: Double = 0
+    @State private var interludeWave: Double = 0
 
     init(text: String, fontSize: CGFloat, words: [LyricWord]?, lineEnd: Double,
          isActive: Bool, playhead: LiveLyricPlayhead,
-         bgText: String? = nil, bgWords: [LyricWord]? = nil) {
+         bgText: String? = nil, bgWords: [LyricWord]? = nil,
+         backingVocalMode: BackingVocalDisplayMode = .always,
+         trailingInset: CGFloat = 0,
+         rowHeight: CGFloat = 0,
+         interludeStart: Double? = nil, interludeEnd: Double? = nil,
+         interludeState: LyricInterludeModel? = nil, interludeIndex: Int = -1) {
         self.text = text
         self.fontSize = fontSize
         self.words = words
@@ -1815,6 +1860,24 @@ struct LyricLineContent: View {
         self.playhead = playhead
         self.bgText = bgText
         self.bgWords = bgWords
+        self.backingVocalMode = backingVocalMode
+        self.trailingInset = trailingInset
+        self.rowHeight = rowHeight
+        self.interludeStart = interludeStart
+        self.interludeEnd = interludeEnd
+        self.interludeState = interludeState
+        self.interludeIndex = interludeIndex
+    }
+
+    /// v2.6.5 — 활성 줄 저음 호흡(`ActiveLineBreath` 최대 1.06× · anchor .leading)이 오른쪽 클립 경계를 넘지 않도록
+    /// 줄 텍스트의 오른쪽에 미리 비워 두는 안쪽 여유(pt).
+    /// 1.06 × (폭 − 0.06·폭) = 0.9964 × 폭 < 폭 — 최대 확대에서도 오른쪽 글자가 잘리지 않는다.
+    static func trailingBreathInset(forWidth width: CGFloat) -> CGFloat {
+        max(16, width * 0.06)
+    }
+
+    private var isInterlude: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines) == LyricDisplayList.interludeText
     }
 
     private var hasKaraoke: Bool { !(words ?? []).isEmpty }
@@ -1826,6 +1889,87 @@ struct LyricLineContent: View {
         return nil
     }
     private var hasBackingVocals: Bool { bgWordList != nil || !bgPlainText.isEmpty }
+
+    /// v2.6.5 — 배경 보컬이 실제로 들리는 구간 `[시작, 끝]`.
+    /// `bgWords` 타임스탬프가 있으면 첫 단어 시작 − 0.15초 ~ 마지막 단어 끝 + 0.35초.
+    /// 타임스탬프가 없으면 nil — 이때는 줄 활성 상태를 따른다.
+    private var bgTimedWindow: (start: Double, end: Double)? {
+        guard let bwords = bgWordList, !bwords.isEmpty else { return nil }
+        let first = bwords.map(\.time).min() ?? bwords[0].time
+        var lastEnd = first
+        for (i, w) in bwords.enumerated() {
+            let end: Double
+            if let explicit = w.end, explicit > w.time {
+                end = explicit
+            } else if i + 1 < bwords.count {
+                end = max(bwords[i + 1].time, w.time + 0.05)
+            } else {
+                end = max(w.time + 0.3, min(lineEnd, w.time + 0.9))
+            }
+            lastEnd = max(lastEnd, end)
+        }
+        return (first - BackingVocalDisplayMode.windowLead, lastEnd + BackingVocalDisplayMode.windowTail)
+    }
+
+    /// v2.6.5 — 재생 위치 `t`에서의 배경 보컬 노출 정도(0…1).
+    /// 구간에 들어오면 0.16초 페이드 인, 끝나기 0.30초 전부터 페이드 아웃.
+    private func backingVocalReveal(at t: Double) -> Double {
+        guard hasBackingVocals else { return 0 }
+        guard backingVocalMode == .timedOnly else { return 1 }
+        guard let window = bgTimedWindow else {
+            // 음절/단어 타임스탬프가 없는 배경 보컬 텍스트는 줄 활성 상태를 따른다.
+            return isActive ? 1 : 0
+        }
+        if t <= window.start || t >= window.end { return 0 }
+        let fadeIn = min(1.0, max(0.0, (t - window.start) / BackingVocalDisplayMode.fadeInDuration))
+        let fadeOut = min(1.0, max(0.0, (window.end - t) / BackingVocalDisplayMode.fadeOutDuration))
+        let p = min(fadeIn, fadeOut)
+        return p * p * (3.0 - 2.0 * p)
+    }
+
+    /// 지금 이 줄에서 배경 보컬을 얼마나 보여 줄지(0…1).
+    private var backingVocalOpacity: Double {
+        guard hasBackingVocals else { return 0 }
+        switch backingVocalMode {
+        case .always:
+            return 1
+        case .timedOnly:
+            if bgTimedWindow == nil { return isActive ? 1 : 0 }
+            return bgReveal
+        }
+    }
+
+    /// v2.6.5 — 간주 구간의 열림·진행률·호흡 파형을 재생 위치에서 갱신한다.
+    private func updateInterlude(at t: Double) {
+        guard let start = interludeStart, let end = interludeEnd, end > start else {
+            // 구간 정보가 없으면 예전처럼 활성 줄일 때만 보여 준다.
+            let open = isActive
+            if interludeOpen != open { interludeOpen = open }
+            return
+        }
+        let span = end - start
+        let p = min(1.0, max(0.0, (t - start) / span))
+        // 간주가 끝나기 직전(최대 0.42초 · 구간의 15%)부터 접어 다음 가사가 박자에 맞춰 올라온다.
+        let collapseLead = min(0.42, span * 0.15)
+        let shouldOpen = t >= start && t < end - collapseLead
+        if interludeOpen != shouldOpen { interludeOpen = shouldOpen }
+        // 가사 열 레이아웃용 펼침 인덱스 — 간주 구간 [start, end) 내내 유지하고 끝나면 비운다.
+        // (접히는 0.38초 동안에도 레이아웃 자리는 유지해 스크롤 앵커가 튀지 않고, 끝나는 순간
+        //  다음 줄이 활성 줄이 되며 스프링으로 제자리에 앉는다.)
+        if let state = interludeState {
+            if t >= start && t < end {
+                if state.openIndex != interludeIndex { state.openIndex = interludeIndex }
+            } else if state.openIndex == interludeIndex {
+                state.openIndex = nil
+            }
+        }
+        // 닫힌 동안에는 불필요한 상태 갱신을 하지 않는다(20fps 재렌더 절약).
+        guard shouldOpen else { return }
+        if abs(p - interludeProgress) > 0.001 { interludeProgress = p }
+        // 아주 잔잔한 호흡(약 1.6초 주기) — 점이 살짝 부풀었다 가라앉는다.
+        let wave = sin(t * 2 * Double.pi / 1.6)
+        if abs(wave - interludeWave) > 0.02 { interludeWave = wave }
+    }
 
     /// 시작은 빠르게, 끝은 부드럽게 — 20fps 재생 헤드에서도 매끈하게 차오른다.
     private static func eased(_ p: Double) -> Double {
@@ -1856,6 +2000,81 @@ struct LyricLineContent: View {
     }
 
     var body: some View {
+        Group {
+            if isInterlude {
+                // v2.6.5 — Apple Music 간주: 점 3개가 간주 구간에만 스프링으로 열리고 진행률만큼 채워진다.
+                interludeDotsRow
+                    .frame(height: interludeOpen ? rowHeight : 0, alignment: .center)
+                    .clipped()
+                    .opacity(interludeOpen ? 1 : 0)
+                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: interludeOpen)
+            } else {
+                lyricBody
+                    .frame(height: rowHeight > 0 ? rowHeight : nil, alignment: .center)
+            }
+        }
+        .padding(.trailing, trailingInset)
+        .onReceive(playhead.$position) { t in
+            if isInterlude {
+                updateInterlude(at: t)
+                return
+            }
+            if isActive, let words, !words.isEmpty {
+                let next = computeFills(at: t, words: words)
+                if next != fills { fills = next }
+            }
+            if hasBackingVocals, backingVocalMode == .timedOnly, bgTimedWindow != nil {
+                let next = backingVocalReveal(at: t)
+                if abs(next - bgReveal) > 0.004 { bgReveal = next }
+            }
+            if isActive, let bwords = bgWordList {
+                let next = computeFills(at: t, words: bwords)
+                if next != bgFills { bgFills = next }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if isInterlude {
+                updateInterlude(at: playhead.position)
+                return
+            }
+            if let words, !words.isEmpty {
+                if active {
+                    fills = computeFills(at: playhead.position, words: words)
+                } else if !fills.isEmpty {
+                    fills = []
+                }
+            }
+            if let bwords = bgWordList {
+                if active {
+                    bgFills = computeFills(at: playhead.position, words: bwords)
+                } else if !bgFills.isEmpty {
+                    bgFills = []
+                }
+            }
+            if backingVocalMode == .timedOnly {
+                bgReveal = backingVocalReveal(at: playhead.position)
+            }
+        }
+        .onChange(of: backingVocalMode) { _, _ in
+            bgReveal = backingVocalReveal(at: playhead.position)
+        }
+        .onAppear {
+            if isInterlude {
+                updateInterlude(at: playhead.position)
+                return
+            }
+            if isActive, let words, !words.isEmpty {
+                fills = computeFills(at: playhead.position, words: words)
+            }
+            if isActive, let bwords = bgWordList {
+                bgFills = computeFills(at: playhead.position, words: bwords)
+            }
+            bgReveal = backingVocalReveal(at: playhead.position)
+        }
+    }
+
+    /// 일반 가사 줄 — 본줄(+ 단어별 카라오케) 아래에 배경 보컬.
+    private var lyricBody: some View {
         VStack(alignment: .leading, spacing: hasBackingVocals ? bgFontSize * 0.16 : 0) {
             Group {
                 if let words, !words.isEmpty {
@@ -1876,43 +2095,29 @@ struct LyricLineContent: View {
             }
             if hasBackingVocals {
                 backingVocalLine
+                    .opacity(backingVocalOpacity)
                     .animation(.easeInOut(duration: 0.28), value: isActive)
             }
         }
-        .onReceive(playhead.$position) { t in
-            if isActive, let words, !words.isEmpty {
-                let next = computeFills(at: t, words: words)
-                if next != fills { fills = next }
-            }
-            if isActive, let bwords = bgWordList {
-                let next = computeFills(at: t, words: bwords)
-                if next != bgFills { bgFills = next }
-            }
-        }
-        .onChange(of: isActive) { _, active in
-            if let words, !words.isEmpty {
-                if active {
-                    fills = computeFills(at: playhead.position, words: words)
-                } else if !fills.isEmpty {
-                    fills = []
-                }
-            }
-            if let bwords = bgWordList {
-                if active {
-                    bgFills = computeFills(at: playhead.position, words: bwords)
-                } else if !bgFills.isEmpty {
-                    bgFills = []
-                }
+    }
+
+    /// v2.6.5 — Apple Music 스타일 간주 점 3개(`• • •`).
+    /// 간주 구간에 들어오면 왼쪽 점부터 차례로 채워지고, 각 점은 진행률에 맞춰 밝아지며 아주 은은하게 숨 쉰다.
+    private var interludeDotsRow: some View {
+        let dotSize = max(5, fontSize * 0.191)
+        let spacing = max(7, fontSize * 0.30)
+        return HStack(spacing: spacing) {
+            ForEach(0..<3, id: \.self) { i in
+                let fill = min(1.0, max(0.0, interludeProgress * 3.0 - Double(i)))
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: dotSize, height: dotSize)
+                    .opacity(0.26 + 0.74 * fill)
+                    .scaleEffect(CGFloat(0.92 + 0.08 * fill + 0.06 * interludeWave * fill))
             }
         }
-        .onAppear {
-            if isActive, let words, !words.isEmpty {
-                fills = computeFills(at: playhead.position, words: words)
-            }
-            if isActive, let bwords = bgWordList {
-                bgFills = computeFills(at: playhead.position, words: bwords)
-            }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, fontSize * 0.10)
     }
 
     /// 단어별로 실제 불투명도가 다른 **연결된 `Text`** — 자연 줄바꿈(2줄)에서도 읽는 순서대로 음절별로 차오른다.

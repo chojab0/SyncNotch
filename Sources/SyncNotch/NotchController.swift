@@ -363,6 +363,13 @@ final class NotchController: ObservableObject {
                 if !on, let current = self.aux, case .inputSource = current { self.dismissAux() }
             }
         }.store(in: &cancellables)
+        // v2.6.5 — 집중 모드 알림을 끄면 떠 있던 집중 모드 알약도 바로 접는다.
+        settings.$focusModeNoticeEnabled.receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !on, let current = self.aux, case .focus = current { self.dismissAux() }
+            }
+        }.store(in: &cancellables)
         engine.$barText.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$isLocked.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$presentation.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
@@ -977,10 +984,10 @@ final class NotchController: ObservableObject {
     /// 마지막으로 기기 연결(.device) 또는 충전(.charging) 알림이 울린 시각(systemUptime 기준).
     private var lastPriorityNoticeAt: TimeInterval = 0
 
-    /// 지금 떠 있는 보조 알약이 기기 연결·충전처럼 자동 HUD보다 우선하는 알림인지.
+    /// 지금 떠 있는 보조 알약이 기기 연결·충전·집중 모드처럼 자동 HUD보다 우선하는 알림인지.
     private func isPriorityAux(_ aux: PillAux?) -> Bool {
         switch aux {
-        case .device, .charging: return true
+        case .device, .charging, .focus: return true
         default: return false
         }
     }
@@ -1006,6 +1013,19 @@ final class NotchController: ObservableObject {
     func showInputSource(label: String) {
         guard let settings = settings, settings.showInputSourceIndicator else { return }
         presentAux(.inputSource(label: label), duration: Constants.inputSourceNoticeDuration)
+    }
+
+    /// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 알림: 왼쪽 집중 모드 아이콘(집중 모드 색) + 오른쪽 "켜짐"/"꺼짐", 약 2.2초.
+    func showFocusMode(_ notice: FocusModeNotice) {
+        guard let settings = settings, settings.focusModeNoticeEnabled else { return }
+        notePriorityNotice()
+        presentAux(.focus(notice), duration: Constants.focusModeNoticeDuration)
+    }
+
+    /// 설정의 집중 모드 미리보기 — 방해금지 기본 모드로 켜짐/꺼짐 알약을 한 번 보여 준다.
+    func showFocusModePreview(isOn: Bool) {
+        let sample = FocusModeNotice(modeName: "방해금지", symbol: "moon.fill", tint: .doNotDisturb, isOn: isOn)
+        presentAux(.focus(sample), duration: Constants.focusModeNoticeDuration)
     }
 
     /// 충전 중 배터리 %가 바뀌면 떠 있는 충전 알약만 조용히 갱신한다.

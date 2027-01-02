@@ -277,7 +277,7 @@ struct LockScreenNotchView: View {
 /// 1. `stage == .locked && fingerFailureActive` → 항상 `TouchIDDuoView` (지문 레드 흔들림)
 /// 2. `stage == .locked && showPassword` (비밀번호 입력 중 · Touch ID 없음 · 비밀번호 미리보기) → 항상 `PasswordMaskField`
 /// 3. `stage != .locked` (해제 완료) → 오직 `locks.lastUnlockMethod`(미리보기는 `previewKind`)를 따른다
-///    · `.faceID` → Face ID 링·체크 드로우
+///    · `.faceID` → 곧바로 통합 순백 체크(`UnlockCheckFlash`) → `.flash`에서 한 번 더 튀는 bounce
 ///    · `.touchID` → Touch ID 순백 완료 → 흰 체크 플래시
 ///    · `.password` → 흰 체크 플래시 (왼쪽 자물쇠 `lock.open.fill`과 함께)
 /// 4. `stage == .locked` 기본(스캔/대기)
@@ -390,13 +390,13 @@ struct LockRightWingView: View {
 
     @ViewBuilder private var completedContent: some View {
         let method = resolvedUnlockMethod
-        if stage == .flash {
+        if stage == .flash || (method == .faceID && faceIDActive) {
             // v2.6.4 — 얼굴 · 지문 · 비밀번호 · 듀얼 **모두** 똑같은 순백 체크 플래시로 마무리한다.
+            // v2.6.5 — 미니멀 Face ID 해제(.unlocking + .faceID)도 링·체크를 따로 그리지 않고
+            //   **곧바로** 이 통합 순백 체크로 모핑한다(지문·비밀번호·듀얼과 1:1). 같은 뷰가 .unlocking →
+            //   .flash 동안 유지되어 .flash 진입 때 .symbolEffect(.bounce)가 한 번 튄다.
             UnlockCheckFlash(stage: stage)
-        } else if method == .faceID && faceIDActive {
-            // ③-Face ID (.unlocking): 얼굴이 0.7로 줄고 브래킷이 링으로 모여 체크가 그려진다.
-            FaceIDLockView(stage: stage, state: .verified, unlockMethod: .faceID)
-                .transition(.opacity)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
         } else if method == .touchID && touchIDAvailable {
             // ③-Touch ID (.unlocking): 지문이 순백으로 차오르며 살짝 부푼다.
             TouchIDDuoView(active: false, completing: true, failureDate: nil)

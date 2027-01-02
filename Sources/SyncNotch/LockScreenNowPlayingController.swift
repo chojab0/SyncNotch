@@ -495,6 +495,8 @@ final class LockScreenNowPlayingController: ObservableObject {
     private func hideFullArtBackdrop() {
         removeFullArtEscMonitor()
         fullArtCancellables.removeAll()
+        // v2.6.5 — 전체 배경을 접으면 간주 펼침 상태도 초기화한다(다시 열 때 onAppear가 현재 위치로 맞춘다).
+        if let m = fullArtModel, m.interlude.openIndex != nil { m.interlude.openIndex = nil }
         guard let backdrop = backdropPanel else { return }
         backdropPanel = nil
         backdropSkyLightDelegated = false
@@ -572,6 +574,9 @@ final class LockScreenNowPlayingController: ObservableObject {
         if model.album != album { model.album = album }
         let animatedOn = settings?.animatedArtworkEnabled ?? true
         if model.animatedArtworkEnabled != animatedOn { model.animatedArtworkEnabled = animatedOn }
+        // v2.6.5 — 배경 보컬 표시 방식(항상 표시 ↔ 구간에만 표시)
+        let vocalMode = settings?.backingVocalDisplayMode ?? .always
+        if model.backingVocalMode != vocalMode { model.backingVocalMode = vocalMode }
         if model.hasTrack != engine.hasTrack { model.hasTrack = engine.hasTrack }
         if model.isPlaying != engine.isPlaying { model.isPlaying = engine.isPlaying }
         if model.isLoved != engine.isLoved { model.isLoved = engine.isLoved }
@@ -582,7 +587,11 @@ final class LockScreenNowPlayingController: ObservableObject {
         if model.activeIndex != engine.currentLineIndex { model.activeIndex = engine.currentLineIndex }
         if model.palette != engine.albumPalette { model.palette = engine.albumPalette }
         let key = engine.snapshot.isActive ? engine.snapshot.trackKey : ""
-        if model.trackKey != key { model.trackKey = key }
+        if model.trackKey != key {
+            model.trackKey = key
+            // v2.6.5 — 곡이 바뀌면 이전 곡의 간주 펼침 상태를 지운다.
+            if model.interlude.openIndex != nil { model.interlude.openIndex = nil }
+        }
         applyFullArtProgress(model, position: engine.position, duration: engine.snapshot.duration)
         if abs(model.playhead.position - engine.lyricPosition) > 0.0001 {
             model.playhead.position = engine.lyricPosition
@@ -626,6 +635,8 @@ final class LockScreenNowPlayingController: ObservableObject {
         }.store(in: &fullArtCancellables)
         // v2.6.3 — 설정의 '움직이는 앨범 표지' 토글이 바로 전체 앨범 배경에도 반영되게 한다.
         settings?.$animatedArtworkEnabled.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        // v2.6.5 — 배경 보컬 표시 방식 변경도 전체 앨범 배경 가사에 바로 반영
+        settings?.$backingVocalDisplayMode.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
     }
 
     private func delegateBackdropLockSpace(_ backdrop: FullArtBackdropPanel) {

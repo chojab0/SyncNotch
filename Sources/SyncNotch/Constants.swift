@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.6.4"
+    static let appVersion = "2.6.5"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.6.4: Apple Music TTML 배경 보컬(x-bg)을 저장하기 이전 캐시를 자동 폐기).
@@ -39,6 +39,8 @@ enum Constants {
     static let chargingNoticeDuration: Double = 2.5
     /// v2.5.5 — 키보드 입력 소스(한/영) 전환 표시 시간(초).
     static let inputSourceNoticeDuration: Double = 1.1
+    /// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 노치 알림 표시 시간(초).
+    static let focusModeNoticeDuration: Double = 2.2
 
     // MARK: - 데이터 폴더 (~/.syncnotch)
     static let dataDirectory: URL = {
@@ -171,4 +173,8 @@ enum SettingsKey {
     static let faceIDStrictness = "faceIDStrictness"
     /// v2.6.3 — Apple Music 움직이는 앨범 표지(editorialVideo · 음소거 HLS 루프, 지원 앨범만 · 기본 켜짐).
     static let animatedArtworkEnabled = "animatedArtworkEnabled"
+    /// v2.6.5 — Apple Music 배경 보컬(x-bg) 표시 방식: 항상 표시(always, 기본) / 구간에만 표시(timedOnly).
+    static let backingVocalDisplayMode = "backingVocalDisplayMode"
+    /// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 노치 알림 (기본 켜짐).
+    static let focusModeNoticeEnabled = "focusModeNoticeEnabled"
 }

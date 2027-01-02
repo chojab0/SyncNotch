@@ -239,6 +239,25 @@ struct MusicSectionView: View {
                 }
                 SettingsNoteText("보통은 그대로 두면 돼요(기본 0.0초 — 자동으로 노래에 맞춰요). 가사가 노래보다 살짝 빠르거나 늦을 때만 0.1초씩 조정하세요. 노치 가사 바·펼친 카드·라이브 가사 바탕화면에 똑같이 적용되고, 값을 키우면 가사가 그만큼 늦게 넘어가요.")
             }
+
+            // v2.6.5 — 배경 보컬(백보컬) 표시 방식: 항상 표시 / 구간에만 표시
+            SettingsCard {
+                SettingsCardTitle(title: "배경 보컬(백보컬) 표시", systemImage: "quote.bubble")
+                Picker("", selection: $settings.backingVocalDisplayMode) {
+                    ForEach(BackingVocalDisplayMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                ForEach(BackingVocalDisplayMode.allCases) { mode in
+                    Text("\(mode.label) — \(mode.detail)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                SettingsNoteText("Apple Music 원본 가사(TTML)의 배경 보컬(x-bg)을 어떻게 보여 줄지 골라요. '항상 표시'는 본줄이 보이는 동안 늘 본줄 아래에 함께 보이고, '구간에만 표시'는 배경 보컬이 실제로 나오는 구간에만 페이드 인/아웃으로 나타났다가 사라져요. 음절 타임스탬프가 없는 배경 보컬은 그 줄이 활성일 때만 보여요. 라이브 가사 바탕화면과 잠금화면 전체 앨범 배경 가사에 똑같이 적용돼요.")
+            }
         }
     }
 }
@@ -505,6 +524,7 @@ struct AudioSectionView: View {
                 SettingsCardTitle(title: "연결 · 충전 노치 알림", systemImage: "airpodspro")
                 SettingsToggleRow(title: "기기 연결 알림 (에어팟 · 블루투스 오디오)", subtitle: "에어팟·헤드폰·스피커가 기본 출력으로 연결되면 노치 알약이 넓어지며 왼쪽 아이콘+펄스 링, 오른쪽 기기 이름과 ‘연결됨’을 2.6초간 보여 줘요.", isOn: $settings.deviceNoticeEnabled)
                 SettingsToggleRow(title: "충전 알림 (전원 연결)", subtitle: "전원을 꽂아 충전을 시작하면 노치 알약에 왼쪽 ‘충전 중’, 오른쪽 배터리 %와 미니 충전 링을 2.5초간 보여 줘요.", isOn: $settings.chargingNoticeEnabled)
+                SettingsToggleRow(title: "집중 모드 알림 (Focus 켜짐 · 꺼짐)", subtitle: "macOS 집중 모드를 켜거나 끄면 노치에 그 집중 모드의 아이콘·색으로 왼쪽 아이콘, 오른쪽 ‘켜짐’/‘꺼짐’을 2.2초간 보여 줘요.", isOn: $settings.focusModeNoticeEnabled)
                 HStack(spacing: 8) {
                     SettingsButton(title: "에어팟 연결 미리보기", systemImage: "airpodspro") {
                         notch.showDeviceConnect(DeviceConnectNotice(deviceName: "AirPods Pro", symbol: "airpodspro"))
@@ -514,7 +534,16 @@ struct AudioSectionView: View {
                     }
                     Spacer()
                 }
-                SettingsNoteText("CoreAudio와 IOKit.ps 공개 API만 사용해 감지해요(권한 없음). 노치가 접혀 있을 때만 나타나고 클릭을 가로채지 않아요.")
+                HStack(spacing: 8) {
+                    SettingsButton(title: "집중 모드 켜짐 미리보기", systemImage: "moon.fill") {
+                        notch.showFocusModePreview(isOn: true)
+                    }
+                    SettingsButton(title: "집중 모드 꺼짐 미리보기", systemImage: "moon") {
+                        notch.showFocusModePreview(isOn: false)
+                    }
+                    Spacer()
+                }
+                SettingsNoteText("CoreAudio와 IOKit.ps 공개 API만 사용해 감지해요(권한 없음). 집중 모드는 macOS 분산 알림과 ~/Library/DoNotDisturb/DB의 Assertions.json·ModeConfigurations.json을 읽어 모드 이름·아이콘·색을 가져와요(읽을 수 없으면 방해금지 보라 달 아이콘으로 표시). 노치가 접혀 있을 때만 나타나고 클릭을 가로채지 않아요.")
             }
         }
     }
@@ -721,12 +750,12 @@ struct WallpaperSectionView: View {
                     isOn: $settings.wallpaperMotionEnabled
                 )
                 SettingsToggleRow(
-                    title: "물방울 물결 왜곡 (기본 켜짐)",
-                    subtitle: "저음(킥 · 베이스)이 올라올 때마다 앨범 표지 테두리에서 물방울 파문이 퍼지며 뒤 배경(흐르는 색 메시 또는 블러 표지)을 실제로 굴절시켜요. v2.4.0에서 기본 굴절이 약 2.4배 더 크고 둘째 파문이 따라와 더 물결다워졌어요.",
+                    title: "물방울 파문 (기본 켜짐)",
+                    subtitle: "저음(킥 · 베이스)이 올라올 때마다 앨범 표지 테두리에서 은은한 물방울 파문 링이 바깥으로 퍼지며 부드럽게 사라져요. v2.6.5부터는 화면 전체를 다시 그리던 Metal 왜곡 대신 순수 CoreAnimation 경량 링으로 그려 배경이 훨씬 부드러워요.",
                     isOn: $settings.wallpaperRippleEnabled
                 )
                 WallpaperRippleStrengthSlider(settings: settings)
-                SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요. 배터리 절약: 바탕화면이 다른 앱 창에 완전히 가려지면 색 메시·물결 애니메이션을 0 fps로 멈추고, 일시정지·잠금·화면 잠자기 중에도 멈춰요.")
+                SettingsNoteText("라이브 가사 바탕화면은 원래 바탕화면 설정을 바꾸지 않아요(별도 창만 띄움). 정적 앨범 아트 배경화면과 따로 켜고 끌 수 있고, 끄거나 앱을 종료하면 창이 바로 사라져 원래 바탕화면이 그대로 보여요. 배터리 절약: 바탕화면이 다른 앱 창에 완전히 가려지면 색 메시·파문 애니메이션을 0 fps로 멈추고, 일시정지·잠금·화면 잠자기 중에도 멈춰요.")
             }
 
             SettingsCard {

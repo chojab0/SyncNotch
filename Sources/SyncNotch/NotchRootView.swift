@@ -334,7 +334,54 @@ struct AuxNotchView: View {
             ChargingNotchView(notice: notice, metrics: metrics)
         case .inputSource(let label):
             InputSourceNotchView(label: label, metrics: metrics)
+        case .focus(let notice):
+            FocusModeNotchView(notice: notice, metrics: metrics)
         }
+    }
+}
+
+/// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 알림 알약.
+/// - 왼쪽 날개: 집중 모드의 SF Symbol을 **그 집중 모드의 시스템 틴트 색**으로 그린다(켜짐일 때 은은한 색 글로우).
+/// - 오른쪽 날개: 켜짐이면 선명한 흰색 "켜짐", 꺼짐이면 차분한 회색 "꺼짐".
+/// - 약 2.2초 뒤 자동으로 닫힌다(NotchController.showFocusMode).
+struct FocusModeNotchView: View {
+    let notice: FocusModeNotice
+    let metrics: NotchMetrics
+
+    private var tint: Color {
+        Color(red: notice.tint.r, green: notice.tint.g, blue: notice.tint.b)
+    }
+
+    private var width: CGFloat {
+        max(metrics.compactWidth, metrics.notchWidth + NotchGeometry.focusLeftWingWidth + NotchGeometry.focusRightWingWidth)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ZStack {
+                if notice.isOn {
+                    Circle()
+                        .fill(tint.opacity(0.24))
+                        .frame(width: max(20, metrics.notchHeight - 6), height: max(20, metrics.notchHeight - 6))
+                        .blur(radius: 4)
+                }
+                Image(systemName: notice.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(notice.isOn ? tint : Color.white.opacity(0.52))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .frame(width: NotchGeometry.focusLeftWingWidth, height: metrics.notchHeight, alignment: .center)
+
+            Spacer(minLength: 0)
+
+            Text(notice.isOn ? "켜짐" : "꺼짐")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(notice.isOn ? Color.white.opacity(0.96) : Color.white.opacity(0.50))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: NotchGeometry.focusRightWingWidth, height: metrics.notchHeight, alignment: .center)
+        }
+        .frame(width: width, height: metrics.notchHeight)
     }
 }
 

@@ -111,6 +111,10 @@ final class SettingsStore: ObservableObject {
     @Published var faceIDStrictness: FaceIDStrictness { didSet { defaults.set(faceIDStrictness.rawValue, forKey: SettingsKey.faceIDStrictness) } }
     /// v2.6.3 — Apple Music 움직이는 앨범 표지(editorialVideo · 음소거 HLS 루프). 기본 켜짐.
     @Published var animatedArtworkEnabled: Bool { didSet { defaults.set(animatedArtworkEnabled, forKey: SettingsKey.animatedArtworkEnabled) } }
+    /// v2.6.5 — Apple Music 배경 보컬(x-bg) 표시 방식 — 항상 표시(기본) / 구간에만 표시.
+    @Published var backingVocalDisplayMode: BackingVocalDisplayMode { didSet { defaults.set(backingVocalDisplayMode.rawValue, forKey: SettingsKey.backingVocalDisplayMode) } }
+    /// v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 노치 알림. 기본 켜짐.
+    @Published var focusModeNoticeEnabled: Bool { didSet { defaults.set(focusModeNoticeEnabled, forKey: SettingsKey.focusModeNoticeEnabled) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -170,6 +174,8 @@ final class SettingsStore: ObservableObject {
         faceIDEnabled = defaults.object(forKey: SettingsKey.faceIDEnabled) as? Bool ?? false
         faceIDStrictness = FaceIDStrictness(rawValue: defaults.string(forKey: SettingsKey.faceIDStrictness) ?? "") ?? .normal
         animatedArtworkEnabled = defaults.object(forKey: SettingsKey.animatedArtworkEnabled) as? Bool ?? true
+        backingVocalDisplayMode = BackingVocalDisplayMode(rawValue: defaults.string(forKey: SettingsKey.backingVocalDisplayMode) ?? "") ?? .always
+        focusModeNoticeEnabled = defaults.object(forKey: SettingsKey.focusModeNoticeEnabled) as? Bool ?? true
     }
 
     var customColor: Color {

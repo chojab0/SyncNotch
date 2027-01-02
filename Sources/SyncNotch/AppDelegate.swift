@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let clockApp = ClockAppMonitor()
     /// v2.5.5 — 키보드 입력 소스(한/영) 전환 감시 (권한 0 · Carbon TIS).
     let inputSourceMonitor = InputSourceMonitor()
+    /// v2.6.5 — macOS 집중 모드(Focus) 켜짐/꺼짐 감시 (분산 알림 + DoNotDisturb DB 파일).
+    let focusMonitor = FocusModeMonitor.shared
     /// v2.6.0 — 실험실 Face ID (Beta) — 기본 꺼짐 · 보안 우선 온디바이스 얼굴 잠금 해제.
     let faceID = FaceIDManager.shared
 
@@ -54,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.notch.showInputSource(label: label)
         }
         inputSourceMonitor.setEnabled(settings.showInputSourceIndicator)
+        // v2.6.5 — 집중 모드(Focus) 켜짐/꺼짐 순간 노치 왼쪽에 집중 모드 아이콘·색, 오른쪽에 켜짐/꺼짐 표시
+        focusMonitor.onChange = { [weak self] notice in
+            self?.notch.showFocusMode(notice)
+        }
+        focusMonitor.setEnabled(settings.focusModeNoticeEnabled)
         liveWallpaper.configure(settings: settings, engine: engine, spectrum: spectrum)
         edgeGlow.configure(settings: settings, engine: engine, notch: notch, spectrum: spectrum, locks: locks)
         engine.setLyricsOffset(settings.lyricsOffsetSeconds)
@@ -157,6 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // v2.5.5 — 한/영 입력 소스 표시 토글 → 감시 시작·중지
         settings.$showInputSourceIndicator.dropFirst().receive(on: RunLoop.main).sink { [weak self] on in
             Task { @MainActor [weak self] in self?.inputSourceMonitor.setEnabled(on) }
+        }.store(in: &cancellables)
+
+        // v2.6.5 — 집중 모드 알림 토글 → 감시 시작·중지
+        settings.$focusModeNoticeEnabled.dropFirst().receive(on: RunLoop.main).sink { [weak self] on in
+            Task { @MainActor [weak self] in self?.focusMonitor.setEnabled(on) }
         }.store(in: &cancellables)
 
         // 음량·밝기 HUD → 별도 팝업 창이 아니라 노치 알약 자체가 넓어지며 보여 준다.

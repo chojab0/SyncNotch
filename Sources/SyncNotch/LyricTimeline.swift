@@ -51,6 +51,32 @@ enum LyricDisplayList {
     static let interludeGap: Double = 10.0
     static let interludeText = "♪"
 
+    /// v2.6.5 — 간주(`♪`) 줄의 **실제 무음 구간** `[start, end)`.
+    /// - `start`: 이전 가사 줄의 실제 끝(`end`) 또는 시작 시각 — `LyricDisplayList.build`가 간주를 끼워 넣은
+    ///   `silenceStart`와 같은 값이다. 첫 줄(긴 인트로)이면 0.
+    /// - `end`: 다음 가사 줄의 시작 시각.
+    /// 간주 줄이 아니면 nil. Apple Music 스타일 점 3개(`• • •`)가 이 구간에만 열렸다가 진행률만큼 채워지고 닫힌다.
+    static func interludeWindow(at index: Int, in lines: [LyricLine]) -> (start: Double, end: Double)? {
+        guard index >= 0, index < lines.count else { return nil }
+        let line = lines[index]
+        guard line.text.trimmingCharacters(in: .whitespacesAndNewlines) == interludeText else { return nil }
+        let start: Double
+        if index > 0 {
+            let prev = lines[index - 1]
+            start = min(prev.end ?? prev.time, line.time)
+        } else {
+            start = 0
+        }
+        var end: Double
+        if index + 1 < lines.count {
+            end = lines[index + 1].time
+        } else {
+            end = line.time + 6.0
+        }
+        if end <= start { end = start + 1.0 }
+        return (start, end)
+    }
+
     static func build(from raw: [LyricLine]) -> [LyricLine] {
         let real = raw.filter {
             let trimmed = $0.text.trimmingCharacters(in: .whitespacesAndNewlines)

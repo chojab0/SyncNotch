@@ -15,9 +15,9 @@ enum LockCardLayout {
     static let cornerRadius: CGFloat = 28
     /// 화면 아래에서 카드 아래 모서리까지의 여유 (56–68pt — 노치·시계·비밀번호 칸과 겹치지 않음).
     static let bottomMargin: CGFloat = 64
-    /// 카드 위에 뜨는 싱크 가사 한 줄 높이 · 카드와의 간격.
-    static let lyricHeight: CGFloat = 22
-    static let lyricGap: CGFloat = 10
+    /// 카드 위에 뜨는 싱크 가사 영역 높이(최대 2줄) · 카드와의 간격 (v2.6.5 — 10~12pt).
+    static let lyricHeight: CGFloat = 42
+    static let lyricGap: CGFloat = 11
     /// 창 가장자리의 투명 여유 — 창 그림자와 가사가 잘리지 않게.
     static let shadowPadding: CGFloat = 36
 
@@ -147,10 +147,25 @@ struct LockScreenNowPlayingView: View {
         accent: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
     )
 
-    /// 카드 위 싱크 가사 한 줄 — 설정 ON · 실제 가사가 있을 때만.
-    private var lyricText: String {
-        guard settings.lockScreenNowPlayingShowLyrics, engine.hasTrack, !engine.lyrics.isEmpty else { return "" }
-        return engine.barText
+    /// v2.6.5 — 카드 바로 위에 둥둥 뜨는 현재 가사 한 줄.
+    /// 표시 조건: 설정 ON · 곡 있음 · 가사 있음 · **재생 중** · 전체 앨범 배경 아님 · 현재 줄 있음.
+    private var floatingLyric: (index: Int, line: LyricLine, nextTime: Double)? {
+        guard settings.lockScreenNowPlayingShowLyrics,
+              engine.hasTrack, engine.isPlaying, !engine.lyrics.isEmpty,
+              !controller.isFullArtExpanded,
+              let idx = engine.currentLineIndex,
+              idx >= 0, idx < engine.lyrics.count else { return nil }
+        let line = engine.lyrics[idx]
+        let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let nextTime = idx + 1 < engine.lyrics.count ? engine.lyrics[idx + 1].time : line.time + 6.0
+        return (idx, line, nextTime)
+    }
+
+    /// 줄이 바뀌면(또는 곡이 바뀌면) 크로스페이드가 트리거되도록 하는 키.
+    private var lyricKey: String? {
+        guard let item = floatingLyric else { return nil }
+        return "\(engine.snapshot.trackKey)|\(item.index)|\(item.line.text)"
     }
 
     private var duration: Double { max(0, engine.snapshot.duration) }
@@ -176,7 +191,7 @@ struct LockScreenNowPlayingView: View {
     var body: some View {
         VStack(spacing: 0) {
             lyricLine
-                .frame(width: LockCardLayout.width, height: LockCardLayout.lyricHeight, alignment: .center)
+                .frame(width: LockCardLayout.width, height: LockCardLayout.lyricHeight, alignment: .bottom)
                 .padding(.bottom, LockCardLayout.lyricGap)
             card
         }
@@ -189,21 +204,23 @@ struct LockScreenNowPlayingView: View {
 
     // MARK: - 카드 위 싱크 가사 한 줄 (유리 바깥 — 카드는 순수하게)
 
+    /// v2.6.5 — 리퀴드 글래스 카드 **바로 위 10~12pt**에 둥둥 뜨는 현재 가사 한 줄.
+    /// - 밝은/어두운 배경화면 모두에서 읽히는 선명한 흰색 + 진한 드롭 섀도.
+    /// - 최대 2줄까지 부드럽게 감기고 좌우 16pt 여유가 있어 절대 잘리지 않는다.
+    /// - 줄이 바뀌면 크로스페이드, 단어 타임스탬프가 있으면 음절별 카라오케 채움.
+    /// - 가사 없음 · 일시정지 · 전체 앨범 배경으로 펼침 상태에서는 숨김.
     private var lyricLine: some View {
         ZStack {
-            if !lyricText.isEmpty {
-                Text(lyricText)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.96))
-                    .shadow(color: Color.black.opacity(0.55), radius: 6, x: 0, y: 1)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .id(lyricText)
+            if let item = floatingLyric {
+                LockCardLyricLine(line: item.line,
+                                  nextLineTime: item.nextTime,
+                                  clock: clock)
+                    .id(lyricKey ?? "")
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .animation(.easeInOut(duration: 0.28), value: lyricText)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(.easeInOut(duration: 0.30), value: lyricKey)
     }
 
     // MARK: - 정품 리퀴드 글래스 카드 (4행)
@@ -667,6 +684,8 @@ final class FullArtLockModel: ObservableObject {
     /// v2.6.3 — 움직이는 앨범 표지(editorialVideo) 조회에 쓰는 앨범명 · 설정 값.
     @Published var album: String = ""
     @Published var animatedArtworkEnabled = true
+    /// v2.6.5 — Apple Music 배경 보컬(x-bg) 표시 방식 — 항상 표시 / 구간에만 표시.
+    @Published var backingVocalMode: BackingVocalDisplayMode = .always
     @Published var title: String = ""
     @Published var artist: String = ""
     @Published var hasTrack = false
@@ -682,6 +701,8 @@ final class FullArtLockModel: ObservableObject {
     let playhead = LiveLyricPlayhead()
     /// 진행 막대(경과·남은 시간·채움 비율) — 진행 줄 뷰만 구독한다.
     let progress = FullArtProgressModel()
+    /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(Apple Music 점 3개) — 가사 열 레이아웃이 구독한다.
+    let interlude = LyricInterludeModel()
 }
 
 /// v2.6.1 — 전체 앨범 배경 진행 막대 전용 모델(20fps 갱신이 화면 전체를 다시 그리지 않게 분리).
@@ -772,7 +793,7 @@ struct LockFullArtBackdropView: View {
             leftColumn
                 .frame(width: artSide)
             Color.clear.frame(width: columnGap, height: 1)
-            FullArtLyricsColumn(model: model)
+            FullArtLyricsColumn(model: model, interlude: model.interlude)
                 .frame(width: lyricsWidth, height: contentHeight)
         }
         .padding(.leading, sidePadding)
@@ -1059,16 +1080,21 @@ private struct FullArtProgressRow: View {
 /// - 가사가 없으면 가운데에 `♪ 가사가 없는 곡이에요`를 정갈하게 보여 준다.
 private struct FullArtLyricsColumn: View {
     @ObservedObject var model: FullArtLockModel
+    /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(점 3개) — 바뀔 때만 가사 열 레이아웃을 다시 계산한다.
+    @ObservedObject var interlude: LyricInterludeModel
 
     private struct LyricsLayout {
         var fontSize: CGFloat
         var lineHeight: CGFloat
+        /// 각 줄의 최대 높이(간주 줄은 열렸을 때 높이 — 점 3개가 펼쳐질 목표 높이).
         var rowHeights: [CGFloat]
+        /// v2.6.5 — 지금 상태의 실제 높이(접힌 간주 줄 = 0) — 스크롤 앵커 계산에 쓴다.
+        var rowEffHeights: [CGFloat]
         var rowTops: [CGFloat]
 
         func centerY(of index: Int) -> CGFloat {
-            guard index >= 0, index < rowHeights.count else { return 0 }
-            return rowTops[index] + rowHeights[index] / 2
+            guard index >= 0, index < rowEffHeights.count else { return 0 }
+            return rowTops[index] + rowEffHeights[index] / 2
         }
     }
 
@@ -1105,7 +1131,10 @@ private struct FullArtLyricsColumn: View {
     private func lyricsBody(width: CGFloat, height: CGFloat) -> some View {
         let count = model.lines.count
         let baseSize: CGFloat = max(24, min(42, width * 0.050))
-        let layout = makeLayout(lines: model.lines, baseSize: baseSize, columnWidth: width)
+        // v2.6.5 — 활성 줄이 오른쪽 클립 경계를 넘지 않도록 줄 폭의 6%를 안쪽 여유로 비워 둔다.
+        let trailingInset = LyricLineContent.trailingBreathInset(forWidth: width)
+        let layout = makeLayout(lines: model.lines, baseSize: baseSize, columnWidth: width - trailingInset,
+                                openInterlude: interlude.openIndex)
         let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
         let anchorY = height * 0.5
         let scrollCenter = layout.centerY(of: current)
@@ -1123,11 +1152,19 @@ private struct FullArtLyricsColumn: View {
                             : (rel < 0 ? (distance == 1 ? 0.46 : (distance == 2 ? 0.26 : 0.14))
                                        : (distance == 1 ? 0.40 : 0.18))
                         let rowScale: CGFloat = isActive ? 1.0 : (distance == 1 ? 0.945 : 0.90)
+                        // v2.6.5 — 간주 줄(`♪`)이면 실제 무음 구간을 넘겨 Apple Music 스타일 점 3개 연출을 맡긴다.
+                        let interlude = LyricDisplayList.interludeWindow(at: i, in: model.lines)
                         FullArtLyricRow(line: model.lines[i],
                                         isActive: isActive,
                                         fontSize: layout.fontSize,
                                         rowHeight: layout.rowHeights[i],
                                         width: width,
+                                        trailingInset: trailingInset,
+                                        backingVocalMode: model.backingVocalMode,
+                                        interludeStart: interlude?.start,
+                                        interludeEnd: interlude?.end,
+                                        interludeState: interludeState,
+                                        interludeIndex: i,
                                         playhead: model.playhead,
                                         nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
                             .scaleEffect(rowScale, anchor: .leading)
@@ -1136,7 +1173,7 @@ private struct FullArtLyricsColumn: View {
                             .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
                     } else {
                         Color.clear
-                            .frame(width: width, height: layout.rowHeights[i])
+                            .frame(width: width, height: layout.rowEffHeights[i])
                     }
                 }
             }
@@ -1156,7 +1193,9 @@ private struct FullArtLyricsColumn: View {
     }
 
     /// 가장 긴 줄도 두 줄 안에 들어오도록 폰트 크기를 조금 낮추고, 줄마다 실제 높이(1줄/2줄)를 재어 스크롤 오프셋을 정확히 맞춘다.
-    private func makeLayout(lines: [LyricLine], baseSize: CGFloat, columnWidth: CGFloat) -> LyricsLayout {
+    /// v2.6.5 — `openInterlude`: 지금 펼쳐져 있는 간주 줄 인덱스(없으면 nil). 닫힌 간주 줄은 0 높이로 접힌다.
+    private func makeLayout(lines: [LyricLine], baseSize: CGFloat, columnWidth: CGFloat,
+                            openInterlude: Int? = nil) -> LyricsLayout {
         let width = max(120, columnWidth)
         func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
         func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
@@ -1174,6 +1213,7 @@ private struct FullArtLyricsColumn: View {
         let bgLineHeight = ceil(bgMeasureFont.ascender - bgMeasureFont.descender + bgMeasureFont.leading)
         let rowGap = fontSize * 0.58
         var heights: [CGFloat] = []
+        var effHeights: [CGFloat] = []
         var tops: [CGFloat] = []
         var cursor: CGFloat = 0
         for (i, text) in cleaned.enumerated() {
@@ -1181,11 +1221,16 @@ private struct FullArtLyricsColumn: View {
             let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !((lines[i].bgWords ?? []).isEmpty)
             let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
+            // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
+            let isInterludeLine = text == LyricDisplayList.interludeText
+            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
             tops.append(cursor)
             heights.append(h)
-            cursor += h
+            effHeights.append(effH)
+            cursor += effH
         }
-        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights, rowTops: tops)
+        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights,
+                            rowEffHeights: effHeights, rowTops: tops)
     }
 }
 
@@ -1195,6 +1240,12 @@ private struct FullArtLyricRow: View {
     let fontSize: CGFloat
     let rowHeight: CGFloat
     let width: CGFloat
+    let trailingInset: CGFloat
+    let backingVocalMode: BackingVocalDisplayMode
+    let interludeStart: Double?
+    let interludeEnd: Double?
+    let interludeState: LyricInterludeModel?
+    let interludeIndex: Int
     let playhead: LiveLyricPlayhead
     let nextTime: Double
 
@@ -1203,10 +1254,113 @@ private struct FullArtLyricRow: View {
         let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
         // v2.6.4 — Apple Music 배경 보컬(x-bg): 본줄 아래 작은 글씨·카라오케 채움.
         let bgWords: [LyricWord]? = (line.bgWords?.isEmpty == false) ? line.bgWords : nil
+        // v2.6.5 — 행 높이 프레임은 `LyricLineContent` 안으로 옮겼다(간주 줄이 0 ↔ rowHeight로 접히고 열린다).
         return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
                                 isActive: isActive, playhead: playhead,
-                                bgText: line.bgText, bgWords: bgWords)
+                                bgText: line.bgText, bgWords: bgWords,
+                                backingVocalMode: backingVocalMode,
+                                trailingInset: trailingInset,
+                                rowHeight: rowHeight,
+                                interludeStart: interludeStart, interludeEnd: interludeEnd,
+                                interludeState: interludeState, interludeIndex: interludeIndex)
             .frame(width: width, alignment: .leading)
-            .frame(height: rowHeight, alignment: .center)
+    }
+}
+
+// MARK: - v2.6.5 잠금화면 카드 위에 둥둥 뜨는 현재 가사 한 줄
+
+/// v2.6.5 — 컴팩트 잠금화면 재생 카드 **바로 위 10~12pt**에 떠 있는 현재 가사 한 줄.
+/// - 선명한 흰색 15pt semibold + 진한 드롭 섀도 — 밝은 배경화면·어두운 배경화면 모두에서 또렷하게 읽힌다.
+/// - 최대 2줄까지 자연스럽게 감기고 좌우 16pt 여유가 있어 클립 경계에서 글자가 잘리지 않는다.
+/// - 단어 타임스탬프가 있으면 `clock.lyricPosition`(가사 오프셋 포함 · 20fps)으로 음절별로 차오른다.
+/// - 간주(`♪`) 줄은 Apple Music 스타일 점 세 개(`• • •`)로 조용히 보여 준다.
+private struct LockCardLyricLine: View {
+    let line: LyricLine
+    let nextLineTime: Double
+    @ObservedObject var clock: PlaybackClock
+
+    @State private var fills: [Double] = []
+
+    private var isInterlude: Bool {
+        line.text.trimmingCharacters(in: .whitespacesAndNewlines) == LyricDisplayList.interludeText
+    }
+    private var words: [LyricWord]? {
+        guard let w = line.words, !w.isEmpty else { return nil }
+        return w
+    }
+
+    private static func eased(_ p: Double) -> Double {
+        let c = min(1.0, max(0.0, p))
+        return 1.0 - pow(1.0 - c, 1.7)
+    }
+
+    private func computeFills(at t: Double, words: [LyricWord]) -> [Double] {
+        var result: [Double] = []
+        result.reserveCapacity(words.count)
+        for (i, word) in words.enumerated() {
+            let end: Double
+            if let explicit = word.end, explicit > word.time {
+                end = explicit
+            } else if i + 1 < words.count {
+                end = max(words[i + 1].time, word.time + 0.05)
+            } else {
+                end = max(word.time + 0.3, min(nextLineTime, word.time + 0.9))
+            }
+            let span = max(0.05, end - word.time)
+            result.append(Self.eased((t - word.time) / span))
+        }
+        return result
+    }
+
+    var body: some View {
+        Group {
+            if isInterlude {
+                Text("•  •  •")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .shadow(color: Color.black.opacity(0.60), radius: 6, x: 0, y: 1)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            } else if let words {
+                karaokeText(words: words)
+            } else {
+                Text(line.text)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.96))
+                    .shadow(color: Color.black.opacity(0.60), radius: 6, x: 0, y: 1)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.82)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 16)
+        .onReceive(clock.$lyricPosition) { t in
+            guard let words else { return }
+            let next = computeFills(at: t, words: words)
+            if next != fills { fills = next }
+        }
+        .onAppear {
+            if let words {
+                fills = computeFills(at: clock.lyricPosition, words: words)
+            }
+        }
+    }
+
+    private func karaokeText(words: [LyricWord]) -> some View {
+        let activeFills: [Double] = fills.count == words.count
+            ? fills
+            : computeFills(at: clock.lyricPosition, words: words)
+        var combined = Text("")
+        for (i, word) in words.enumerated() {
+            let p = i < activeFills.count ? activeFills[i] : 1.0
+            combined = combined + Text(word.text).foregroundStyle(Color.white.opacity(0.40 + 0.60 * p))
+        }
+        return combined
+            .font(.system(size: 15, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.82)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .shadow(color: Color.black.opacity(0.60), radius: 6, x: 0, y: 1)
     }
 }
