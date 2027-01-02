@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.7.3"
+    static let appVersion = "2.7.4"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.6.6: Apple Music TTML 듀엣 `ttm:agent` 정렬을 저장하기 이전 캐시를 자동 폐기).

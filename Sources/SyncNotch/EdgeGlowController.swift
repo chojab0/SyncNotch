@@ -332,7 +332,8 @@ final class EdgeGlowController: ObservableObject {
         if !musicPlaying && energy < 0.003 && beatSurge < 0.002 { return }
 
         // v2.7.2 — 킥/비트 어택 감지: 저음(서브 + 베이스)이 직전 틱보다 순간적으로 올라간 양(onset)만 본다.
-        let bass = bars.count >= 2 ? (bars[0] * 0.65 + bars[1] * 0.35) : 0.0
+        // v2.7.4 — 에너지와 같은 순수 저음 가중치(서브 0.68 + 킥 0.32) — beatSurge도 이 저음 상승분에서만 나온다.
+        let bass = bars.count >= 2 ? (bars[0] * 0.68 + bars[1] * 0.32) : 0.0
         let onset = max(0.0, bass - prevBass)
         prevBass = bass
         // 반감기 약 0.21초(pow(0.035, dt))의 빠른 감쇠 위에, 문턱(0.028)을 넘는 상승분은 세기×8로 확 튀어 오른다.
@@ -366,12 +367,11 @@ final class EdgeGlowController: ObservableObject {
         }
     }
 
-    /// 6밴드에서 뽑은 에너지(0...1): 서브베이스·저음(킥)에 더 무게를 싣고 전체 RMS를 더한다 (v2.3 — 더 쨍한 반응).
+    /// v2.7.4 — **순수 저음(서브베이스 40–100Hz + 킥·베이스 100–250Hz)만** 읽는다.
+    /// 보컬·하이햇 같은 중·고음(RMS)은 0% — 엣지·유성·노치 랩 글로우가 킥과 베이스에만 정확히 맞춰 반응한다.
     static func energy(from bars: [Double]) -> Double {
         guard bars.count >= 6 else { return 0 }
-        let bass = bars[0] * 0.62 + bars[1] * 0.38
-        let rms = sqrt(bars.reduce(0.0) { $0 + $1 * $1 } / Double(bars.count))
-        return min(1.0, max(0.0, bass * 0.62 + rms * 0.52))
+        return min(1.0, max(0.0, bars[0] * 0.68 + bars[1] * 0.32))
     }
 
     private func refreshColors() {
@@ -513,10 +513,11 @@ struct EdgeGlowView: View {
         let head = cometPerimeterPoint(w: w, h: h)
         // v2.7.2 — 밝기 배율: 조용할 때는 옅게, 에너지가 클수록 진하게, 킥 순간(beatSurge) 최대로 확 번쩍인다.
         let tailAlpha: CGFloat = min(1.0, max(0.0, (0.52 + 0.50 * energy + 0.60 * surge) * intensity)) * presence
-        // 머리 빛구슬: 기본 반지름 max(110, depth × 1.9)에 에너지·킥 배율을 곱해 킥마다 확 커진다.
-        let baseRadius: CGFloat = max(110, depth * 1.9)
-        // 슬라이더를 끝까지 올려도 화면을 통째로 덮지 않도록 화면 긴 변의 60%로 제한한다.
-        let orbRadius: CGFloat = min(max(w, h) * 0.60, baseRadius * (0.80 + 0.45 * energy + 0.70 * surge))
+        // v2.7.4 — 머리 빛구슬을 '큰 원형 조명'이 아니라 베젤에 붙은 **날렵한 빛의 끝**으로: 반지름은
+        // max(24, depth × 0.45)의 작은 값. 긴 꼬리(각도 그라데이션이 둘레 45%를 테이퍼로 훑는다)가 주인공이다.
+        let baseRadius: CGFloat = max(24, depth * 0.45)
+        // 킥 순간에만 살짝 번지는 정도(최대 1.9배)로 묶어 둔다.
+        let orbRadius: CGFloat = min(baseRadius * 1.9, baseRadius * (0.85 + 0.30 * energy + 0.55 * surge))
         // 꼬리 각도 그라데이션: 가장 밝은 스톱(cometHeadStop)이 머리를 향하는 각도에 오도록 시작 각도를 맞춘다.
         let startAngle: Double = head.angleDeg - Double(Self.cometHeadStop) * 360.0
         ZStack {
@@ -527,9 +528,9 @@ struct EdgeGlowView: View {
                 .frame(width: w, height: h)
                 .mask(edgeBleedMask(w: w, h: h, depth: depth))
 
-            // 2) 바깥 깃털 헤일로 — 빛구슬보다 넓고 옅은 2차 번짐.
-            cometOrb(x: head.x, y: head.y, radius: orbRadius * 1.9, alpha: tailAlpha * 0.34, halo: true)
-            // 3) 머리 빛구슬 — 베젤 위에 중심을 둔 흰 핵 → 앨범 색 → 사라짐.
+            // 2) 바깥 깃털 헤일로 — 빛구슬보다 살짝 넓고 옅은 2차 번짐(작게).
+            cometOrb(x: head.x, y: head.y, radius: orbRadius * 1.5, alpha: tailAlpha * 0.30, halo: true)
+            // 3) 머리 빛구슬 — 베젤 위에 중심을 둔 작고 날카로운 흰 핵 → 앨범 색 → 사라짐.
             cometOrb(x: head.x, y: head.y, radius: orbRadius, alpha: tailAlpha, halo: false)
         }
     }
@@ -579,19 +580,20 @@ struct EdgeGlowView: View {
     private func orbStops(alpha a: Double, halo: Bool) -> [Gradient.Stop] {
         if halo {
             return [
-                .init(color: controller.topColor.opacity(0.55 * a), location: 0.00),
-                .init(color: controller.bottomColor.opacity(0.30 * a), location: 0.26),
-                .init(color: controller.bottomColor.opacity(0.11 * a), location: 0.55),
+                .init(color: controller.topColor.opacity(0.50 * a), location: 0.00),
+                .init(color: controller.bottomColor.opacity(0.24 * a), location: 0.30),
+                .init(color: controller.bottomColor.opacity(0.08 * a), location: 0.60),
                 .init(color: Color.clear, location: 1.00)
             ]
         }
+        // v2.7.4 — 작은 반지름에 맞춘 촘촘한 스톱: 가운데의 작은 흰 핵이 날카로운 빛의 끝처럼 보이고 가장자리는 빠르게 사라진다.
         return [
-            .init(color: Color.white.opacity(0.95 * a), location: 0.00),
-            .init(color: Color.white.opacity(0.82 * a), location: 0.08),
-            .init(color: controller.topColor.opacity(0.68 * a), location: 0.18),
-            .init(color: controller.topColor.opacity(0.42 * a), location: 0.34),
-            .init(color: controller.bottomColor.opacity(0.22 * a), location: 0.56),
-            .init(color: controller.bottomColor.opacity(0.07 * a), location: 0.80),
+            .init(color: Color.white.opacity(0.98 * a), location: 0.00),
+            .init(color: Color.white.opacity(0.90 * a), location: 0.16),
+            .init(color: controller.topColor.opacity(0.72 * a), location: 0.30),
+            .init(color: controller.topColor.opacity(0.44 * a), location: 0.46),
+            .init(color: controller.bottomColor.opacity(0.20 * a), location: 0.66),
+            .init(color: controller.bottomColor.opacity(0.06 * a), location: 0.85),
             .init(color: Color.clear, location: 1.00)
         ]
     }
@@ -633,19 +635,20 @@ struct EdgeGlowView: View {
         let a = max(0.0, min(1.0, Double(alpha)))
         let top = controller.topColor
         let bottom = controller.bottomColor
+        // v2.7.4 — 둘레 약 47%(0.42 → 0.892)를 길게 훑는 테이퍼 꼬리: 흰빛 끝 → 앨범 색 → clear.
         return [
             .init(color: Color.clear, location: 0.00),
-            .init(color: Color.clear, location: 0.44),
-            .init(color: bottom.opacity(0.05 * a), location: 0.54),
-            .init(color: bottom.opacity(0.13 * a), location: 0.64),
-            .init(color: bottom.opacity(0.26 * a), location: 0.74),
-            .init(color: top.opacity(0.46 * a), location: 0.82),
-            .init(color: top.opacity(0.72 * a), location: 0.862),
-            .init(color: Color.white.opacity(0.92 * a), location: 0.884),
-            .init(color: Color.white.opacity(0.96 * a), location: Self.cometHeadStop),
-            .init(color: top.opacity(0.55 * a), location: 0.906),
-            .init(color: bottom.opacity(0.20 * a), location: 0.924),
-            .init(color: Color.clear, location: 0.950),
+            .init(color: Color.clear, location: 0.42),
+            .init(color: bottom.opacity(0.04 * a), location: 0.52),
+            .init(color: bottom.opacity(0.11 * a), location: 0.62),
+            .init(color: bottom.opacity(0.22 * a), location: 0.72),
+            .init(color: top.opacity(0.42 * a), location: 0.80),
+            .init(color: top.opacity(0.68 * a), location: 0.855),
+            .init(color: Color.white.opacity(0.90 * a), location: 0.880),
+            .init(color: Color.white.opacity(1.00 * a), location: Self.cometHeadStop),
+            .init(color: top.opacity(0.62 * a), location: 0.902),
+            .init(color: bottom.opacity(0.26 * a), location: 0.918),
+            .init(color: Color.clear, location: 0.945),
             .init(color: Color.clear, location: 1.00)
         ]
     }

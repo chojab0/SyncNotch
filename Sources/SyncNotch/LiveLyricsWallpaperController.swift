@@ -484,6 +484,9 @@ final class LiveLyricsWallpaperController: ObservableObject {
         // v2.3.1: 음악이 멈추면 물방울 파문도 즉시 멈춘다.
         if !playing { model.ripples.clear() }
         syncLyricsState()
+        // v2.7.4 — 매 스냅샷(≈2.2초)마다 팔레트를 한 번 더 맞춘다: 알림을 놓치거나 표지가 늦게 와도
+        // 다음 폴 안에 반드시 현재 곡의 진짜 색으로 돌아온다.
+        if snap.isActive { updateMeshColors() }
         scheduleAmbientIfNeeded()
         // v2.4.4 — 재생 중일 때만 라이브 바탕화면을 보여 준다:
         // 재생 시작(false→true) → 페이드 + 살짝 줌인으로 등장.
@@ -1011,14 +1014,15 @@ struct LiveLyricsWallpaperView: View {
                 // 2) 어두운 앰비언트 스크림 (가독성 + 무드) — 색 메시일 때는 색이 살아 있도록 조금 더 옅게
                 LinearGradient(
                     stops: [
-                        .init(color: Color.black.opacity(meshStyle ? 0.20 : 0.28), location: 0.0),
-                        .init(color: Color.black.opacity(meshStyle ? 0.12 : 0.20), location: 0.45),
-                        .init(color: Color.black.opacity(meshStyle ? 0.36 : 0.44), location: 1.0)
+                        // v2.7.4 — 색 메시가 화면에서 꺼져 보이지 않게 스크림을 대폭 옅게(0.20/0.12/0.36 → 0.08/0.02/0.14).
+                        .init(color: Color.black.opacity(meshStyle ? 0.08 : 0.28), location: 0.0),
+                        .init(color: Color.black.opacity(meshStyle ? 0.02 : 0.20), location: 0.45),
+                        .init(color: Color.black.opacity(meshStyle ? 0.14 : 0.44), location: 1.0)
                     ],
                     startPoint: .top, endPoint: .bottom
                 )
                 LinearGradient(
-                    colors: [Color.black.opacity(meshStyle ? 0.16 : 0.24), Color.clear, Color.black.opacity(meshStyle ? 0.20 : 0.28)],
+                    colors: [Color.black.opacity(meshStyle ? 0.05 : 0.24), Color.clear, Color.black.opacity(meshStyle ? 0.06 : 0.28)],
                     startPoint: .leading, endPoint: .trailing
                 )
 
@@ -1211,7 +1215,9 @@ struct LiveLyricsWallpaperView: View {
                                     openInterlude: interlude.openIndex,
                                     backingVocalMode: model.backingVocalMode,
                                     visibleBackingIndices: backingVocal.visibleIndices)
-            let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
+            // v2.7.4 — 간주(`• • •`)가 펼쳐져 있으면 스크롤 초점과 활성 줄을 간주 줄로 옮긴다.
+            // (그동안 이전 가사가 흰색 활성으로 남아 있었고, 스크롤도 그 줄에 머물렀다.)
+            let current = min(max((interlude.openIndex ?? model.activeIndex) ?? 0, 0), max(0, count - 1))
             let scrollCenter = count > 0 ? layout.centerY(of: current) : 0
             let rowYOffset = anchorY - scrollCenter
 
@@ -1411,6 +1417,7 @@ private struct AmbientWallpaperBackground: View {
         AmbientWallpaperHostView(style: model.backgroundStyle,
                                  meshRGB: model.meshSourceRGB,
                                  meshSignature: model.meshSignature,
+                                 meshGeneration: model.meshGeneration,
                                  trackKey: model.trackKey,
                                  meshColorsAreFallback: model.meshColorsAreFallback,
                                  richness: model.meshRichness,
@@ -1435,6 +1442,8 @@ private struct AmbientWallpaperHostView: NSViewRepresentable {
     let meshRGB: [[CGFloat]]
     /// 숫자 팔레트 시그니처 — 색이 바뀌었는지 판정하는 유일한 기준.
     let meshSignature: String
+    /// v2.7.4 — 팔레트 세대 번호 — 색이 새로 적용될 때마다 달라져 SwiftUI가 반드시 updateNSView를 부르게 한다.
+    let meshGeneration: Int
     /// 지금 모델의 곡 키 — 곡이 바뀌면 (색이 같아도) 팔레트를 다시 맞춘다.
     let trackKey: String
     /// v2.6.8 — 지금 색이 아직 기본(폴백)인지 — 폴백 → 첫 진짜 팔레트는 크로스페이드 없이 즉시 적용.
@@ -1590,23 +1599,24 @@ final class AmbientWallpaperHostNSView: NSView {
         if imageLayer.isHidden != imageHidden { imageLayer.isHidden = imageHidden }
 
         if meshMode {
+            // v2.7.4 — 색 메시가 보여야 할 때는 레이어 숨김을 무조건 해제한다(토글·전환 뒤 숨은 채 남아 검게 보이던 길 차단).
+            if meshBaseLayer.isHidden { meshBaseLayer.isHidden = false }
+            for blob in meshBlobLayers where blob.isHidden { blob.isHidden = false }
             let sig = rgbSignature.isEmpty ? Self.rgbSignature(rgb) : rgbSignature
+            let target = FluidMeshPalette.rgbPalette(from: rgb, richness: richness)
+            // v2.7.4 — 레이어 상태 자가 점검: 색이 비었거나·검/투명·숨김이면 색이 바뀌지 않았어도 다시 쓴다.
+            let layerHealthy = displayRGB.count >= 5 && !(meshBaseLayer.colors ?? []).isEmpty && meshBaseLayer.opacity > 0.9
             let changed = (sig != appliedRGBSignature) || (trackKey != appliedTrackKey)
-                || (richness != appliedRichness) || !backdropPaletteApplied
-            if changed {
-                let hadPalette = backdropPaletteApplied
-                let target = FluidMeshPalette.rgbPalette(from: rgb, richness: richness)
+                || (richness != appliedRichness) || !backdropPaletteApplied || !layerHealthy
+            // v2.7.4 — 타이머 크로스페이드를 없앴다: 0.65초 페이드 타이머가 멈추거나 중간에 끊기면
+            // '이전 곡 색/검정'으로 굳는 사고가 반복됐다. 이제 새 팔레트는 숫자 sRGB로 즉시 쓴다.
+            // (표시 중인 색이 목표와 다르면 changed와 무관하게 무조건 다시 맞춘다.)
+            if changed || displayRGB != target {
+                stopRGBFade()
                 appliedRGBSignature = sig
                 appliedTrackKey = trackKey
                 appliedRichness = richness
-                // 폴백 → 첫 진짜 팔레트는 기다리지 않고 즉시, 곡·색이 진짜에서 진짜로 바뀔 때만 0.65초 easeInOut.
-                let animate = hadPalette && !paletteIsFallback && !backdropPaletteWasFallback
-                if animate {
-                    startRGBFade(to: target, duration: LiveLyricsWallpaperModel.meshColorFadeDuration)
-                } else {
-                    stopRGBFade()
-                    applyRGBImmediate(target)
-                }
+                applyRGBImmediate(target)
                 backdropPaletteApplied = true
                 backdropPaletteWasFallback = paletteIsFallback
             }
@@ -1621,22 +1631,20 @@ final class AmbientWallpaperHostNSView: NSView {
                     imageLayer.contentsGravity = .resizeAspectFill
                     CATransaction.commit()
                 } else {
-                    // 이미지를 그릴 수 없으면 검은 화면 대신 현재 색 메시를 대신 보여 준다.
+                    // 이미지를 그릴 수 없으면 검은 화면 대신 현재 색 메시를 대신 보여 준다(항상 즉시 적용).
                     imageLayer.contents = nil
                     imageLayer.isHidden = true
                     meshBaseLayer.isHidden = false
                     for blob in meshBlobLayers { blob.isHidden = false }
-                    if !backdropPaletteApplied || displayRGB.isEmpty {
-                        let sig = rgbSignature.isEmpty ? Self.rgbSignature(rgb) : rgbSignature
-                        let target = FluidMeshPalette.rgbPalette(from: rgb, richness: richness)
-                        appliedRGBSignature = sig
-                        appliedTrackKey = trackKey
-                        appliedRichness = richness
-                        stopRGBFade()
-                        applyRGBImmediate(target)
-                        backdropPaletteApplied = true
-                        backdropPaletteWasFallback = paletteIsFallback
-                    }
+                    let sig = rgbSignature.isEmpty ? Self.rgbSignature(rgb) : rgbSignature
+                    let target = FluidMeshPalette.rgbPalette(from: rgb, richness: richness)
+                    appliedRGBSignature = sig
+                    appliedTrackKey = trackKey
+                    appliedRichness = richness
+                    stopRGBFade()
+                    applyRGBImmediate(target)
+                    backdropPaletteApplied = true
+                    backdropPaletteWasFallback = paletteIsFallback
                 }
             }
         }
@@ -1732,7 +1740,10 @@ final class AmbientWallpaperHostNSView: NSView {
 
     private func syncGeometryIfNeeded() {
         let size = bounds.size
-        guard size.width > 1, size.height > 1, size != geometrySize else { return }
+        guard size.width > 1, size.height > 1 else { return }
+        // v2.7.4 — 크기가 같아도 레이어가 아직 0 크기면(초기 부착 레이스) 프레임을 다시 잡는다.
+        let baseUnsized = meshBaseLayer.frame.size != size || imageLayer.bounds.size != size
+        guard size != geometrySize || baseUnsized else { return }
         geometrySize = size
         let maxSide = max(size.width, size.height)
         let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
@@ -1836,6 +1847,8 @@ final class AmbientWallpaperHostNSView: NSView {
             root.speed = 0.0
             root.timeOffset = pausedTime
         }
+        // v2.7.4 — 멈춤↔재생 전환 때마다 지금 색을 한 번 더 박아 둔다(멈춘 레이어 트리에서 색 변경이 묻히지 않게).
+        if !displayRGB.isEmpty { applyRGBImmediate(displayRGB) }
     }
 
     // MARK: - v2.6.5 CoreAnimation 파문 링 (저음 온셋 · 0% CPU · NSHostingView/layerEffect 제거)
@@ -2012,13 +2025,14 @@ enum FluidMeshPalette {
     static let orbitY: [CGFloat] = [0.27, 0.33, 0.34, 0.30, 0.35, 0.31, 0.26, 0.36]
     static let speed: [Double] = [0.92, -0.74, 0.58, -0.84, 0.68, -0.62, 0.78, -0.70]
     static let radiusScale: [CGFloat] = [0.48, 0.44, 0.40, 0.36, 0.34, 0.33, 0.32, 0.31]
-    static let alpha: [Double] = [0.78, 0.74, 0.70, 0.70, 0.68, 0.66, 0.64, 0.62]
+    /// v2.7.4 — 더 밝고 선명한 색 메시(블롭 불투명도 0.86…0.68).
+    static let alpha: [Double] = [0.86, 0.82, 0.78, 0.76, 0.74, 0.72, 0.70, 0.68]
     /// 색 메시 전용 채도 부스트(×1.34 — 색이 있는 색에만 적용).
-    static let saturationBoost: CGFloat = 1.34
+    static let saturationBoost: CGFloat = 1.42
     /// 이 채도 미만은 중성색(회색·실버·차콜·크림)으로 보고 채도를 부풀리지 않는다.
     static let neutralSaturationThreshold: CGFloat = 0.16
     /// 밝기 바닥(어두운 파랑·보라도 또렷하게 빛나도록).
-    static let brightnessFloor: CGFloat = 0.22
+    static let brightnessFloor: CGFloat = 0.30
     /// 오로라 모드 합성 각도(도): 아날로그 ±28°, 삼각·보색 +110° / −70°.
     static let auroraAnalogous: [Double] = [28, -28, 110, -70]
 
@@ -2078,17 +2092,19 @@ enum FluidMeshPalette {
         let a = clamp01(color.count > 3 ? color[3] : 1)
         let hsb = rgbToHSB(r, g, b)
         if hsb.s < neutralSaturationThreshold {
-            let liftedB = min(1.0, max(brightnessFloor, hsb.v * brighten))
+            let liftedB = min(1.0, max(brightnessFloor, hsb.v * 1.10 * brighten))
             return hsbToRGB(h: hsb.h, s: hsb.s, v: liftedB, a: a)
         }
         let boostedS = min(1.0, max(0.0, hsb.s * saturationBoost))
-        let liftedB = min(1.0, max(brightnessFloor, hsb.v * 1.04 * brighten))
+        // v2.7.4 — 채도 있는 색은 밝기도 함께 끌어올린다(1.04 → 1.16) — Apple Music처럼 선명하고 화사하게.
+        let liftedB = min(1.0, max(brightnessFloor, hsb.v * 1.16 * brighten))
         return hsbToRGB(h: hsb.h, s: boostedS, v: liftedB, a: a)
     }
 
     /// 지금 모드의 8방울 색 팔레트 (앞 3개 = 바탕 anchor, 뒤 5개 = 강조 accent).
     static func rgbPalette(from source: [[CGFloat]], richness: WallpaperMeshRichness) -> [[CGFloat]] {
-        let base: [[CGFloat]] = (0..<5).map { vivid(raw($0, in: source)) }
+        // v2.7.4 — 바탕 5색부터 한 단계 밝게(어두운 앨범도 칙칙하지 않게).
+        let base: [[CGFloat]] = (0..<5).map { vivid(raw($0, in: source), brighten: 1.08) }
         let anchors: [[CGFloat]] = [base[0], base[1], base[2]]
         let accents: [[CGFloat]]
         switch richness {
@@ -2198,12 +2214,13 @@ struct LyricLineContent: View {
     /// v2.6.8 — '구간에만 표시'에서 지금 배경 보컬이 자리를 차지하는지 알려 주는 공용 상태(가사 열 레이아웃이 구독).
     let backingVocalState: LyricBackingVocalModel?
 
-    /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
-    @State private var fills: [Double] = []
+    /// v2.7.3 — 글자(음절)별 채움 진행률(0...1, ease-out 적용) — 단어 → 글자 배열. 활성 줄일 때만 갱신된다.
+    @State private var fills: [[Double]] = []
     /// v2.6.4 — 배경 보컬 단어별 채움 진행률.
     @State private var bgFills: [Double] = []
-    /// v2.7.0 — Sing 음절 리프트 포락선(0…1). 그 음절이 불리는 동안 부드럽게 떠올랐다 끝나면 살며시 내려앉는다.
-    @State private var lifts: [Double] = []
+    /// v2.7.3 — 글자(음절)별 Sing 리프트 포락선(0…1) — 단어 → 글자 배열.
+    /// 그 글자가 불리는 동안 코사인 곡선으로 부드럽게 떠올랐다 끝나면 살며시 내려앉는다.
+    @State private var lifts: [[Double]] = []
     /// v2.6.5 — '구간에만 표시'에서 현재 재생 위치의 배경 보컬 노출 정도(0…1).
     @State private var bgReveal: Double = 0
     /// v2.6.5 — 간주 점 3개: 구간 안에서 열렸는지 · 구간 진행률(0…1) · 호흡 파형(-1…1).
