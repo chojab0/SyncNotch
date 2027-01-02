@@ -1245,10 +1245,13 @@ private struct FullArtLyricsColumn: View {
             }
             let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.58 * 0.20 : 0)
             // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
+            // v2.7.2 — 간주 줄은 가사 줄보다 훨씬 낮은 '끼운 높이'만 차지한다(잠금화면 전체 화면 가사도 같은 규칙).
+            let interludeH = max(34, fontSize * 0.90) + rowGap * 0.30
             let isInterludeLine = text == LyricDisplayList.interludeText
-            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
+            let rowH: CGFloat = isInterludeLine ? interludeH : h
+            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? rowH : 0) : rowH
             tops.append(cursor)
-            heights.append(h)
+            heights.append(rowH)
             effHeights.append(effH)
             cursor += effH
         }

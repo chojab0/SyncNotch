@@ -1175,10 +1175,14 @@ struct LiveLyricsWallpaperView: View {
             }
             let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.58 * 0.20 : 0)
             // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
+            // v2.7.2 — 간주 줄은 가사 줄보다 훨씬 낮은 '끼운 높이'만 차지한다(Apple Music과 같은 모양).
+            //   예전엔 가사 한 줄 높이(lineHeight + rowGap)를 그대로 잡고 점 3개를 맨 위에 붙여 아래에 큰 빈 공간이 남았다.
+            let interludeH = max(34, fontSize * 0.90) + rowGap * 0.30
             let isInterludeLine = text == LyricDisplayList.interludeText
-            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
+            let rowH: CGFloat = isInterludeLine ? interludeH : h
+            let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? rowH : 0) : rowH
             tops.append(cursor)
-            heights.append(h)
+            heights.append(rowH)
             effHeights.append(effH)
             cursor += effH
         }
@@ -2447,7 +2451,8 @@ struct LyricLineContent: View {
                 // v2.7.0 — 현재 활성 자리의 **맨 위**에 살고, 보컬이 들어오는 순간 위로 떠오르며 접히고 사라진다
                 //           (바로 그 자리로 첫 가사가 스르륵 올라와 앉는다).
                 interludeDotsRow
-                    .frame(height: interludeOpen ? rowHeight : 0, alignment: .topLeading)
+                    // v2.7.2 — 점 3개를 좁아진 간주 칸의 세로 가운데에 놓는다(예전엔 맨 위에 붙어 아래가 텅 비었다).
+                    .frame(height: interludeOpen ? rowHeight : 0, alignment: .leading)
                     .clipped()
                     .opacity(interludeOpen ? 1 : 0)
                     .offset(y: interludeOpen ? 0 : -max(8, fontSize * 0.55))
@@ -2590,16 +2595,15 @@ struct LyricLineContent: View {
     /// v2.6.5 — Apple Music 스타일 간주 점 3개(`• • •`).
     /// 간주 구간에 들어오면 왼쪽 점부터 차례로 채워지고, 각 점은 진행률에 맞춰 밝아지며 아주 은은하게 숨 쉰다.
     private var interludeDotsRow: some View {
-        let dotSize: CGFloat = max(5, fontSize * 0.191)
-        let gap: CGFloat = max(7, fontSize * 0.30)
-        let verticalPad: CGFloat = fontSize * 0.10
+        // v2.7.2 — 점 3개를 더 크고 통통하게(Apple Music 간주 점 느낌). 좁아진 간주 칸의 세로 가운데에 놓는다.
+        let dotSize: CGFloat = max(12, fontSize * 0.42)
+        let gap: CGFloat = max(8, fontSize * 0.24)
         return HStack(spacing: gap) {
             ForEach(0..<3, id: \.self) { i in
                 interludeDot(at: i, size: dotSize)
             }
         }
         .frame(maxWidth: .infinity, alignment: isRightAligned ? .trailing : .leading)
-        .padding(.top, verticalPad)
     }
 
     /// 간주 점 하나 — 왼쪽부터 차례로 차오르고(○ → ●), 보컬이 들어오기 직전에는 점점 커지며 설레는 박동을 한다.

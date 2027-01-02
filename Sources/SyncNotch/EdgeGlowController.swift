@@ -23,6 +23,9 @@ final class EdgeGlowController: ObservableObject {
     /// v2.6.8 — 박자 반응 위상(rad). `consume`에서 `speed = 0.55 + energy * 3.4`로 누적된다.
     /// 조용한 구간은 천천히, 킥·드롭에서는 빠르게 빛이 숨 쉬며 박자에 맞춰 빨라지고 느려진다 (타이머 추가 0).
     @Published private(set) var beatPhase: Double = 0
+    /// v2.7.2 — 킥/비트 어택 순간 반응(0…1). `consume`에서 저음의 순간 상승분(onset)을 감지해 확 튀어 오른 뒤
+    /// 반감기 약 0.21초로 빠르게 가라앉는다. 엣지(기본·유성)·노치 랩 글로우의 밝기·번짐 깊이·유성 속도를 함께 밀어올린다.
+    @Published private(set) var beatSurge: Double = 0
     /// v2.7.0 — 엣지 라이트 스타일 (기본 · 유성 체이스). 설정 `edgeGlowStyle`과 동기화된다.
     @Published private(set) var style: EdgeGlowStyle = .basic
     /// v2.7.0 — 유성(체이스) 머리의 둘레 위상 (0..1). 0 = 화면 맨 위 중앙(노치), 1을 넘으면 다시 0으로 이어진다.
@@ -43,9 +46,11 @@ final class EdgeGlowController: ObservableObject {
     private var window: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     private var screenObserver: NSObjectProtocol?
-    /// v2.4.0 — 엣지 창 가려짐(occlusion) 감시·상태.
-    private var occlusionToken: NSObjectProtocol?
-    private var occluded = false
+    /// v2.7.2 — 직전 틱의 저음(서브 + 베이스) 값. 킥 어택(onset = bass − prevBass) 감지용.
+    private var prevBass: Double = 0
+    // v2.7.2 — v2.4.0의 창 가려짐(occlusionState) 감시를 제거했다. Stage Manager·전체화면·큰 창 아래에서
+    // 투명 오버레이 창이 '가려짐'으로 잘못 판정돼 엣지 라이트(박자·유성)가 통째로 얼어붙었다.
+    // 표시 여부는 `enabled`·`suspended`(잠금·화면 잠자기)·`windowOrderedOut`만으로 판단한다.
     private var enabled = false
     private var suspended = false
     private var musicPlaying = false
@@ -194,12 +199,7 @@ final class EdgeGlowController: ObservableObject {
         if !w.isVisible { w.orderFront(nil) }
         windowOrderedOut = false
         if !isActive { isActive = true }
-        if occluded { occluded = false }
         lastTick = CACurrentMediaTime()
-        // 창이 막 올라오면 occlusionState가 아직 안 갱신될 수 있어 잠시 뒤 한 번 더 확인한다.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            Task { @MainActor [weak self] in self?.refreshOcclusion() }
-        }
         statusText = "켜짐 — 배경화면 위(앱 창 뒤)에서 화면 가장자리가 음악에 맞춰 빛나요"
         if presence >= 0.999 { return }
         startFade(.revealing, from: presence, to: 1.0, duration: Self.revealDuration)
@@ -230,12 +230,12 @@ final class EdgeGlowController: ObservableObject {
         fadeKind = nil
         if presence != 0 { presence = 0 }
         if energy != 0 { energy = 0 }
+        if beatSurge != 0 { beatSurge = 0 }
         if beatPhase != 0 { beatPhase = 0 }
         if travelPhase != 0 { travelPhase = 0 }
         window?.orderOut(nil)
         windowOrderedOut = true
         if isActive { isActive = false }
-        refreshOcclusion()
     }
 
     private func startFade(_ kind: FadeKind, from: Double, to: Double, duration: Double) {
@@ -277,18 +277,9 @@ final class EdgeGlowController: ObservableObject {
         }
     }
 
-    // MARK: - 가려짐(occlusion) 감시 (v2.4.0 — 가려진 엣지 라이트는 0 fps)
-
-    private func refreshOcclusion() {
-        let visible = window?.isVisible == true && (window?.occlusionState.contains(.visible) ?? false)
-        let nowOccluded = !visible
-        guard occluded != nowOccluded else { return }
-        occluded = nowOccluded
-        lastTick = CACurrentMediaTime()
-        // 완전히 가려지면 이미 차오른 빛을 한 번에 가라앉히고, 그 뒤로는 에너지·스윕을 전혀 발행하지 않는다.
-        if occluded && energy > 0.003 { energy = 0 }
-        if occluded && beatPhase != 0 { beatPhase = 0 }
-    }
+    // v2.7.2 — 가려짐(occlusion) 감시 제거: `NSWindow.occlusionState`는 배경화면 레벨의 투명 전체 화면 창을
+    // 다른 앱 창·전체화면·Stage Manager 아래에서 '가려짐'으로 잘못 보고해 박자·유성이 아예 멈춰 버렸다.
+    // 잠금·화면 잠자기는 `suspended`(LockScreenManager)가, 숨김은 `windowOrderedOut`이 정확히 막는다.
 
     private func positionWindow() {
         guard let w = window, let screen = NotchGeometry.primaryScreen() else { return }
@@ -321,35 +312,42 @@ final class EdgeGlowController: ObservableObject {
         host.autoresizingMask = [.width, .height]
         w.contentView = host
         w.setFrame(screen.frame, display: true)
-        // v2.4.0: 다른 앱 창이 이 전체 화면 창을 완전히 덮으면 애니메이션 루프를 0 fps로 멈춘다.
-        if let token = occlusionToken {
-            NotificationCenter.default.removeObserver(token)
-        }
-        occlusionToken = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification,
-            object: w,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshOcclusion()
-            }
-        }
+        // v2.7.2 — occlusionState 알림 관찰 제거(다른 앱 창이 덮어도 박자·유성이 멈추지 않는다).
         return w
     }
 
     // MARK: - 오디오 에너지 · 색
 
     private func consume(_ bars: [Double]) {
-        // v2.4.0: 창이 다른 앱에 완전히 가려지면 에너지·스윕을 발행하지 않는다(리렌더 0회 · 깨움 최소).
-        // v2.6.1 — 재생 중이 아니어서 창이 `orderOut`된 뒤에는(페이드아웃 완료 포함) 어떤 값도 발행하지 않는다.
-        guard enabled, !suspended, !occluded, !windowOrderedOut else { return }
+        // v2.7.2 — 창 가려짐(occlusionState)으로는 절대 멈추지 않는다. v2.4.0의 `!occluded` 가드는 Stage Manager·
+        // 전체화면·큰 창 아래에서 투명 오버레이 창을 '가려짐'으로 잘못 판정해 에너지·박자·유성을 통째로 얼려 버렸다.
+        // 표시 상태는 `enabled`·`suspended`(잠금·화면 잠자기)·`windowOrderedOut`(orderOut)만으로 판단하고,
+        // 디스플레이가 실제로 꺼져 있을 때만 건너뛴다.
+        guard enabled, !suspended, !windowOrderedOut else { return }
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         let now = CACurrentMediaTime()
         let dt = min(0.1, max(0.0, now - lastTick))
         lastTick = now
-        // 일시정지되면 새 에너지를 받지 않고 0으로 빠르게 가라앉은 뒤 발행을 멈춘다 (프레임 낭비 없음).
-        if !musicPlaying && energy < 0.003 { return }
+        // 일시정지되면 새 에너지를 받지 않고 0으로 빠르게 가라앉힌 뒤 발행을 멈춘다 (프레임 낭비 없음).
+        if !musicPlaying && energy < 0.003 && beatSurge < 0.002 { return }
+
+        // v2.7.2 — 킥/비트 어택 감지: 저음(서브 + 베이스)이 직전 틱보다 순간적으로 올라간 양(onset)만 본다.
+        let bass = bars.count >= 2 ? (bars[0] * 0.65 + bars[1] * 0.35) : 0.0
+        let onset = max(0.0, bass - prevBass)
+        prevBass = bass
+        // 반감기 약 0.21초(pow(0.035, dt))의 빠른 감쇠 위에, 문턱(0.028)을 넘는 상승분은 세기×8로 확 튀어 오른다.
+        var surge = beatSurge * pow(0.035, dt)
+        if musicPlaying && onset > 0.028 {
+            surge = max(surge, min(1.0, onset * 8.0))
+        }
+        surge = min(1.0, max(0.0, surge))
+        if surge < 0.002 { surge = 0 }
+        if abs(surge - beatSurge) > 0.0015 || (surge == 0 && beatSurge != 0) { beatSurge = surge }
+
         let target = musicPlaying ? Self.energy(from: bars) : 0
-        let next = energy + (target - energy) * (target > energy ? 0.62 : 0.13)
+        // v2.7.2 — 이중 스무딩 제거: bars가 이미 어택 0.90 / 릴리즈 0.36으로 다듬어져 온다(스펙트럼 엔진).
+        // 여기서는 얇게만 다듬어(어택 0.88 / 릴리즈 0.26) 킥의 날카로운 어택이 그대로 살아남게 한다.
+        let next = energy + (target - energy) * (target > energy ? 0.88 : 0.26)
         if abs(next - energy) > 0.0015 { energy = next }
         // 재생 중이거나 아직 빛이 남았을 때만 스윕을 돌린다 — 멈추면 회전도 멈춘다.
         if musicPlaying || next > 0.001 {
@@ -359,10 +357,10 @@ final class EdgeGlowController: ObservableObject {
             // 새 타이머 없이 오디오 콜백(consume) 안에서만 누적된다 — 정지·가림·잠금이면 0회.
             let phase = (beatPhase + dt * (0.55 + max(0.0, next) * 3.4)).truncatingRemainder(dividingBy: 2.0 * Double.pi * 16.0)
             if abs(phase - beatPhase) > 0.003 { beatPhase = phase }
-            // v2.7.0 — 유성 체이스 둘레 위상: 조용하면 천천히(약 22초에 한 바퀴), 에너지가 클수록 빠르게(최대 약 2.4초에 한 바퀴).
-            // 에너지에 따라 속도가 연속적으로 변하므로 킥·드롭에서 확 빨라지고 잔잔해지면 다시 느려진다.
+            // v2.7.2 — 유성 속도(바퀴/초): 조용하면 아주 천천히(0.030 ≈ 33초/바퀴), 에너지가 클수록 완만하게 가속
+            // (+0.55·e^1.5), 그리고 **킥이 터질 때마다 순간 채찍**(+1.05·beatSurge)이 더해진다. 최대 1.45(≈0.69초/바퀴).
             let energyLevel = max(0.0, min(1.0, next))
-            let cyclesPerSecond = 0.045 + 0.40 * pow(energyLevel, 1.35)
+            let cyclesPerSecond = min(1.45, 0.030 + 0.55 * pow(energyLevel, 1.5) + 1.05 * beatSurge)
             let cycle = (travelPhase + dt * cyclesPerSecond).truncatingRemainder(dividingBy: 1.0)
             if abs(cycle - travelPhase) > 0.0003 { travelPhase = cycle }
         }
@@ -395,15 +393,11 @@ final class EdgeGlowController: ObservableObject {
             NotificationCenter.default.removeObserver(o)
             screenObserver = nil
         }
-        if let token = occlusionToken {
-            NotificationCenter.default.removeObserver(token)
-            occlusionToken = nil
-        }
         window?.orderOut(nil)
         window = nil
         cancellables.removeAll()
         isActive = false
-        occluded = false
+        prevBass = 0
     }
 }
 
@@ -426,16 +420,21 @@ struct EdgeGlowView: View {
             let thickness = CGFloat(controller.thickness)
             let intensity = CGFloat(controller.intensity)
             let spread = CGFloat(controller.blurRadius)
-            let energy = controller.energy
+            let energy = CGFloat(min(1.0, max(0.0, controller.energy)))
+            // v2.7.2 — 킥 어택 반응(0…1): 저음이 튀는 순간 확 올라갔다가 약 0.2초 만에 가라앉는다.
+            let surge = CGFloat(min(1.0, max(0.0, controller.beatSurge)))
             // v2.6.8 — 박자 반응 빛: sin(위상) 기본 파동 + 은은한 2차 반짝임. 위상 속도가 에너지에 따라 변한다.
             let beat = CGFloat(0.5 + 0.5 * sin(controller.beatPhase))
             let shimmer = CGFloat(0.5 + 0.5 * sin(controller.beatPhase * 2.0 + 1.3))
             // v2.5.2 — 재생 중일 때만 빛난다: 페이드 프레즌스(0…1)를 모든 빛 알파에 곱한다.
             let presence = CGFloat(min(1.0, max(0.0, controller.presence)))
-            // v2.6.8 — 에너지 대비를 넓혀(0.28 + 0.72) 킥·드롭에서 빛이 확실히 튀게 한다.
-            let peak = min(1.0, max(0.0, (0.28 + 0.72 * energy) * intensity)) * presence
-            // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더 + 박자 파동(최대 ±0.10)으로 숨 쉰다.
-            let depth = max(24, (thickness * 2.2 + spread * 2.0) * (0.92 + 0.12 * beat + 0.03 * shimmer))
+            // v2.7.2 — 밝기: 에너지 대비를 넓히고(0.22 + 0.78) **킥 어택(beatSurge × 0.60)** 을 더해
+            // 기본·유성·노치 랩 글로우 모두 킥마다 빛이 확실히 확 번쩍인다.
+            let levelMix: CGFloat = 0.22 + 0.78 * energy + 0.60 * surge
+            let peak: CGFloat = min(1.7, max(0.0, levelMix * intensity)) * presence
+            // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더 + 박자 파동 + 킥 순간 최대 +42% 더 깊게.
+            let depthMix: CGFloat = (0.92 + 0.12 * beat + 0.03 * shimmer) * (1.0 + 0.42 * surge)
+            let depth: CGFloat = max(24, (thickness * 2.2 + spread * 2.0) * depthMix)
             let sweep = controller.sweepDegrees
             let top = swept(controller.topColor, controller.bottomColor, degrees: sweep)
             let bottom = swept(controller.bottomColor, controller.topColor, degrees: sweep + 150)
@@ -477,10 +476,10 @@ struct EdgeGlowView: View {
                     .frame(width: depth, height: depth)
                     .position(x: w - depth / 2, y: h - depth / 2)
 
-                // v2.7.0 — 유성 / 체이스: 밝은 머리(시작점) + 길게 사라지는 꼬리(끝부분)가 화면 둘레를 따라 달린다.
+                // v2.7.2 — 유성: 하드한 테두리 선 없이 베젤에서 안쪽으로 스며드는 꼬리 + 빛구슬 머리가 화면 둘레를 달린다.
                 if controller.style == .comet, peak > 0.002 {
-                    cometRunner(w: w, h: h, thickness: thickness, spread: spread,
-                                strength: peak * pulseGain, presence: presence)
+                    cometGlow(w: w, h: h, depth: depth, energy: energy, surge: surge,
+                              intensity: intensity, presence: presence)
                 }
             }
             .frame(width: w, height: h)
@@ -494,59 +493,159 @@ struct EdgeGlowView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - v2.7.0 유성 / 체이스 (시작점 → 끝부분)
+    // MARK: - v2.7.2 발광 유성 (선 없는 안쪽 번짐 + 빛구슬 머리)
 
-    /// 화면 둘레를 한 바퀴 도는 빛 유성. `travelPhase` 0 = 맨 위 중앙(노치), 시계 방향으로 0→1→0을 끊김 없이 반복한다.
-    /// - 하드한 가는 선이 아니라, 같은 각도 그라데이션을 넓고 옅게 겹친 발광 스트로크 4겹으로 번짐을 만든다
-    ///   (`.blur`·`.drawingGroup` 없이 CoreAnimation 스트로크만 — 프레임 드랍 없음).
-    /// - 머리는 흰빛으로 타오르고 꼬리는 앨범 색(top → bottom)으로 길게 사라진다. 각도 그라데이션이 360° 주기라
-    ///   한 바퀴를 넘어가는 이음매(1.0 → 0.0)에서도 팝이나 끊김이 없다.
+    /// 꼬리 각도 그라데이션에서 **머리(가장 밝은 흰빛)** 가 놓이는 스톱 위치 (0…1 = 한 바퀴).
+    private static let cometHeadStop: CGFloat = 0.892
+
+    /// 화면 둘레를 도는 빛의 유성 (v2.7.0 → v2.7.2 전면 재작성).
+    /// - v2.7.0의 `RoundedRectangle.stroke()` 4겹 테두리 선을 완전히 버렸다 — 그게 '그냥 선'으로 보였다.
+    /// - **꼬리**: 화면 네 변에서 안쪽으로 지수 곡선으로 사라지는 비네트 마스크(폭 `depth`) 위에
+    ///   머리 방향을 따라 도는 `AngularGradient`(clear → bottom → top → 흰 머리 → clear)를 입힌다.
+    ///   스트로크가 전혀 없어 빛이 베젤에서 안쪽으로만 부드럽게 스며든다.
+    /// - **머리**: 화면 둘레 위 정확한 (x, y)에 중심을 둔 부드러운 `RadialGradient` 빛구슬
+    ///   (흰 핵 → topColor → bottomColor → clear). 킥이 터지면(beatSurge) 반지름과 밝기가 함께 커진다.
+    /// - `.blur`·`.drawingGroup` 없이 SwiftUI 그라데이션 레이어만 쓴다 (GPU 부담 적음).
     @ViewBuilder
-    private func cometRunner(w: CGFloat, h: CGFloat, thickness: CGFloat, spread: CGFloat,
-                             strength: CGFloat, presence: CGFloat) -> some View {
-        let headDeg = controller.travelPhase * 360.0 - 90.0
-        // 머리(가장 밝은 지점)는 스톱 0.895 → 각도 = startAngle + 0.895×360 이 headDeg 가 되도록 시작 각도를 맞춘다.
-        let startAngle = headDeg - 0.895 * 360.0
-        let core = max(2.6, min(6.5, 2.0 + thickness * 0.09))
-        let spreadGain = max(0.6, min(2.4, (thickness * 0.5 + spread * 0.55) / 14.0))
-        let corner = max(26, min(52, h * 0.048))
-        // (두께 배수, 불투명도 배수) — 안쪽은 또렷한 머리, 바깥으로 갈수록 넓고 옅은 빛 번짐.
-        let layers: [(width: CGFloat, alpha: CGFloat)] = [
-            (core, 1.0),
-            (core * (1.9 + 0.9 * spreadGain), 0.42),
-            (core * (3.6 + 2.0 * spreadGain), 0.20),
-            (core * (6.0 + 3.6 * spreadGain), 0.085)
-        ]
+    private func cometGlow(w: CGFloat, h: CGFloat, depth: CGFloat,
+                           energy: CGFloat, surge: CGFloat,
+                           intensity: CGFloat, presence: CGFloat) -> some View {
+        let head = cometPerimeterPoint(w: w, h: h)
+        // v2.7.2 — 밝기 배율: 조용할 때는 옅게, 에너지가 클수록 진하게, 킥 순간(beatSurge) 최대로 확 번쩍인다.
+        let tailAlpha: CGFloat = min(1.0, max(0.0, (0.52 + 0.50 * energy + 0.60 * surge) * intensity)) * presence
+        // 머리 빛구슬: 기본 반지름 max(110, depth × 1.9)에 에너지·킥 배율을 곱해 킥마다 확 커진다.
+        let baseRadius: CGFloat = max(110, depth * 1.9)
+        // 슬라이더를 끝까지 올려도 화면을 통째로 덮지 않도록 화면 긴 변의 60%로 제한한다.
+        let orbRadius: CGFloat = min(max(w, h) * 0.60, baseRadius * (0.80 + 0.45 * energy + 0.70 * surge))
+        // 꼬리 각도 그라데이션: 가장 밝은 스톱(cometHeadStop)이 머리를 향하는 각도에 오도록 시작 각도를 맞춘다.
+        let startAngle: Double = head.angleDeg - Double(Self.cometHeadStop) * 360.0
         ZStack {
-            ForEach(0..<layers.count, id: \.self) { i in
-                let layer = layers[i]
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .stroke(
-                        AngularGradient(gradient: Gradient(stops: cometStops(alpha: strength * layer.alpha * presence)),
-                                        center: .center, angle: .degrees(startAngle)),
-                        style: StrokeStyle(lineWidth: layer.width, lineCap: .round, lineJoin: .round)
-                    )
-                    .padding(layer.width / 2 + 1.5)
-            }
+            // 1) 꼬리 — 스트로크 없이 베젤에서 안쪽으로 스며드는 빛 (폭 depth, 안쪽으로 갈수록 지수적으로 사라짐).
+            AngularGradient(gradient: Gradient(stops: cometStops(alpha: tailAlpha)),
+                            center: .center,
+                            angle: .degrees(startAngle))
+                .frame(width: w, height: h)
+                .mask(edgeBleedMask(w: w, h: h, depth: depth))
+
+            // 2) 바깥 깃털 헤일로 — 빛구슬보다 넓고 옅은 2차 번짐.
+            cometOrb(x: head.x, y: head.y, radius: orbRadius * 1.9, alpha: tailAlpha * 0.34, halo: true)
+            // 3) 머리 빛구슬 — 베젤 위에 중심을 둔 흰 핵 → 앨범 색 → 사라짐.
+            cometOrb(x: head.x, y: head.y, radius: orbRadius, alpha: tailAlpha, halo: false)
+        }
+    }
+
+    /// `travelPhase`(0…1)에 해당하는 화면 둘레 위의 정확한 점 (x, y)와, 화면 중심에서 그 점을 향하는 각도(도).
+    /// 0 = 맨 위 중앙(노치)에서 시작해 시계 방향(위 → 오른쪽 → 아래 → 왼쪽 → 위)으로 둘레 길이를 균등하게 나눈다.
+    private func cometPerimeterPoint(w: CGFloat, h: CGFloat) -> (x: CGFloat, y: CGFloat, angleDeg: Double) {
+        let raw = controller.travelPhase
+        let phase = raw - floor(raw)
+        let total = max(1.0, 2.0 * (w + h))
+        let s = CGFloat(phase) * total
+        let halfW = w / 2.0
+        var x: CGFloat
+        var y: CGFloat
+        if s < halfW {                              // 위 변: 중앙 → 오른쪽 모서리
+            x = halfW + s
+            y = 0
+        } else if s < halfW + h {                   // 오른쪽 변: 위 → 아래
+            x = w
+            y = s - halfW
+        } else if s < halfW + h + w {               // 아래 변: 오른쪽 → 왼쪽
+            x = w - (s - halfW - h)
+            y = h
+        } else if s < halfW + h + w + h {           // 왼쪽 변: 아래 → 위
+            x = 0
+            y = h - (s - halfW - h - w)
+        } else {                                    // 위 변: 왼쪽 모서리 → 중앙
+            x = s - (halfW + h + w + h)
+            y = 0
+        }
+        // SwiftUI 각도 그라데이션과 같은 방향(0° = 오른쪽, 화면 좌표 y가 아래로 커지므로 시계 방향 증가).
+        let angleDeg = atan2(Double(y - h / 2.0), Double(x - w / 2.0)) * 180.0 / Double.pi
+        return (x, y, angleDeg)
+    }
+
+    /// 유성 머리의 부드러운 빛구슬. 중심이 화면 테두리(베젤) 위에 있어 화면 안쪽으로만 반원처럼 번진다.
+    private func cometOrb(x: CGFloat, y: CGFloat, radius: CGFloat, alpha: CGFloat, halo: Bool) -> some View {
+        let a = max(0.0, min(1.0, Double(alpha)))
+        let r = max(1.0, radius)
+        return RadialGradient(gradient: Gradient(stops: orbStops(alpha: a, halo: halo)),
+                              center: .center, startRadius: 0, endRadius: r)
+            .frame(width: r * 2.0, height: r * 2.0)
+            .position(x: x, y: y)
+    }
+
+    /// 빛구슬의 방사형 그라데이션 정지점. `halo` = 넓고 옅은 2차 깃털 번짐, 아니면 흰 핵 → 앨범 색(top → bottom) → clear.
+    private func orbStops(alpha a: Double, halo: Bool) -> [Gradient.Stop] {
+        if halo {
+            return [
+                .init(color: controller.topColor.opacity(0.55 * a), location: 0.00),
+                .init(color: controller.bottomColor.opacity(0.30 * a), location: 0.26),
+                .init(color: controller.bottomColor.opacity(0.11 * a), location: 0.55),
+                .init(color: Color.clear, location: 1.00)
+            ]
+        }
+        return [
+            .init(color: Color.white.opacity(0.95 * a), location: 0.00),
+            .init(color: Color.white.opacity(0.82 * a), location: 0.08),
+            .init(color: controller.topColor.opacity(0.68 * a), location: 0.18),
+            .init(color: controller.topColor.opacity(0.42 * a), location: 0.34),
+            .init(color: controller.bottomColor.opacity(0.22 * a), location: 0.56),
+            .init(color: controller.bottomColor.opacity(0.07 * a), location: 0.80),
+            .init(color: Color.clear, location: 1.00)
+        ]
+    }
+
+    /// 유성 꼬리 마스크 — 화면 네 변에서 안쪽으로 지수 곡선(1.00 → 0.58 → 0.24 → 0.07 → 0)으로 사라지는
+    /// 알파 비네트. 스트로크가 아니라 마스크라 가장자리에 하드한 선이 전혀 생기지 않는다.
+    private func edgeBleedMask(w: CGFloat, h: CGFloat, depth: CGFloat) -> some View {
+        let d = max(8, depth)
+        return ZStack {
+            LinearGradient(stops: bleedMaskStops(), startPoint: .top, endPoint: .bottom)
+                .frame(width: w, height: d)
+                .position(x: w / 2.0, y: d / 2.0)
+            LinearGradient(stops: bleedMaskStops(), startPoint: .bottom, endPoint: .top)
+                .frame(width: w, height: d)
+                .position(x: w / 2.0, y: h - d / 2.0)
+            LinearGradient(stops: bleedMaskStops(), startPoint: .leading, endPoint: .trailing)
+                .frame(width: d, height: h)
+                .position(x: d / 2.0, y: h / 2.0)
+            LinearGradient(stops: bleedMaskStops(), startPoint: .trailing, endPoint: .leading)
+                .frame(width: d, height: h)
+                .position(x: w - d / 2.0, y: h / 2.0)
         }
         .frame(width: w, height: h)
     }
 
+    private func bleedMaskStops() -> [Gradient.Stop] {
+        [
+            .init(color: Color.white.opacity(1.00), location: 0.0),
+            .init(color: Color.white.opacity(0.58), location: 0.14),
+            .init(color: Color.white.opacity(0.24), location: 0.36),
+            .init(color: Color.white.opacity(0.07), location: 0.64),
+            .init(color: Color.white.opacity(0.00), location: 1.0)
+        ]
+    }
+
     /// 유성 꼬리 → 머리 → 앞쪽 여운의 각도 그라데이션 스톱 (0…1 = 한 바퀴).
-    /// 앞(−)쪽 0.50은 완전히 사라진 꼬리 끝, 0.895가 흰빛 머리, 그 뒤 0.93에서 빠르게 꺼진다.
+    /// `cometHeadStop`(0.892)가 흰빛 머리 방향이고, 그보다 작은 쪽(뒤)이 길게 사라지는 꼬리다.
     private func cometStops(alpha: CGFloat) -> [Gradient.Stop] {
-        let a = max(0, min(1, Double(alpha)))
+        let a = max(0.0, min(1.0, Double(alpha)))
         let top = controller.topColor
         let bottom = controller.bottomColor
         return [
             .init(color: Color.clear, location: 0.00),
-            .init(color: Color.clear, location: 0.48),
-            .init(color: bottom.opacity(0.10 * a), location: 0.64),
-            .init(color: top.opacity(0.34 * a), location: 0.78),
-            .init(color: bottom.opacity(0.68 * a), location: 0.855),
-            .init(color: top.opacity(0.92 * a), location: 0.885),
-            .init(color: Color.white.opacity(0.98 * a), location: 0.898),
-            .init(color: Color.white.opacity(0.0), location: 0.932),
+            .init(color: Color.clear, location: 0.44),
+            .init(color: bottom.opacity(0.05 * a), location: 0.54),
+            .init(color: bottom.opacity(0.13 * a), location: 0.64),
+            .init(color: bottom.opacity(0.26 * a), location: 0.74),
+            .init(color: top.opacity(0.46 * a), location: 0.82),
+            .init(color: top.opacity(0.72 * a), location: 0.862),
+            .init(color: Color.white.opacity(0.92 * a), location: 0.884),
+            .init(color: Color.white.opacity(0.96 * a), location: Self.cometHeadStop),
+            .init(color: top.opacity(0.55 * a), location: 0.906),
+            .init(color: bottom.opacity(0.20 * a), location: 0.924),
+            .init(color: Color.clear, location: 0.950),
             .init(color: Color.clear, location: 1.00)
         ]
     }
@@ -614,6 +713,9 @@ struct NotchWrapGlow: View {
         let thickness = CGFloat(glow.thickness)
         let intensity = CGFloat(glow.intensity)
         let spread = CGFloat(glow.blurRadius)
+        let energy = CGFloat(min(1.0, max(0.0, glow.energy)))
+        // v2.7.2 — 킥 어택 반응(beatSurge): 배경 엣지와 같은 값을 곱해 킥이 터질 때 노치 둘레도 함께 확 번쩍인다.
+        let surge = CGFloat(min(1.0, max(0.0, glow.beatSurge)))
         // v2.5.2 — 재생 중일 때만 빛난다: 프레즌스를 곱해 일시정지·정지 중에는 0으로 가라앉힌다(0이면 아예 그리지 않는다).
         // v2.6.8 — 박자 반응: 넓힌 에너지 대비(0.28 + 0.72) + 위상 파동. 배경 엣지와 완전히 같은 곡선을 쓴다.
         let beatShimmer = CGFloat(0.86 + 0.10 * sin(glow.beatPhase) + 0.04 * sin(glow.beatPhase * 2.0 + 1.3))
@@ -625,7 +727,9 @@ struct NotchWrapGlow: View {
         let topSweep: CGFloat = comet ? (0.26 + 0.74 * CGFloat(pow(Double(nearTop), 1.5))) : 1.0
         // 머리가 노치를 좌 → 우로 지나갈 때 빛의 초점도 알약을 따라 미끄러진다.
         let headDX = CGFloat(sin(phaseAngle))                         // −1(왼쪽) … +1(오른쪽)
-        let peak = min(1.0, max(0.0, (0.28 + 0.72 * glow.energy) * intensity)) * presence * beatShimmer * topSweep
+        // v2.7.2 — 배경 엣지와 같은 공식: 에너지 대비(0.22 + 0.78) + 킥 어택(beatSurge × 0.60).
+        let levelMix: CGFloat = 0.22 + 0.78 * energy + 0.60 * surge
+        let peak: CGFloat = min(1.7, max(0.0, levelMix * intensity)) * presence * beatShimmer * topSweep
         // 같은 앨범 색 · 같은 스윕/유성 각도.
         let gradientAngle: Double = comet ? (glow.travelPhase * 360.0 - 90.0) : glow.sweepDegrees
         let gradient = AngularGradient(
@@ -635,8 +739,8 @@ struct NotchWrapGlow: View {
             center: .center,
             angle: .degrees(gradientAngle)
         )
-        // 알약 둘레로 새어 나오는 빛의 두께 — 두께·번짐 슬라이더에 부드럽게 반응한다.
-        let halo = min(26, max(8, thickness * 0.42 + spread * 0.42))
+        // 알약 둘레로 새어 나오는 빛의 두께 — 두께·번짐 슬라이더에 반응하고, 킥 순간 최대 +32% 더 넓게 번진다.
+        let halo = min(30, max(8, (thickness * 0.42 + spread * 0.42) * (1.0 + 0.32 * surge)))
         let blur = max(3.5, min(16, halo * 0.62))
         let shape = CompactNotchShape(bottomRadius: radius + halo * 0.7, roundTop: roundTop, topEarRadius: topEarRadius)
         if presence > 0.002 {

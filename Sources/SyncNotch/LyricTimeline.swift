@@ -52,10 +52,13 @@ enum LyricDisplayList {
     static let interludeText = "♪"
 
     /// v2.6.5 — 간주(`♪`) 줄의 **실제 무음 구간** `[start, end)`.
-    /// - `start`: 이전 가사 줄의 실제 끝(`end`) 또는 시작 시각 — `LyricDisplayList.build`가 간주를 끼워 넣은
+    /// - `start`: 이전 가사 줄의 실제 끝. `end`(Apple Music TTML `<p end>`)가 있으면 그 값, 없으면 마지막으로
+    ///   끝나는 단어의 `end`, 그것도 없으면 줄 시작 시각 — `LyricDisplayList.build`가 간주를 끼워 넣은
     ///   `silenceStart`와 같은 값이다. 첫 줄(긴 인트로)이면 0.
-    /// - `end`: 다음 가사 줄의 시작 시각.
+    /// - `end`: 다음 가사 줄의 시작 시각. 이 시각부터는 절대 열려 있지 않다(다음 가사 줄과 겹치지 않는다).
     /// 간주 줄이 아니면 nil. Apple Music 스타일 점 3개(`• • •`)가 이 구간에만 열렸다가 진행률만큼 채워지고 닫힌다.
+    /// v2.7.2 — `start`가 `line.time`(간주가 활성 줄이 되는 중간 시각)을 넘지 않게 잘라, 간주가 열리기도 전에
+    ///   활성 줄이 되어 버리는 어긋남을 막는다.
     static func interludeWindow(at index: Int, in lines: [LyricLine]) -> (start: Double, end: Double)? {
         guard index >= 0, index < lines.count else { return nil }
         let line = lines[index]
@@ -63,7 +66,9 @@ enum LyricDisplayList {
         let start: Double
         if index > 0 {
             let prev = lines[index - 1]
-            start = min(prev.end ?? prev.time, line.time)
+            let wordEnd = prev.words?.compactMap { $0.end }.max()
+            let prevEnd = max(0.0, prev.end ?? wordEnd ?? prev.time)
+            start = min(prevEnd, line.time)
         } else {
             start = 0
         }
