@@ -177,6 +177,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }.store(in: &cancellables)
 
+        // v2.6.4 — 스펙트럼을 소비하는 화면(노치 · 라이브 가사 바탕화면 · 엣지 라이트)이 하나도 보이지 않으면
+        // 시뮬레이션 타이머와 시스템 오디오 캡처(SCStream·FFT)를 완전히 쉰다.
+        Publishers.CombineLatest4(settings.$showNotch, settings.$spectrumEnabled,
+                                  settings.$liveLyricsWallpaper, settings.$edgeGlowEnabled)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] combo in
+                Task { @MainActor [weak self] in
+                    let visible = (combo.0 && combo.1) || combo.2 || combo.3
+                    self?.spectrum.setOutputVisible(visible)
+                }
+            }
+            .store(in: &cancellables)
+
         // 메뉴 막대 아이콘 토글
         settings.$menuBarIcon.receive(on: RunLoop.main).sink { [weak self] visible in
             Task { @MainActor [weak self] in

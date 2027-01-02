@@ -19,11 +19,17 @@ struct AppleMusicTimedLine: Equatable {
     let text: String
     /// 줄 단위 타임스탬프만 있을 때는 비어 있다.
     let words: [AppleMusicTimedWord]
+    /// v2.6.4 — 배경 보컬(`ttm:role="x-bg"`) 텍스트 — 본줄 아래 작은 글씨로 함께 표시한다.
+    var bgText: String = ""
+    /// v2.6.4 — 배경 보컬의 음절/단어 타임스탬프.
+    var bgWords: [AppleMusicTimedWord] = []
 }
 
 /// Apple Music 웹 플레이어가 내려주는 TTML 가사를 읽는다.
 /// - `<p begin end>` 한 줄, 그 안에 `<span begin end>`가 단어/음절마다 하나씩 온다.
-/// - `ttm:role="x-bg"`(배경 보컬) · `x-translation`(번역) · `x-roman`(발음)은 건너뛴다.
+/// - `ttm:role="x-bg"`(배경 보컬)는 v2.6.4부터 **건너뛰지 않고** 그 줄의 `bgText`/`bgWords`로 모은다 —
+///   본줄 아래 작은 글씨로 카라오케 채움과 함께 표시된다.
+/// - `ttm:role="x-translation"`(번역) · `x-roman`(발음)은 계속 건너뛴다.
 /// (adrielakak/GravityNotch의 AppleLyricsTTMLParser 흐름을 그대로 따른다)
 final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
     private var lines: [AppleMusicTimedLine] = []
@@ -35,6 +41,14 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
     private var spans: [(begin: Double?, end: Double?)] = []
     private var spanText = ""
     private var skippedDepth = 0
+    // v2.6.4 — 배경 보컬(x-bg) 수집 상태
+    private var bgDepth = 0
+    private var bgText = ""
+    private var bgWords: [AppleMusicTimedWord] = []
+    private var bgSpans: [(begin: Double?, end: Double?)] = []
+    private var bgSpanText = ""
+    private var bgWrapperTime: (begin: Double?, end: Double?)?
+    private var paragraphIsBg = false
 
     static func parse(_ ttml: String) -> [AppleMusicTimedLine] {
         guard let data = ttml.data(using: .utf8) else { return [] }
@@ -61,14 +75,43 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
         return total
     }
 
+    private func resetParagraphState() {
+        paragraphText = ""
+        words = []
+        spans = []
+        spanText = ""
+        bgText = ""
+        bgWords = []
+        bgSpans = []
+        bgSpanText = ""
+        bgWrapperTime = nil
+        bgDepth = 0
+    }
+
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
         let role = attributeDict["ttm:role"] ?? attributeDict["role"] ?? ""
-        let hidden = role == "x-bg" || role == "x-translation" || role == "x-roman"
+        let isBg = role == "x-bg"
+        let hidden = role == "x-translation" || role == "x-roman"
 
         if skippedDepth > 0 || (hidden && name != "p") {
             skippedDepth += 1
+            return
+        }
+        // v2.6.4 — 배경 보컬(x-bg) span 안쪽: 건너뛰지 않고 bgWords/bgText로 모은다.
+        if bgDepth > 0 {
+            bgDepth += 1
+            if name == "span" {
+                bgSpans.append((Self.seconds(attributeDict["begin"]), Self.seconds(attributeDict["end"])))
+                bgSpanText = ""
+            }
+            return
+        }
+        if isBg && name == "span" && inParagraph {
+            bgDepth = 1
+            bgWrapperTime = (Self.seconds(attributeDict["begin"]), Self.seconds(attributeDict["end"]))
+            bgSpanText = ""
             return
         }
         switch name {
@@ -76,9 +119,8 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
             inParagraph = true
             paragraphBegin = Self.seconds(attributeDict["begin"]) ?? 0
             paragraphEnd = Self.seconds(attributeDict["end"]) ?? paragraphBegin
-            paragraphText = ""
-            words = []
-            spans = []
+            resetParagraphState()
+            paragraphIsBg = isBg
         case "span" where inParagraph:
             spans.append((Self.seconds(attributeDict["begin"]), Self.seconds(attributeDict["end"])))
             spanText = ""
@@ -89,6 +131,18 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard inParagraph, skippedDepth == 0 else { return }
+        if bgDepth > 0 {
+            if bgSpans.isEmpty {
+                // x-bg 래퍼 바로 아래 글자(자식 span 사이나 직접 텍스트)
+                bgText += string
+                if !bgWords.isEmpty, string.contains(where: \.isWhitespace) {
+                    bgWords[bgWords.count - 1].followedBySpace = true
+                }
+            } else {
+                bgSpanText += string
+            }
+            return
+        }
         if spans.isEmpty {
             paragraphText += string
             if !words.isEmpty, string.contains(where: \.isWhitespace) {
@@ -106,6 +160,31 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
             return
         }
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+        if bgDepth > 0 {
+            bgDepth -= 1
+            if name == "span", !bgSpans.isEmpty {
+                let span = bgSpans.removeLast()
+                let text = bgSpanText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, let begin = span.begin {
+                    bgWords.append(AppleMusicTimedWord(
+                        begin: begin,
+                        end: span.end ?? begin,
+                        text: text,
+                        followedBySpace: bgSpanText.last?.isWhitespace ?? false
+                    ))
+                }
+                bgSpanText = ""
+            } else if bgDepth == 0 {
+                // x-bg 래퍼 span 종료 — 자식 span이 없이 래퍼에 바로 텍스트가 있던 경우엔 래퍼 시각으로 단어 하나를 만든다.
+                let trimmed = bgText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if bgWords.isEmpty, !trimmed.isEmpty, let wrapper = bgWrapperTime, let begin = wrapper.begin {
+                    bgWords.append(AppleMusicTimedWord(begin: begin, end: wrapper.end ?? begin,
+                                                       text: trimmed, followedBySpace: false))
+                }
+                bgWrapperTime = nil
+            }
+            return
+        }
         switch name {
         case "span" where inParagraph && !spans.isEmpty:
             let span = spans.removeLast()
@@ -130,11 +209,41 @@ final class AppleMusicTTMLParser: NSObject, XMLParserDelegate {
                 }.joined()
             }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            if paragraphIsBg {
+                // 문단 전체가 배경 보컬인 TTML 변형 — 직전 본줄의 배경 보컬로 붙인다.
+                paragraphIsBg = false
+                if let last = lines.last {
+                    let mergedText = last.bgText.isEmpty ? text : (last.bgText + " " + text)
+                    var mergedWords = last.bgWords
+                    if !words.isEmpty {
+                        mergedWords.append(contentsOf: words)
+                    } else if mergedWords.isEmpty {
+                        mergedWords = []
+                    }
+                    lines[lines.count - 1] = AppleMusicTimedLine(begin: last.begin, end: last.end,
+                                                                 text: last.text, words: last.words,
+                                                                 bgText: mergedText, bgWords: mergedWords)
+                } else {
+                    lines.append(AppleMusicTimedLine(begin: paragraphBegin, end: max(paragraphEnd, paragraphBegin),
+                                                     text: text, words: words))
+                }
+                return
+            }
+            let bgJoined = Self.joinedText(bgWords, fallback: bgText)
             lines.append(AppleMusicTimedLine(begin: paragraphBegin, end: max(paragraphEnd, paragraphBegin),
-                                             text: text, words: words))
+                                             text: text, words: words,
+                                             bgText: bgJoined, bgWords: bgWords))
         default:
             break
         }
+    }
+
+    /// 단어 목록을 공백 규칙대로 이어 붙인 텍스트(단어가 없으면 원문 텍스트).
+    private static func joinedText(_ words: [AppleMusicTimedWord], fallback: String) -> String {
+        if words.isEmpty { return fallback.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return words.enumerated().map { index, word in
+            word.text + (word.followedBySpace && index < words.count - 1 ? " " : "")
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -271,23 +380,32 @@ final class AppleMusicLyricsService: ObservableObject {
             // 간주 표시는 LyricDisplayList가 실제 무음 간격(>=10초)을 보고 하나만 만든다.
             if LrcParser.isNoteOnly(text) { continue }
             let lineEnd: Double? = line.end > line.begin ? line.end : nil
-            if line.words.isEmpty {
-                out.append(LyricLine(time: line.begin, text: text, words: nil, end: lineEnd))
-            } else {
-                var words: [LyricWord] = []
-                for (index, word) in line.words.enumerated() {
-                    let piece = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !piece.isEmpty else { continue }
-                    let suffix = (word.followedBySpace && index < line.words.count - 1) ? " " : ""
-                    // v2.3.3: TTML 원본의 단어별 종료 시각(end)을 그대로 보존한다 —
-                    // 길게 끄는 음·단어 사이 쉼을 초 단위 균등 진행이 아니라 실제 구간으로 채운다.
-                    let wordEnd: Double? = (word.end > word.begin + 0.001) ? word.end : nil
-                    words.append(LyricWord(time: word.begin, text: piece + suffix, end: wordEnd))
-                }
-                out.append(LyricLine(time: line.begin, text: text, words: words.isEmpty ? nil : words, end: lineEnd))
-            }
+            let mainWords = convertWords(line.words)
+            // v2.6.4 — 배경 보컬(ttm:role="x-bg")을 본줄 아래 표시할 수 있게 함께 옮긴다.
+            let bgWords = convertWords(line.bgWords)
+            let bgTextTrimmed = line.bgText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bgTextFinal: String? = bgTextTrimmed.isEmpty ? nil : bgTextTrimmed
+            let bgWordsFinal: [LyricWord]? = bgWords.isEmpty ? nil : bgWords
+            out.append(LyricLine(time: line.begin, text: text,
+                                 words: mainWords.isEmpty ? nil : mainWords,
+                                 end: lineEnd,
+                                 bgText: bgTextFinal, bgWords: bgWordsFinal))
         }
         return out
+    }
+
+    /// TTML 음절/단어 목록을 `LyricWord`로 — TTML 원본의 단어별 종료 시각(end)을 그대로 보존한다
+    /// (길게 끄는 음·단어 사이 쉼을 초 단위 균등 진행이 아니라 실제 구간으로 채운다).
+    private static func convertWords(_ source: [AppleMusicTimedWord]) -> [LyricWord] {
+        var words: [LyricWord] = []
+        for (index, word) in source.enumerated() {
+            let piece = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !piece.isEmpty else { continue }
+            let suffix = (word.followedBySpace && index < source.count - 1) ? " " : ""
+            let wordEnd: Double? = (word.end > word.begin + 0.001) ? word.end : nil
+            words.append(LyricWord(time: word.begin, text: piece + suffix, end: wordEnd))
+        }
+        return words
     }
 
     private func fetchLyrics(songID: String, storefront: String, userToken: String) async throws -> [AppleMusicTimedLine]? {

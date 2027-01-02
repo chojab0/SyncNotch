@@ -7,7 +7,8 @@ struct NotchExpandedView: View {
     @ObservedObject var controller: NotchController
     @ObservedObject var settings: SettingsStore
     @ObservedObject var engine: PlayerEngine
-    @ObservedObject var spectrum: SpectrumEngine
+    /// v2.6.4 — 펼친 카드는 스펙트럼을 직접 그리지 않는다(자식에게 넘기던 것도 제거) → 20Hz 재계산 방지.
+    let spectrum: SpectrumEngine
     @ObservedObject var timer: BuiltInTimerStore
     @ObservedObject var clockApp: ClockAppMonitor
     let palette: NotchPalette
@@ -41,7 +42,7 @@ struct NotchExpandedView: View {
                         controller.setDragGuard(active)
                     })
                 } else {
-                    NowPlayingIslandView(engine: engine, spectrum: spectrum, palette: palette,
+                    NowPlayingIslandView(engine: engine, palette: palette,
                                          showLyric: settings.showLyricBar && !engine.barText.isEmpty)
                 }
             }
@@ -56,30 +57,28 @@ struct NotchExpandedView: View {
 
 struct NowPlayingIslandView: View {
     @ObservedObject var engine: PlayerEngine
-    @ObservedObject var spectrum: SpectrumEngine
     let palette: NotchPalette
     let showLyric: Bool
 
-    @State private var dragValue: Double? = nil
     @State private var starPulse = false
     @State private var prevNudge = false
     @State private var nextNudge = false
 
     private var duration: Double { max(engine.snapshot.duration, 0.01) }
-    private var displayPos: Double { min(max(dragValue ?? engine.position, 0), duration) }
-    private var remaining: Double { max(0, engine.snapshot.duration - displayPos) }
 
     var body: some View {
         // v2.3.3: 세로 여백을 조여 다이나믹 아일랜드 비례로 — 아트↔재생바·재생바↔버튼 사이 최소 간격을 4pt로 줄이고
         // 남는 높이는 두 Spacer가 반으로 나눠 갖는다(카드 높이를 16pt 줄였어도 숨 쉴 틈은 유지).
+        // v2.6.4 — 20fps 위치는 진행 막대·가사 줄 두 리프 뷰만 각자 `PlaybackClock`을 구독해 갱신한다.
+        // (펼친 카드는 접혀 있어도 항상 마운트돼 있어, 전체가 20Hz로 다시 계산되던 비용을 없앤다)
         VStack(spacing: 0) {
             topRow
             Spacer(minLength: 4)
-            progressRow
+            IslandProgressRow(engine: engine, clock: engine.clock, duration: duration)
             Spacer(minLength: 4)
             controlsRow
             if showLyric && !engine.barText.isEmpty {
-                lyricRow.padding(.top, 6)
+                IslandLyricLine(engine: engine, clock: engine.clock).padding(.top, 6)
             }
         }
     }
@@ -109,44 +108,6 @@ struct NowPlayingIslandView: View {
             Color.clear.frame(width: 36, height: 32)
         }
         .frame(height: 56)
-    }
-
-    // MARK: - Middle row: 경과 · 두꺼운 캡슐 진행 막대 · 남은 시간
-
-    private var progressRow: some View {
-        HStack(spacing: 10) {
-            Text(formatClock(displayPos))
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color(white: 0.58))
-                .frame(width: 36, alignment: .leading)
-
-            NotchSlider(
-                value: displayPos,
-                range: 0...duration,
-                trackHeight: 6.5,
-                fillColor: Color.white.opacity(0.58),
-                trackColor: Color.white.opacity(0.22),
-                timeTooltip: true,
-                onChanged: { v in
-                    dragValue = v
-                },
-                onEditingChanged: { editing in
-                    if !editing {
-                        if let v = dragValue {
-                            engine.seek(to: v)
-                        }
-                        dragValue = nil
-                    }
-                }
-            )
-            .frame(maxWidth: .infinity)
-
-            Text("-\(formatClock(remaining))")
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color(white: 0.58))
-                .frame(width: 42, alignment: .trailing)
-        }
-        .frame(height: 18)
     }
 
     // MARK: - Bottom row: 5개 SF Symbols (star · backward · play/pause · forward · airplayaudio)
@@ -204,31 +165,6 @@ struct NowPlayingIslandView: View {
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .frame(height: 36)
-    }
-
-    // MARK: - Lyric line (실제 Enhanced LRC 단어 타임스탬프가 있으면 단어별 강조)
-
-    @ViewBuilder private var lyricRow: some View {
-        Group {
-            if let line = engine.currentLine, let words = line.words, !words.isEmpty {
-                WordHighlightLine(words: words, time: engine.lyricPosition,
-                                  font: .system(size: 12.5, weight: .semibold), activeOpacity: 0.95)
-            } else {
-                ZStack {
-                    Text(engine.barText)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .id(engine.barText)
-                        .transition(.opacity)
-                }
-                .animation(.easeInOut(duration: 0.30), value: engine.barText)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .frame(height: 16)
-        .clipped()
     }
 
     // MARK: - Actions
@@ -296,5 +232,84 @@ struct WordHighlightLine: View {
         }
         .lineLimit(1)
         .animation(.easeOut(duration: 0.16), value: activeCount)
+    }
+}
+
+// MARK: - v2.6.4 20fps 위치를 각자 구독하는 리프 뷰 (진행 막대 · 가사 줄)
+
+/// 펼친 카드의 진행 막대 — `PlaybackClock`만 구독해 접힌 동안에도 도는 20fps 재계산을 이 작은 뷰에 가둔다.
+private struct IslandProgressRow: View {
+    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+
+    @State private var dragValue: Double? = nil
+
+    private var displayPos: Double { min(max(dragValue ?? clock.position, 0), duration) }
+    private var remaining: Double { max(0, duration - displayPos) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(formatClock(displayPos))
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color(white: 0.58))
+                .frame(width: 36, alignment: .leading)
+
+            NotchSlider(
+                value: displayPos,
+                range: 0...duration,
+                trackHeight: 6.5,
+                fillColor: Color.white.opacity(0.58),
+                trackColor: Color.white.opacity(0.22),
+                timeTooltip: true,
+                onChanged: { v in
+                    dragValue = v
+                },
+                onEditingChanged: { editing in
+                    if !editing {
+                        if let v = dragValue {
+                            engine.seek(to: v)
+                        }
+                        dragValue = nil
+                    }
+                }
+            )
+            .frame(maxWidth: .infinity)
+
+            Text("-\(formatClock(remaining))")
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color(white: 0.58))
+                .frame(width: 42, alignment: .trailing)
+        }
+        .frame(height: 18)
+    }
+}
+
+/// 펼친 카드의 가사 한 줄 — 단어 타임스탬프가 있으면 `PlaybackClock.lyricPosition`으로 단어별 강조.
+private struct IslandLyricLine: View {
+    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var clock: PlaybackClock
+
+    var body: some View {
+        Group {
+            if let line = engine.currentLine, let words = line.words, !words.isEmpty {
+                WordHighlightLine(words: words, time: clock.lyricPosition,
+                                  font: .system(size: 12.5, weight: .semibold), activeOpacity: 0.95)
+            } else {
+                ZStack {
+                    Text(engine.barText)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .id(engine.barText)
+                        .transition(.opacity)
+                }
+                .animation(.easeInOut(duration: 0.30), value: engine.barText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(height: 16)
+        .clipped()
     }
 }

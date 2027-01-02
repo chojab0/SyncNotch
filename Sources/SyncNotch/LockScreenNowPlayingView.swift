@@ -128,6 +128,8 @@ struct LockScreenNowPlayingView: View {
     @ObservedObject var engine: PlayerEngine
     @ObservedObject var spectrum: SpectrumEngine
     @ObservedObject var system: SystemControls
+    /// v2.6.4 — 20fps 재생 위치 전용 클럭(PlayerEngine 전체 재계산 없이 진행 막대만 갱신).
+    @ObservedObject var clock: PlaybackClock
 
     /// 진행 막대를 드래그하는 동안의 위치 비율(0…1) — nil이면 실제 재생 위치를 따른다.
     @State private var scrubFraction: CGFloat?
@@ -155,14 +157,14 @@ struct LockScreenNowPlayingView: View {
 
     private var liveProgress: CGFloat {
         guard duration > 0 else { return 0 }
-        return CGFloat(min(max(engine.position / duration, 0), 1))
+        return CGFloat(min(max(clock.position / duration, 0), 1))
     }
 
     /// 표시용 진행 비율 / 위치 — 드래그 중이면 손가락을 따라간다.
     private var shownFraction: CGFloat { scrubFraction ?? liveProgress }
     private var shownPosition: Double {
         if let f = scrubFraction { return Double(f) * duration }
-        return engine.position
+        return clock.position
     }
 
     /// 표시용 음량(0…100) — 드래그 중이면 드래그 값을 따른다.
@@ -1167,13 +1169,18 @@ private struct FullArtLyricsColumn: View {
         }
         let font = nsFont(fontSize)
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        // v2.6.4 — 배경 보컬(x-bg)이 있는 줄은 그 아래 작은 글씨 높이만큼 행 높이를 늘린다.
+        let bgMeasureFont = NSFont.systemFont(ofSize: fontSize * 0.78, weight: .semibold)
+        let bgLineHeight = ceil(bgMeasureFont.ascender - bgMeasureFont.descender + bgMeasureFont.leading)
         let rowGap = fontSize * 0.58
         var heights: [CGFloat] = []
         var tops: [CGFloat] = []
         var cursor: CGFloat = 0
-        for text in cleaned {
+        for (i, text) in cleaned.enumerated() {
             let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
-            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap
+            let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !((lines[i].bgWords ?? []).isEmpty)
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
             tops.append(cursor)
             heights.append(h)
             cursor += h
@@ -1194,8 +1201,11 @@ private struct FullArtLyricRow: View {
     var body: some View {
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
+        // v2.6.4 — Apple Music 배경 보컬(x-bg): 본줄 아래 작은 글씨·카라오케 채움.
+        let bgWords: [LyricWord]? = (line.bgWords?.isEmpty == false) ? line.bgWords : nil
         return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
-                                isActive: isActive, playhead: playhead)
+                                isActive: isActive, playhead: playhead,
+                                bgText: line.bgText, bgWords: bgWords)
             .frame(width: width, alignment: .leading)
             .frame(height: rowHeight, alignment: .center)
     }

@@ -3,6 +3,7 @@ import AppKit
 import CoreAudio
 import AudioToolbox
 import CoreGraphics
+import QuartzCore
 
 /// 기본 출력 장치 볼륨·음소거 (CoreAudio HAL, 별도 권한 불필요).
 final class CoreAudioOutput {
@@ -233,6 +234,14 @@ enum SystemSymbol {
 }
 
 /// 시스템 음량·밝기 상태 + 노치 HUD 토스트 발행.
+///
+/// v2.6.4 — CPU·깨움 초경량화:
+/// - **20Hz 폴링 타이머 제거**: 볼륨·음소거·기본 출력 기기는 CoreAudio HAL **프로퍼티 리스너**
+///   (`AudioObjectAddPropertyListenerBlock`)로 바뀔 때만 즉시 반응한다(유휴 깨움 0회).
+///   기본 출력 기기가 바뀌면(에어팟 연결·스피커 전환 등) 새 기기에 리스너를 다시 붙이고
+///   볼륨·음소거 기준값을 **조용히** 맞춰 가짜 HUD가 뜨지 않는다.
+/// - **밝기**: DisplayServices에 리스너가 없으므로 0.5초 저전력 확인(2Hz)만 돌리고,
+///   밝기/미디어 키(NX_SYSDEFINED)가 방금 눌렸을 때만 1.5초 동안 0.12초 버스트(≈8Hz)로 HUD를 따라간다.
 @MainActor
 final class SystemControls: ObservableObject {
     @Published private(set) var volume: Double = 50
@@ -243,14 +252,26 @@ final class SystemControls: ObservableObject {
 
     private let audio = CoreAudioOutput.shared
     private let display = DisplayBrightness.shared
-    private var timer: Timer?
+
+    // v2.6.4 — 폴링 대신 리스너 + 저전력 밝기 타이머
+    private var slowTimer: Timer?          // 0.5초 — 밝기 저전력 확인
+    private var burstTimer: Timer?         // 0.12초 — 밝기/미디어 키 직후 1.5초만
+    private var burstDeadline: CFTimeInterval = 0
+    private let listenerQueue = DispatchQueue(label: "com.chojab.syncnotch.systemcontrols")
+    private var defaultDeviceBlock: AudioObjectPropertyListenerBlock?
+    private var deviceBlocks: [DeviceBlock] = []
+    private var listeningDevice: AudioDeviceID = kAudioObjectUnknown
+
+    private struct DeviceBlock {
+        var address: AudioObjectPropertyAddress
+        var block: AudioObjectPropertyListenerBlock
+    }
+
     private var lastVolume: Double = -1
     private var lastMute = false
     private var lastBrightness: Double = -1
     private var userInteracting = false
     private var didInitialSample = false
-    /// v2.6.1 — 20Hz 폴링 중 느린 틱(0.35초) 판정용 카운터.
-    private var pollCount = 0
     /// v2.6.1 — 마지막으로 본 기본 출력 기기 ID(기기 전환 감지 → 볼륨 기준값 조용히 재설정).
     private var lastOutputDeviceID: AudioDeviceID = kAudioObjectUnknown
 
@@ -260,20 +281,18 @@ final class SystemControls: ObservableObject {
     func start() {
         refreshValues()
         didInitialSample = true
-        // v2.6.1 — 음량/밝기 키 연타를 HUD가 즉시 따라가도록 0.35초 → 0.05초(20Hz) 폴링.
-        // HUD를 띄울 수 없을 때(노치 펼침·잠금 화면 등)는 `poll()`이 7틱마다 한 번(≈0.35초)만 실제로 읽어 부담이 없다.
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.poll()
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        installDefaultDeviceListener()
+        installDeviceListeners(for: audio.currentOutputDeviceID())
+        startSlowTimer()
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        slowTimer?.invalidate()
+        slowTimer = nil
+        burstTimer?.invalidate()
+        burstTimer = nil
+        removeDeviceListeners()
+        removeDefaultDeviceListener()
     }
 
     func refreshValues() {
@@ -283,7 +302,11 @@ final class SystemControls: ObservableObject {
         isMuted = m
         lastVolume = v
         lastMute = m
-        lastOutputDeviceID = audio.currentOutputDeviceID()
+        let device = audio.currentOutputDeviceID()
+        if device != lastOutputDeviceID {
+            lastOutputDeviceID = device
+            installDeviceListeners(for: device)
+        }
         if let b = display.getBrightness() {
             brightnessAvailable = true
             brightness = Double(b) * 100.0
@@ -293,73 +316,186 @@ final class SystemControls: ObservableObject {
         }
     }
 
-    private func poll() {
-        // v2.6.1 — HUD가 떠 있을 수 있을 때는 매 틱(20Hz) 읽고, 아니면 7틱마다(≈0.35초)만 읽는다.
-        pollCount &+= 1
-        let fast = hudAllowedProvider()
-        if !fast && pollCount % 7 != 0 { return }
+    // MARK: - v2.6.4 CoreAudio 프로퍼티 리스너 (볼륨·음소거·기본 출력 기기)
+
+    private func installDefaultDeviceListener() {
+        guard defaultDeviceBlock == nil else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.handleDefaultOutputDeviceChanged() }
+        }
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, listenerQueue, block)
+        if status == noErr { defaultDeviceBlock = block }
+    }
+
+    private func removeDefaultDeviceListener() {
+        guard let block = defaultDeviceBlock else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, listenerQueue, block)
+        defaultDeviceBlock = nil
+    }
+
+    /// 지금 기본 출력 기기에 볼륨·음소거 리스너를 붙인다(기기가 실제로 가진 프로퍼티만).
+    private func installDeviceListeners(for device: AudioDeviceID) {
+        guard device != kAudioObjectUnknown, device != listeningDevice else { return }
+        removeDeviceListeners()
+        listeningDevice = device
+        let selectors: [(AudioObjectPropertySelector, UInt32)] = [
+            (kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioObjectPropertyElementMain),
+            (kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain),
+            (kAudioDevicePropertyMute, kAudioObjectPropertyElementMain),
+            (kAudioDevicePropertyVolumeScalar, 1),
+            (kAudioDevicePropertyVolumeScalar, 2),
+            (kAudioDevicePropertyMute, 1),
+            (kAudioDevicePropertyMute, 2)
+        ]
+        for (selector, element) in selectors {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: element)
+            guard AudioObjectHasProperty(device, &address) else { continue }
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.handleDeviceVolumeChanged() }
+            }
+            let status = AudioObjectAddPropertyListenerBlock(device, &address, listenerQueue, block)
+            if status == noErr { deviceBlocks.append(DeviceBlock(address: address, block: block)) }
+        }
+    }
+
+    private func removeDeviceListeners() {
+        guard listeningDevice != kAudioObjectUnknown else {
+            deviceBlocks.removeAll()
+            return
+        }
+        for item in deviceBlocks {
+            var address = item.address
+            AudioObjectRemovePropertyListenerBlock(listeningDevice, &address, listenerQueue, item.block)
+        }
+        deviceBlocks.removeAll()
+        listeningDevice = kAudioObjectUnknown
+    }
+
+    /// 기본 출력 기기 전환(에어팟 연결·스피커 전환 등): 새 기기에 리스너를 다시 붙이고
+    /// 볼륨·음소거 차이는 사용자가 방금 바꾼 게 아니므로 HUD 없이 기준값만 조용히 맞춘다.
+    private func handleDefaultOutputDeviceChanged() {
+        let device = audio.currentOutputDeviceID()
+        installDeviceListeners(for: device)
         let v = Double(audio.getVolume() ?? 0) * 100.0
         let m = audio.isMuted()
-        let bOpt = display.getBrightness()
-
-        if abs(v - volume) > 0.4 { volume = v }
+        if abs(v - volume) > 0.05 { volume = v }
         if m != isMuted { isMuted = m }
-        if let bOpt = bOpt {
-            let b = Double(bOpt) * 100.0
-            if !brightnessAvailable { brightnessAvailable = true }
-            if abs(b - brightness) > 0.4 { brightness = b }
-        } else if brightnessAvailable {
-            brightnessAvailable = false
-        }
+        lastVolume = v
+        lastMute = m
+        lastOutputDeviceID = device
+    }
 
-        guard didInitialSample, !userInteracting, hudAllowedProvider() else {
-            lastVolume = v
-            lastMute = m
-            if let bOpt = bOpt { lastBrightness = Double(bOpt) * 100.0 }
-            return
-        }
-
-        // v2.6.1 — 출력 기기 전환(에어팟 연결·스피커 전환 등) 직후의 볼륨·음소거 차이는 사용자가 방금 바꾼 게 아니므로
-        // HUD를 띄우지 않고 기준값만 조용히 맞춘다("에어팟이랑 소리랑 겹치는" 버그).
-        let deviceID = audio.currentOutputDeviceID()
-        if deviceID != lastOutputDeviceID {
-            lastOutputDeviceID = deviceID
+    /// 볼륨·음소거 프로퍼티가 실제로 바뀐 순간 — 즉시 읽어 반영하고, 사용자가 방금 바꾼 게 맞으면 HUD를 띄운다.
+    private func handleDeviceVolumeChanged() {
+        let v = Double(audio.getVolume() ?? 0) * 100.0
+        let m = audio.isMuted()
+        if abs(v - volume) > 0.05 { volume = v }
+        if m != isMuted { isMuted = m }
+        guard didInitialSample, !userInteracting else {
             lastVolume = v
             lastMute = m
             return
         }
-
+        let device = audio.currentOutputDeviceID()
+        if device != lastOutputDeviceID {
+            lastOutputDeviceID = device
+            installDeviceListeners(for: device)
+            lastVolume = v
+            lastMute = m
+            return
+        }
+        guard hudAllowedProvider() else {
+            lastVolume = v
+            lastMute = m
+            return
+        }
         if abs(v - lastVolume) >= 1.0 {
             hudToast = HUDToast(kind: m ? .muted : .volume, value: v)
         } else if m != lastMute {
             hudToast = HUDToast(kind: m ? .muted : .volume, value: v)
         }
-        if let bOpt = bOpt {
-            let b = Double(bOpt) * 100.0
-            let delta = b - lastBrightness
-            // v2.6.1 — 주변광 자동 밝기의 미세한 드리프트는 HUD를 띄우지 않는다("밝기가 줄어드면 안뜨게"):
-            // 한 틱(50ms)에 2.5% 이상 진짜 계단처럼 변했을 때(밝기 키·슬라이더)만 보여 주고,
-            // 방금 밝기 키/미디어 키를 눌렀다면 1% 이상 변화도 보여 준다.
-            let isRealStep = abs(delta) >= 2.5 || (Self.recentKeyPress(within: 1.5) && abs(delta) >= 1.0)
-            if abs(delta) >= 1.0 && isRealStep {
-                hudToast = HUDToast(kind: .brightness, value: b)
-            }
-            lastBrightness = b
-        }
         lastVolume = v
         lastMute = m
     }
 
-    /// v2.6.1 — 최근 `seconds` 초 안에 일반 키(keyDown) 또는 시스템 정의 미디어/밝기 키(NX_SYSDEFINED = 14)가 눌렸는지.
-    /// 무엇을 눌렀는지는 전혀 읽지 않고 "언제 눌렸는지"만 확인한다(추가 권한 불필요).
-    private static func recentKeyPress(within seconds: CFTimeInterval) -> Bool {
-        let sinceKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
-        if sinceKey <= seconds { return true }
-        if let sysType = CGEventType(rawValue: 14) {
-            let sinceSys = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: sysType)
-            if sinceSys <= seconds { return true }
+    // MARK: - v2.6.4 밝기 (0.5초 저전력 + 키 입력 1.5초 버스트)
+
+    private func startSlowTimer() {
+        slowTimer?.invalidate()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.slowTick() }
         }
-        return false
+        t.tolerance = 0.1
+        RunLoop.main.add(t, forMode: .common)
+        slowTimer = t
+    }
+
+    private func slowTick() {
+        sampleBrightness(fromBurst: false)
+        // 밝기·미디어 키(NX_SYSDEFINED)가 방금 눌렸으면 1.5초 동안만 0.12초 버스트로 HUD를 즉시 따라간다.
+        if Self.recentSystemKey(within: 1.5) { startBurst() }
+    }
+
+    private func startBurst() {
+        let deadline = CACurrentMediaTime() + 1.5
+        if deadline > burstDeadline { burstDeadline = deadline }
+        guard burstTimer == nil else { return }
+        let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.burstTick() }
+        }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        burstTimer = t
+    }
+
+    private func burstTick() {
+        sampleBrightness(fromBurst: true)
+        if CACurrentMediaTime() >= burstDeadline {
+            burstTimer?.invalidate()
+            burstTimer = nil
+        }
+    }
+
+    private func sampleBrightness(fromBurst: Bool) {
+        let bOpt = display.getBrightness()
+        if let bOpt = bOpt {
+            let b = Double(bOpt) * 100.0
+            if !brightnessAvailable { brightnessAvailable = true }
+            if abs(b - brightness) > 0.05 { brightness = b }
+            guard didInitialSample, !userInteracting, hudAllowedProvider() else {
+                lastBrightness = b
+                return
+            }
+            let delta = b - lastBrightness
+            // 주변광 자동 밝기의 미세한 드리프트는 HUD를 띄우지 않는다:
+            // 0.5초 확인에서는 2.5% 이상의 진짜 계단(밝기 키·슬라이더)만, 키 버스트 중에는 1% 이상 변화도 보여 준다.
+            let isRealStep = abs(delta) >= 2.5 || (fromBurst && abs(delta) >= 1.0)
+            if abs(delta) >= 1.0 && isRealStep {
+                hudToast = HUDToast(kind: .brightness, value: b)
+            }
+            lastBrightness = b
+        } else if brightnessAvailable {
+            brightnessAvailable = false
+        }
+    }
+
+    /// 최근 `seconds` 초 안에 시스템 정의 미디어/밝기 키(NX_SYSDEFINED = 14)가 눌렸는지.
+    /// 무엇을 눌렀는지는 전혀 읽지 않고 "언제 눌렸는지"만 확인한다(추가 권한 불필요).
+    private static func recentSystemKey(within seconds: CFTimeInterval) -> Bool {
+        guard let sysType = CGEventType(rawValue: 14) else { return false }
+        let since = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: sysType)
+        return since >= 0 && since <= seconds
     }
 
     func setVolume(_ value: Double) {

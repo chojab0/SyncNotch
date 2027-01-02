@@ -27,12 +27,15 @@ import Combine
 final class SpectrumEngine: ObservableObject {
 
     static let restBars: [Double] = [0.10, 0.14, 0.18, 0.18, 0.14, 0.10]
-    /// 시뮬레이션 스펙트럼 발행 주기 — 22Hz (v2.4.0: 30Hz → 22Hz).
-    private static let simFPS: Double = 22.0
-    /// 실시간 캡처 발행 간 최소 간격(초) — 약 24Hz 상한 (FFT 버퍼 약 23Hz).
-    private static let minPublishGap: Double = 1.0 / 26.0
+    /// 시뮬레이션 스펙트럼 발행 주기 — 20Hz (v2.6.4: 22Hz → 20Hz).
+    private static let simFPS: Double = 20.0
+    /// 실시간 캡처 발행 간 최소 간격(초) — 약 20Hz 상한 (v2.6.4: 26Hz → 20Hz).
+    private static let minPublishGap: Double = 1.0 / 20.0
+    /// v2.6.4 — 바 변화가 이 값(0.015)보다 작으면 발행을 건너뛰어 구독 뷰 리렌더를 줄인다.
+    private static let minBarDelta: Double = 0.015
     /// 일시정지 후 이 시간(초)이 지나도 계속 멈춰 있으면 ScreenCaptureKit 캡처를 잠시 멈춘다.
-    private static let idleCaptureStopDelay: Double = 4.0
+    /// v2.6.4 — 4.0초 → 2.0초: 일시정지 중에는 SCStream·FFT를 더 빨리 끈다.
+    private static let idleCaptureStopDelay: Double = 2.0
     /// v2.6.2 — 잠금 해제·잠자기 깨어남 뒤 캡처를 다시 잡기까지의 안정화 지연(초).
     private static let unlockSettleDelay: Double = 0.8
     /// v2.6.2 — 일시적 캡처 실패(디스플레이 없음 · SCStream 중단) 자동 재시도 백오프(초). 마지막 값 반복.
@@ -71,6 +74,9 @@ final class SpectrumEngine: ObservableObject {
     /// v2.6.2 — 잠금/해제·잠자기 알림 토큰.
     private var distributedTokens: [NSObjectProtocol] = []
     private var workspaceTokens: [NSObjectProtocol] = []
+    /// v2.6.4 — 스펙트럼을 소비하는 화면(노치·라이브 바탕화면·엣지 라이트)이 하나라도 보이는지.
+    /// 모두 숨겨져 있으면 시뮬레이션 타이머·실시간 캡처를 완전히 쉰다.
+    private var outputVisible = true
 
     init() {
         analyzer.onBands = { [weak self] bands in
@@ -135,6 +141,7 @@ final class SpectrumEngine: ObservableObject {
         cancelRetry()
         cancelIdleStop()
         lastError = nil
+        analyzer.setProcessingActive(false)
         if startingCapture || isRealCapturing {
             captureGeneration += 1
             startingCapture = false
@@ -197,9 +204,12 @@ final class SpectrumEngine: ObservableObject {
     func setPlaying(_ isPlaying: Bool) {
         let wasPlaying = playing
         playing = isPlaying
+        // v2.6.4 — 일시정지 즉시 FFT·콜백을 건너뛴다(SCStream은 잠시 뒤 완전히 정지).
+        if isRealCapturing { analyzer.setProcessingActive(isPlaying) }
         if isPlaying {
             cancelIdleStop()
-            if realRequested && !isRealCapturing && !startingCapture && !systemSuspended {
+            if isRealCapturing { analyzer.setProcessingActive(true) }
+            if realRequested && !isRealCapturing && !startingCapture && !systemSuspended && outputVisible {
                 // 일시정지 중 잠시 멈춰 둔 캡처, 또는 잠금 중 끊긴 캡처를 다시 켠다.
                 captureIdleStopped = false
                 retryStep = 0
@@ -214,8 +224,35 @@ final class SpectrumEngine: ObservableObject {
         updateSimTimer()
     }
 
+    /// v2.6.4 — 스펙트럼을 보여 줄 화면이 하나도 없으면 캡처·시뮬레이션을 모두 쉰다(깨움 0).
+    func setOutputVisible(_ visible: Bool) {
+        guard outputVisible != visible else { return }
+        outputVisible = visible
+        if visible {
+            if realRequested && playing && !isRealCapturing && !startingCapture && !systemSuspended {
+                captureIdleStopped = false
+                retryStep = 0
+                cancelRetry()
+                Task { @MainActor [weak self] in
+                    _ = await self?.performStartCapture(autoRetry: true)
+                }
+            }
+        } else {
+            cancelIdleStop()
+            cancelRetry()
+            if isRealCapturing || startingCapture {
+                captureGeneration += 1
+                startingCapture = false
+                isRealCapturing = false
+                captureIdleStopped = true
+                Task { @MainActor [weak self] in await self?.analyzer.stop() }
+            }
+        }
+        updateSimTimer()
+    }
+
     private func updateSimTimer() {
-        if isRealCapturing {
+        if isRealCapturing || !outputVisible {
             stopSimTimer()
             return
         }
@@ -228,12 +265,14 @@ final class SpectrumEngine: ObservableObject {
     }
 
     private func startSimTimer() {
-        if simTimer != nil { return }
+        if simTimer != nil || !outputVisible { return }
         let t = Timer(timeInterval: 1.0 / Self.simFPS, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.simTick()
             }
         }
+        // v2.6.4 — 톨러런스로 시스템 타이머 병합을 허용(깨움 절감).
+        t.tolerance = 0.006
         RunLoop.main.add(t, forMode: .common)
         simTimer = t
     }
@@ -288,6 +327,10 @@ final class SpectrumEngine: ObservableObject {
         if now - lastPublishTime < Self.minPublishGap { return }
         // 일시정지·무음: 이미 휴지 상태면 같은 값을 다시 발행하지 않는다.
         if !playing && isNearRest(next) && isNearRest(bars) { return }
+        // v2.6.4 — 바 변화가 아주 미세하면(< 0.015) 중복 발행을 건너뛴다.
+        var maxDelta = 0.0
+        for i in 0..<6 { maxDelta = max(maxDelta, abs(next[i] - bars[i])) }
+        if maxDelta < Self.minBarDelta { return }
         lastPublishTime = now
         bars = next
     }
@@ -358,6 +401,8 @@ final class SpectrumEngine: ObservableObject {
     private func performStartCapture(autoRetry: Bool) async -> Bool {
         if isRealCapturing || startingCapture { return isRealCapturing }
         if systemSuspended || LockScreenManager.screenIsActuallyLocked() { return false }
+        // v2.6.4 — 스펙트럼을 보여 줄 화면이 하나도 없으면 캡처를 열지 않는다.
+        if !outputVisible { return false }
         if autoRetry && !hadRealCapture && !CGPreflightScreenCaptureAccess() {
             // 권한이 없으면 start()를 부르지 않는다 — 불필요한 TCC 팝업 방지.
             isRealCapturing = false
@@ -388,6 +433,8 @@ final class SpectrumEngine: ObservableObject {
             lastError = nil
             retryStep = 0
             statusMessage = "실시간 시스템 오디오 반응 중 (FFT 6밴드)"
+            // 재생 중일 때만 FFT를 돌린다(일시정지 중에는 버퍼를 즉시 버림).
+            analyzer.setProcessingActive(playing)
             stopSimTimer()
             AppLogger.shared.log("실시간 오디오 스펙트럼 캡처 시작")
             return true
@@ -428,6 +475,7 @@ final class SpectrumEngine: ObservableObject {
         captureIdleStopped = false
         captureGeneration += 1
         startingCapture = false
+        analyzer.setProcessingActive(false)
         if isRealCapturing || analyzer.hasStream {
             await analyzer.stop()
         }
@@ -446,7 +494,7 @@ final class SpectrumEngine: ObservableObject {
 
     /// 다음 백오프 간격으로 캡처 재시도를 예약한다. 재생 중이고 잠겨 있지 않을 때만.
     private func scheduleCaptureRetry(after overrideDelay: TimeInterval? = nil) {
-        guard realRequested, playing, !systemSuspended else { return }
+        guard realRequested, playing, !systemSuspended, outputVisible else { return }
         cancelRetry()
         let delay: TimeInterval
         if let overrideDelay = overrideDelay {
@@ -466,7 +514,7 @@ final class SpectrumEngine: ObservableObject {
     }
 
     private func runScheduledRetry() async {
-        guard realRequested, playing, !systemSuspended else { return }
+        guard realRequested, playing, !systemSuspended, outputVisible else { return }
         guard !LockScreenManager.screenIsActuallyLocked(), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         if isRealCapturing || startingCapture { return }
         // 첫 시도(사용자가 켠 경우)와 달리 자동 재시도는 권한 팝업을 띄우지 않는다.
@@ -501,6 +549,7 @@ final class SpectrumEngine: ObservableObject {
     private func idleStopCaptureIfNeeded() {
         guard !playing, realRequested, isRealCapturing else { return }
         captureIdleStopped = true
+        analyzer.setProcessingActive(false)
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             await self.analyzer.stop()

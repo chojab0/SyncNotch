@@ -390,25 +390,37 @@ struct LockRightWingView: View {
 
     @ViewBuilder private var completedContent: some View {
         let method = resolvedUnlockMethod
-        if method == .faceID && faceIDActive {
-            // ③-Face ID: 얼굴이 0.7로 줄고 브래킷이 링으로 모여 체크가 그려진다.
+        if stage == .flash {
+            // v2.6.4 — 얼굴 · 지문 · 비밀번호 · 듀얼 **모두** 똑같은 순백 체크 플래시로 마무리한다.
+            UnlockCheckFlash(stage: stage)
+        } else if method == .faceID && faceIDActive {
+            // ③-Face ID (.unlocking): 얼굴이 0.7로 줄고 브래킷이 링으로 모여 체크가 그려진다.
             FaceIDLockView(stage: stage, state: .verified, unlockMethod: .faceID)
                 .transition(.opacity)
-        } else if stage == .flash {
-            // 지문·비밀번호 공통 마무리 — 흰 체크 플래시.
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(Color.white)
-                .symbolEffect(.bounce, value: stage)
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
         } else if method == .touchID && touchIDAvailable {
-            // ③-Touch ID: 지문이 순백으로 차오르며 살짝 부푼다.
+            // ③-Touch ID (.unlocking): 지문이 순백으로 차오르며 살짝 부푼다.
             TouchIDDuoView(active: false, completing: true, failureDate: nil)
                 .transition(.opacity)
         } else {
-            // ③-비밀번호: 오른쪽 날개는 조용히 비워 두고 .flash의 흰 체크로 마무리한다.
+            // ③-비밀번호 (.unlocking): 오른쪽 날개는 조용히 비워 두고 .flash의 흰 체크로 마무리한다.
             Color.clear
         }
+    }
+}
+
+// MARK: - v2.6.4 모든 해제 방법 공용 — 순백 체크 플래시
+
+/// 얼굴 · 지문 · 비밀번호 · 듀얼 바이오메트릭이 `.flash`에서 **똑같이** 쓰는 해제 완료 체크.
+/// 예전에는 Face ID만 링+그려지는 체크(`FaceIDSuccessGlyph`)로 끝나 지문·비밀번호의 체크와 달라 보였다.
+struct UnlockCheckFlash: View {
+    let stage: LockScreenManager.LockPresentation.Stage
+
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 17, weight: .bold))
+            .foregroundStyle(Color.white)
+            .symbolEffect(.bounce, value: stage)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
     }
 }
 

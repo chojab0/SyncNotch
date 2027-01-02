@@ -4,11 +4,11 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.6.3"
+    static let appVersion = "2.6.4"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
-    /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
-    static let cacheVersion = 8
+    /// 가사 캐시 버전 (v2.6.4: Apple Music TTML 배경 보컬(x-bg)을 저장하기 이전 캐시를 자동 폐기).
+    static let cacheVersion = 9
 
     /// Apple Music 원본 가사(TTML) 캐시 파일 구분자 — LRCLIB/NetEase 캐시와 따로 저장한다.
     static let appleMusicCacheVariant = "apple"

@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 import Combine
 import CoreGraphics
+import QuartzCore
 
 /// 라이브 가사 카라오케 와이프(Enhanced LRC 단어 타임스탬프)용 재생 헤드(초).
 /// 전체 화면 뷰가 아니라 **활성 줄 뷰 하나만** 이 값을 구독해 20fps 갱신이 화면 전체를 다시 그리지 않는다.
@@ -316,7 +317,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
         // 카라오케 와이프용 재생 헤드 — 20fps 위치(가사 오프셋 포함)를 활성 줄 뷰에만 흘려보낸다.
         // v2.4.0: 바탕화면이 숨거나 가려졌을 때는 발행하지 않는다.
-        engine.$lyricPosition.receive(on: RunLoop.main).sink { [weak self] pos in
+        engine.clock.$lyricPosition.receive(on: RunLoop.main).sink { [weak self] pos in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 guard self.isActive, !self.suspended, !self.model.occluded else { return }
@@ -623,7 +624,8 @@ final class LiveLyricsWallpaperController: ObservableObject {
         let duration = kind == .revealing ? Self.revealDuration : Self.hideDuration
         revealTransition = RevealTransition(kind: kind, start: CACurrentMediaTime(), duration: duration,
                                             fromOpacity: fromOpacity, fromScale: fromScale)
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        // v2.6.4 — 등장·퇴장은 0.65초/0.45초짜리 짧은 전환 — 30fps로 충분해 깨움을 절반으로.
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.stepRevealTransition() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -953,13 +955,18 @@ struct LiveLyricsWallpaperView: View {
         }
         let font = nsFont(fontSize)
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        // v2.6.4 — 배경 보컬(x-bg)이 있는 줄은 그 아래 작은 글씨 높이만큼 행 높이를 늘린다.
+        let bgMeasureFont = NSFont.systemFont(ofSize: fontSize * 0.78, weight: .semibold)
+        let bgLineHeight = ceil(bgMeasureFont.ascender - bgMeasureFont.descender + bgMeasureFont.leading)
         let rowGap = fontSize * 0.62
         var heights: [CGFloat] = []
         var tops: [CGFloat] = []
         var cursor: CGFloat = 0
-        for text in cleaned {
+        for (i, text) in cleaned.enumerated() {
             let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
-            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap
+            let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !((lines[i].bgWords ?? []).isEmpty)
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
             tops.append(cursor)
             heights.append(h)
             cursor += h
@@ -1061,10 +1068,13 @@ struct LiveLyricsWallpaperView: View {
         let line = model.lines[i]
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
+        // v2.6.4 — Apple Music 배경 보컬(x-bg): 본줄 아래 작은 글씨·카라오케 채움.
+        let bgWords: [LyricWord]? = (line.bgWords?.isEmpty == false) ? line.bgWords : nil
         // v2.3.3: 활성/비활성에 따라 뷰 종류를 갈아 끼우지 않는다 — 하나의 안정된 뷰 아이덴티티
         // (`LyricLineContent` + 항상 붙어 있는 `ActiveLineBreath`)가 색·불투명도·스케일만 부드럽게 바꾼다.
         return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
-                                isActive: isActive, playhead: model.playhead)
+                                isActive: isActive, playhead: model.playhead,
+                                bgText: line.bgText, bgWords: bgWords)
             .modifier(ActiveLineBreath(spectrum: spectrum, isActive: isActive))
             .frame(width: width, alignment: .leading)
             .frame(height: rowHeight, alignment: .center)
@@ -1123,195 +1133,463 @@ private struct AlbumFramePreferenceKey: PreferenceKey {
 }
 
 /// v2.4.0 — 라이브 가사 바탕화면의 **배경 레이어**.
-/// - 기본 스타일은 표지 5색이 활발하게 소용돌이치는 **흐르는 색 메시**(`FluidMeshBackground`),
-///   설정에서 바꾸면 정적 블러 앨범 표지(`BreathingAmbientImage` — 움직임 ON이면 아주 느리게 숨 쉰다).
-/// - 저음 온셋 파문이 살아 있고 화면에 보이며 설정이 켜져 있을 때만 60fps `TimelineView`로
-///   Metal `layerEffect`(진짜 물결 왜곡)를 적용한다 — 왜곡은 이 배경 레이어에만 적용되므로
-///   앨범 표지·제목·가사는 항상 선명하다.
-/// - 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `TimelineView`가 paused로 완전히 멈춘다(0 fps).
-/// - v2.6.0: 배경 모션의 안쪽 `TimelineView`는 **30fps(`minimumInterval: 1/30`)**로 제한하고
-///   `FluidMeshBackground`를 **0.5× 내부 해상도**로 그려 GPU 부담을 크게 줄였다(부드러운 그라데이션은
-///   GPU 바이쿨리어 필터 업스케일로도 차이를 알 수 없다).
-/// - v2.6.0: 물결은 파문이 **실제로 퍼지는 동안만** 켜진다 — `ripples.isEmpty`이면 `layerEffect`와
-///   바깥 `TimelineView`를 통째로 거치지 않아 평소 재생 중 Metal 셰이더 비용이 **0**이다.
-/// - v2.4.4: 배경 모션 자체도 안쪽 `TimelineView`가 구동한다 — 움직임 ON · 재생 중 · 화면에 보임일 때만
-///   살아 움직이고, 가려지거나 · 일시정지 · 움직임 OFF면 정확히 0 fps로 그 자리에 머문다.
-/// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 원본 배경만 그린다 — 크래시 없음.
+/// - v2.6.4 — CPU·GPU 초경량화:
+///   · 평상시 배경은 **순수 CoreAnimation 레이어**(바탕 `CAGradientLayer` + 방사형 방울 8개, 궤도 `CAKeyframeAnimation`
+///     · 호흡 `CABasicAnimation`)를 렌더 서버(GPU)가 직접 보간한다 — 매 프레임 SwiftUI `Canvas`를 다시 그리지 않아
+///     SyncNotch CPU 0%, WindowServer 합성 부담도 최소.
+///   · 저음 온셋 파문이 실제로 살아 있고 재생 중이며 화면에 보일 때만, 아주 낮은 해상도(0.24×)·20fps의
+///     얇은 Metal `layerEffect` 스테이지를 배경 위에 얹는다(별도 NSHostingView — AppKit 뷰 위 겹침 문제 없음).
+///   · 파문이 없거나 일시정지·잠금·가려짐(occluded)·설정 OFF면 `layerEffect`·`TimelineView` 자체가 사라진다(0 fps).
+///   · 일시정지·가려짐·잠금·`wallpaperMotionEnabled == false`면 CoreAnimation 레이어 트리 `speed = 0` → 0 fps,
+///     다시 켜면 멈춘 지점에서 끊김 없이 이어진다.
+/// - `default.metallib`이 번들에 없으면(비정상 환경) 조용히 배경만 그린다 — 크래시 없음.
 private struct AmbientWallpaperBackground: View {
     @ObservedObject var model: LiveLyricsWallpaperModel
     @ObservedObject var ripples: LiveWallpaperRippleModel
     let albumFrame: CGRect
     let viewSize: CGSize
 
-    /// v2.4.4 — 배경 모션(색 메시 소용돌이 · 정적 표지 호흡)을 살아 있게 할 조건:
-    /// 움직임 설정 ON · 음악 재생 중 · 화면에 보임(가려지지 않음). 하나라도 빠지면 paused(0 fps).
+    /// 배경 모션(색 메시 소용돌이 · 정적 표지 호흡)을 살아 있게 할 조건:
+    /// 움직임 설정 ON · 음악 재생 중 · 화면에 보임(가려지지 않음). 하나라도 빠지면 레이어 speed = 0 (0 fps).
     private var motionAnimating: Bool {
         model.motionEnabled && model.isPlaying && !model.occluded
     }
 
-    /// v2.6.0 — 물결 왜곡을 켜야 하는지: 파문이 실제로 퍼지고 있고 · 보이고 · 설정 ON · 셰이더 있음.
+    /// 물결 왜곡을 켜야 하는지: 파문이 실제로 퍼지고 있고 · 재생 중 · 보이고 · 설정 ON · 셰이더 있음.
     private var rippleActive: Bool {
-        WaterRippleShader.isAvailable && model.rippleEnabled && !model.occluded && !ripples.drops.isEmpty
+        WaterRippleShader.isAvailable && model.rippleEnabled && model.isPlaying
+            && !model.occluded && !ripples.drops.isEmpty
     }
 
     var body: some View {
-        Group {
-            if rippleActive {
-                // v2.6.1 — 프레임 드랍 수정: 물결 왜곡을 **0.5× 논리 크기 레이어**에 먼저 그리고 GPU가 2×로 부드럽게 업스케일한다.
-                // 레이어 텍스처가 1/4 픽셀이라 `layerEffect` 프래그먼트 셰이더 호출이 4× 줄어든다.
-                rippleStage
-            } else {
-                // 유휴(파문 없음): `layerEffect`·TimelineView 없이 원본 배경만 그린다.
-                ambientBase(size: viewSize)
+        AmbientWallpaperHostView(style: model.backgroundStyle,
+                                 meshColors: model.meshColors,
+                                 richness: model.meshRichness,
+                                 motionAnimating: motionAnimating,
+                                 ambientImage: model.ambientImage,
+                                 rippleActive: rippleActive,
+                                 model: model,
+                                 ripples: ripples,
+                                 albumFrame: albumFrame,
+                                 viewSize: viewSize)
+            .frame(width: viewSize.width, height: viewSize.height)
+    }
+}
+
+/// v2.6.4 — CoreAnimation 배경 레이어 + (파문이 살아 있을 때만) 저해상도 Metal `layerEffect` 오버레이를
+/// 한 AppKit 뷰 안에서 관리한다. AppKit 뷰(NSView)는 SwiftUI 형제보다 항상 위에 그려지므로,
+/// 파문 스테이지도 `NSHostingView`로 이 뷰의 맨 위에 얹어 z-순서를 보장한다.
+private struct AmbientWallpaperHostView: NSViewRepresentable {
+    let style: WallpaperBackgroundStyle
+    let meshColors: [Color]
+    let richness: WallpaperMeshRichness
+    let motionAnimating: Bool
+    let ambientImage: NSImage?
+    let rippleActive: Bool
+    let model: LiveLyricsWallpaperModel
+    let ripples: LiveWallpaperRippleModel
+    let albumFrame: CGRect
+    let viewSize: CGSize
+
+    func makeNSView(context: Context) -> AmbientWallpaperHostNSView {
+        AmbientWallpaperHostNSView()
+    }
+
+    func updateNSView(_ nsView: AmbientWallpaperHostNSView, context: Context) {
+        nsView.updateBackdrop(style: style, colors: meshColors, richness: richness,
+                              animating: motionAnimating, image: ambientImage)
+        nsView.updateRipple(active: rippleActive, model: model, ripples: ripples,
+                            albumFrame: albumFrame, viewSize: viewSize)
+    }
+}
+
+final class AmbientWallpaperHostNSView: NSView {
+    // 흐르는 색 메시 — 바탕 그라데이션 1장 + 방사형 방울 8개
+    private let meshBaseLayer = CAGradientLayer()
+    private var meshBlobLayers: [CAGradientLayer] = []
+    private let imageLayer = CALayer()
+
+    private var sourceColors: [Color] = []
+    private var richness: WallpaperMeshRichness = .album
+    private var style: WallpaperBackgroundStyle = .fluidMesh
+    private var sourceImage: NSImage?
+    private var backdropAnimating = true
+    private var runningState = true
+    private var geometrySize: CGSize = .zero
+    private var didSetup = false
+    private var backdropPaletteApplied = false
+
+    // 파문 왜곡 오버레이 (파문이 살아 있는 동안에만)
+    private var rippleHost: NSHostingView<AmbientRippleStage>?
+    private var rippleOverlayActive = false
+    private var rippleAlbumFrame: CGRect = .zero
+    private var rippleViewSize: CGSize = .zero
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        wantsLayer = true
+        setupLayersIfNeeded()
+    }
+
+    private func setupLayersIfNeeded() {
+        guard !didSetup else { return }
+        if layer == nil { wantsLayer = true }
+        guard let root = layer else { return }
+        didSetup = true
+        root.masksToBounds = true
+        root.backgroundColor = NSColor.black.cgColor
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+        meshBaseLayer.startPoint = CGPoint(x: 0, y: 0)
+        meshBaseLayer.endPoint = CGPoint(x: 1, y: 1)
+        meshBaseLayer.contentsScale = scale
+        root.addSublayer(meshBaseLayer)
+        for _ in 0..<FluidMeshPalette.blobCount {
+            let blob = CAGradientLayer()
+            blob.type = .radial
+            blob.startPoint = CGPoint(x: 0.5, y: 0.5)
+            blob.endPoint = CGPoint(x: 1.0, y: 0.5)
+            blob.locations = [0.0, 0.34, 0.68, 1.0]
+            blob.contentsScale = scale
+            root.addSublayer(blob)
+            meshBlobLayers.append(blob)
+        }
+        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.contentsScale = scale
+        imageLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        imageLayer.isHidden = true
+        root.addSublayer(imageLayer)
+    }
+
+    override var isOpaque: Bool { true }
+
+    override func layout() {
+        super.layout()
+        setupLayersIfNeeded()
+        syncGeometryIfNeeded()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        setupLayersIfNeeded()
+        syncGeometryIfNeeded()
+    }
+
+    // MARK: - 배경 (CoreAnimation)
+
+    func updateBackdrop(style: WallpaperBackgroundStyle, colors: [Color], richness: WallpaperMeshRichness,
+                        animating: Bool, image: NSImage?) {
+        setupLayersIfNeeded()
+        let styleChanged = style != self.style
+        self.style = style
+
+        let meshMode = (style == .fluidMesh) || (image == nil)
+        let meshHidden = !meshMode
+        if meshBaseLayer.isHidden != meshHidden {
+            meshBaseLayer.isHidden = meshHidden
+            for blob in meshBlobLayers { blob.isHidden = meshHidden }
+        }
+        let imageHidden = meshMode
+        if imageLayer.isHidden != imageHidden { imageLayer.isHidden = imageHidden }
+
+        if meshMode {
+            let changed = colors != sourceColors || richness != self.richness
+            if changed || !backdropPaletteApplied {
+                let hadPalette = backdropPaletteApplied
+                sourceColors = colors
+                self.richness = richness
+                let palette = FluidMeshPalette.palette(for: colors, richness: richness).map(Self.cgColor)
+                applyMeshPalette(palette, animated: hadPalette && changed)
+                backdropPaletteApplied = true
             }
+        } else if let image = image, sourceImage !== image {
+            sourceImage = image
+            imageLayer.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            imageLayer.contentsGravity = .resizeAspectFill
+        }
+        backdropAnimating = animating
+        syncRunningState()
+        syncGeometryIfNeeded()
+        _ = styleChanged
+    }
+
+    private static func cgColor(_ color: Color) -> CGColor {
+        if let converted = NSColor(color).usingColorSpace(.sRGB) { return converted.cgColor }
+        return NSColor(color).cgColor
+    }
+
+    private func applyMeshPalette(_ palette: [CGColor], animated: Bool) {
+        guard palette.count >= 5 else { return }
+        let baseSet: [CGColor] = [palette[1], palette[2], palette[0]]
+        if animated { animateColors(meshBaseLayer, to: baseSet) }
+        meshBaseLayer.colors = baseSet
+        for (i, blob) in meshBlobLayers.enumerated() {
+            let c = palette[i % palette.count]
+            let a = CGFloat(FluidMeshPalette.alpha[i])
+            let set: [CGColor] = [
+                c.copy(alpha: a) ?? c,
+                c.copy(alpha: a * 0.86) ?? c,
+                c.copy(alpha: a * 0.38) ?? c,
+                c.copy(alpha: 0) ?? c
+            ]
+            if animated { animateColors(blob, to: set) }
+            blob.colors = set
         }
     }
 
-    /// v2.6.1 — 물결 왜곡 전용 얇은 레이어.
-    /// - 배경을 `viewSize × rippleRenderScale`(0.5×) 크기로 그린 뒤 그 레이어에만 `layerEffect`를 건다.
-    /// - 30fps TimelineView(1/60 → 1/30)로 셰이더·발행 빈도를 절반으로.
-    /// - 셰이더의 좌표·상수(pt 기준)는 `renderScale`을 곱해 맞춰 시각적 크기·파장은 1:1 그대로다.
-    private var rippleStage: some View {
+    private func animateColors(_ layer: CAGradientLayer, to newColors: [CGColor]) {
+        guard let old = layer.colors as? [CGColor], old.count == newColors.count else { return }
+        let anim = CABasicAnimation(keyPath: "colors")
+        anim.fromValue = old
+        anim.toValue = newColors
+        anim.duration = LiveLyricsWallpaperModel.meshColorFadeDuration
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(anim, forKey: "paletteFade")
+    }
+
+    private func syncGeometryIfNeeded() {
+        let size = bounds.size
+        guard size.width > 1, size.height > 1, size != geometrySize else { return }
+        geometrySize = size
+        let maxSide = max(size.width, size.height)
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        meshBaseLayer.frame = CGRect(origin: .zero, size: size)
+        for (i, blob) in meshBlobLayers.enumerated() {
+            let r = maxSide * FluidMeshPalette.radiusScale[i]
+            blob.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
+            blob.position = center
+        }
+        imageLayer.bounds = CGRect(origin: .zero, size: size)
+        imageLayer.position = center
+        CATransaction.commit()
+        installMeshAnimations(center: center, size: size)
+        installImageAnimations()
+        if let host = rippleHost { host.frame = bounds }
+    }
+
+    private func installMeshAnimations(center: CGPoint, size: CGSize) {
+        let angular = FluidMeshClock.angularSpeed
+        for (i, blob) in meshBlobLayers.enumerated() {
+            let rx = max(1, size.width * FluidMeshPalette.orbitX[i])
+            let ry = max(1, size.height * FluidMeshPalette.orbitY[i])
+            let rect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+            let orbit = CAKeyframeAnimation(keyPath: "position")
+            orbit.path = CGPath(ellipseIn: rect, transform: nil)
+            orbit.calculationMode = .paced
+            orbit.duration = (2.0 * Double.pi) / (angular * max(0.05, abs(FluidMeshPalette.speed[i])))
+            orbit.repeatCount = .infinity
+            orbit.timingFunction = CAMediaTimingFunction(name: .linear)
+            orbit.isRemovedOnCompletion = false
+            if FluidMeshPalette.speed[i] < 0 {
+                // 반대 방향 공전 — 애니메이션 로컬 시간을 뒤로 흐르게 한다.
+                orbit.speed = -1
+                orbit.timeOffset = orbit.duration
+            }
+            blob.add(orbit, forKey: "orbit")
+
+            let breathe = CABasicAnimation(keyPath: "transform.scale")
+            breathe.fromValue = 1.0
+            breathe.toValue = 1.10
+            breathe.duration = 7.0
+            breathe.autoreverses = true
+            breathe.repeatCount = .infinity
+            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            breathe.isRemovedOnCompletion = false
+            blob.add(breathe, forKey: "breathe")
+        }
+    }
+
+    private func installImageAnimations() {
+        // 회전 ±1.1° — 원래 sin(t·0.34)·1.1° → 왕복 반주기 π/0.34 ≈ 9.24초
+        let angle = CGFloat(1.1 * Double.pi / 180.0)
+        let rotate = CABasicAnimation(keyPath: "transform.rotation.z")
+        rotate.fromValue = -angle
+        rotate.toValue = angle
+        rotate.duration = Double.pi / 0.34
+        rotate.autoreverses = true
+        rotate.repeatCount = .infinity
+        rotate.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        rotate.isRemovedOnCompletion = false
+        imageLayer.add(rotate, forKey: "breathRotate")
+        // 스케일 1.085 ± 0.020 — 왕복 반주기 π/0.47 ≈ 6.68초
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1.085 - 0.020
+        scale.toValue = 1.085 + 0.020
+        scale.duration = Double.pi / 0.47
+        scale.autoreverses = true
+        scale.repeatCount = .infinity
+        scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        scale.isRemovedOnCompletion = false
+        imageLayer.add(scale, forKey: "breathScale")
+    }
+
+    /// 배경 모션 또는 파문 오버레이가 살아 있을 때만 레이어 트리를 돌린다.
+    /// 멈출 때는 `speed = 0`으로 그 자리에 정확히 0 fps, 다시 켜면 멈춘 지점에서 끊김 없이 이어 간다(위상 순간이동 없음).
+    private func syncRunningState() {
+        let shouldRun = backdropAnimating || rippleOverlayActive
+        guard runningState != shouldRun, let root = layer else { return }
+        runningState = shouldRun
+        let now = CACurrentMediaTime()
+        if shouldRun {
+            let pausedTime = root.timeOffset
+            root.speed = 1.0
+            root.timeOffset = 0.0
+            root.beginTime = 0.0
+            let sincePause = root.convertTime(now, from: nil) - pausedTime
+            root.beginTime = now - sincePause
+        } else {
+            let pausedTime = root.convertTime(now, from: nil)
+            root.speed = 0.0
+            root.timeOffset = pausedTime
+        }
+    }
+
+    // MARK: - 파문 왜곡 오버레이 (파문이 살아 있는 동안에만)
+
+    func updateRipple(active: Bool, model: LiveLyricsWallpaperModel, ripples: LiveWallpaperRippleModel,
+                      albumFrame: CGRect, viewSize: CGSize) {
+        if active {
+            if let host = rippleHost {
+                if albumFrame != rippleAlbumFrame || viewSize != rippleViewSize {
+                    rippleAlbumFrame = albumFrame
+                    rippleViewSize = viewSize
+                    host.rootView = AmbientRippleStage(model: model, ripples: ripples,
+                                                       albumFrame: albumFrame, viewSize: viewSize)
+                }
+                if host.frame != bounds { host.frame = bounds }
+            } else {
+                let host = NSHostingView(rootView: AmbientRippleStage(model: model, ripples: ripples,
+                                                                      albumFrame: albumFrame, viewSize: viewSize))
+                host.frame = bounds
+                host.autoresizingMask = [.width, .height]
+                host.wantsLayer = true
+                addSubview(host)
+                // AppKit 서브뷰 레이어가 배경 서브레이어들 위에 확실히 오도록.
+                host.layer?.zPosition = 10
+                rippleHost = host
+                rippleAlbumFrame = albumFrame
+                rippleViewSize = viewSize
+            }
+            rippleOverlayActive = true
+        } else if rippleHost != nil {
+            rippleHost?.removeFromSuperview()
+            rippleHost = nil
+            rippleOverlayActive = false
+        }
+        syncRunningState()
+    }
+}
+
+/// v2.6.4 — 파문 왜곡(`layerEffect`) 스테이지. 파문이 살아 있는 동안에만 `NSHostingView`로 배경 위에 얹힌다.
+/// 낮은 해상도(0.24×)·20fps로만 돌고, 파문이 없으면 이 뷰 자체가 계층에서 빠진다(0 fps).
+private struct AmbientRippleStage: View {
+    @ObservedObject var model: LiveLyricsWallpaperModel
+    @ObservedObject var ripples: LiveWallpaperRippleModel
+    let albumFrame: CGRect
+    let viewSize: CGSize
+
+    private var motionAnimating: Bool {
+        model.motionEnabled && model.isPlaying && !model.occluded
+    }
+
+    var body: some View {
         let rs = Self.rippleRenderScale
         let low = CGSize(width: max(1, viewSize.width * rs), height: max(1, viewSize.height * rs))
-        return TimelineView(.animation(minimumInterval: Self.rippleFrameInterval, paused: false)) { timeline in
+        TimelineView(.animation(minimumInterval: Self.rippleFrameInterval, paused: false)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             if !model.occluded, !ripples.drops.isEmpty,
                let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
-                                                          viewSize: viewSize, albumFrame: albumFrame,
-                                                          tint: model.rippleTintRGB,
-                                                          strength: model.rippleStrength,
-                                                          renderScale: rs) {
-                ambientBase(size: low)
+                                                         viewSize: viewSize, albumFrame: albumFrame,
+                                                         tint: model.rippleTintRGB,
+                                                         strength: model.rippleStrength,
+                                                         renderScale: rs) {
+                rippleCanvasBase(size: low)
                     .frame(width: low.width, height: low.height)
                     .layerEffect(shader, maxSampleOffset: WaterRippleShader.scaledMaxSampleOffset(renderScale: rs), isEnabled: true)
                     .scaleEffect(1.0 / rs, anchor: .center)
                     .frame(width: viewSize.width, height: viewSize.height)
                     .clipped()
             } else {
-                ambientBase(size: viewSize)
+                rippleCanvasBase(size: viewSize)
             }
         }
+        .frame(width: viewSize.width, height: viewSize.height)
     }
 
-    /// 현재 설정된 배경 스타일 그대로(크기만 받아서 그린다).
-    @ViewBuilder private func ambientBase(size: CGSize) -> some View {
+    /// 파문 왜곡(`layerEffect`)은 SwiftUI가 그린 레이어만 샘플할 수 있어, 이 스테이지 안에서만
+    /// 낮은 해상도의 SwiftUI 메시/표지 캔버스를 쓴다 — 화면의 0.24 × 0.30 ≈ 7% 픽셀이라 CPU 부담이 거의 없다.
+    @ViewBuilder private func rippleCanvasBase(size: CGSize) -> some View {
         if model.backgroundStyle == .fluidMesh {
             FluidMeshBackground(colors: model.meshColors,
-                                 previousColors: model.meshColorsPrevious,
-                                 fadeStart: model.meshColorFadeStart,
-                                 fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                 clock: model.meshClock,
-                                 size: size, animating: motionAnimating,
-                                 richness: model.meshRichness)
+                                previousColors: model.meshColorsPrevious,
+                                fadeStart: model.meshColorFadeStart,
+                                fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                clock: model.meshClock,
+                                size: size, animating: motionAnimating,
+                                richness: model.meshRichness)
         } else if let bg = model.ambientImage {
             BreathingAmbientImage(image: bg, clock: model.breathClock,
                                   size: size, animating: motionAnimating)
         } else {
-            // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
             FluidMeshBackground(colors: model.meshColors,
-                                 previousColors: model.meshColorsPrevious,
-                                 fadeStart: model.meshColorFadeStart,
-                                 fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                 clock: model.meshClock,
-                                 size: size, animating: motionAnimating,
-                                 richness: model.meshRichness)
+                                previousColors: model.meshColorsPrevious,
+                                fadeStart: model.meshColorFadeStart,
+                                fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                clock: model.meshClock,
+                                size: size, animating: motionAnimating,
+                                richness: model.meshRichness)
         }
     }
 
-    // MARK: - v2.6.1 프레임 드랍 상수
-    /// 물결 왜곡 레이어의 렌더링 배율 — 0.5× (프래그먼트 셰이더 4× 절감, 업스케일은 GPU 바이쿨리어).
-    static let rippleRenderScale: CGFloat = 0.5
-    /// 물결 왜곡 프레임 간격 — 30fps.
-    static let rippleFrameInterval: Double = 1.0 / 30.0
+    // MARK: - v2.6.4 파문 왜곡 상수
+    /// 물결 왜곡 레이어의 렌더링 배율 — 0.24× (v2.6.1 0.5× → 0.24×: 셰이더 픽셀 약 4.3× 절감, 업스케일은 GPU 바이쿨리어).
+    static let rippleRenderScale: CGFloat = 0.24
+    /// 물결 왜곡 프레임 간격 — 20fps (v2.6.1 30fps → 20fps).
+    static let rippleFrameInterval: Double = 1.0 / 20.0
 }
 
-/// v2.4.4 — 정적 블러 앨범 표지 배경에 아주 느린 회전(±1.1°)과 스케일 호흡(1.065…1.105)을 더한다.
-/// - `움직임 ON`이면 정지 사진처럼 얼어붙어 보이지 않고 은은하게 살아 숨 쉰다.
-/// - 회전해도 화면 가장자리가 드러나지 않도록 최소 스케일 1.065 이상을 유지한다.
-/// - `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가 VSync 60fps로 구동하고,
-///   가려짐 · 일시정지 · 움직임 OFF면 paused(0 fps)로 그 자리에 멈춘다.
-private struct BreathingAmbientImage: View {
-    let image: NSImage
-    let clock: AmbientBreathClock
-    let size: CGSize
-    let animating: Bool
+// MARK: - v2.6.4 흐르는 색 메시 팔레트 (CoreAnimation 배경 · Canvas 파문 스테이지 공용)
 
-    var body: some View {
-        // v2.6.0 — 아주 느린 호흡이므로 30fps면 충분하다 (GPU·배터리 부담 감소).
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animating)) { timeline in
-            let t = clock.elapsed(at: timeline.date.timeIntervalSinceReferenceDate)
-            let angle = sin(t * 0.34) * 1.1
-            let scale = CGFloat(1.085 + 0.020 * sin(t * 0.47 + 0.9))
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size.width, height: size.height)
-                .scaleEffect(scale)
-                .rotationEffect(.degrees(angle))
-                .clipped()
-        }
-    }
-}
-
-/// v2.5.5 — 앨범 표지에서 뽑은 색(보라·회색 포함)이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**.
-/// - **8개의 작고 진한 보석 방울**: 깊은 바탕 3개(`normal`) + 빛나는 강조 5개(`screen` / `plusLighter`).
-///   예전에는 큰 `0.57~0.66` 블롭 5개가 모두 `normal` 알파로 서로 위에 덧칠해져 뒤의 블롭이 앞을 덮어 버렸다.
-///   이제 Canvas의 **진짜 블렌드 모드**로 색이 섞이고 빛난다(반지름 0.31…0.48 · 알파 0.62…0.78).
-/// - **v2.5.5 채도 부스트는 색이 있는 색에만**: `s ≥ 0.16` 인 색은 채도 ×1.34, 회색·실버·차콜·크림 같은
-///   중성색(`s < 0.16`)은 채도를 지켜 미스트 실버그레이로 빛난다(보라로 물들지 않음). 밝기 바닥은 0.22.
-/// - **v2.5.5 `meshRichness`**: `album`(기본)은 표지에서 뽑은 색 그대로, `aurora`는 앨범의 지배 색상(H)에서
-///   아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색을 합성해 단색·두 색 표지도 여러 빛깔의 오로라 띠로 피어난다.
-/// - v2.4.4: `TimelineView(.animation(minimumInterval: 1/60, paused: !animating))`가 매 VSync 프레임
-///   `FluidMeshClock.phase(at:)`를 진행시킨다 — 120Hz ProMotion에서 정확히 2:1(60fps). 멈춰 있으면 0 fps.
-private struct FluidMeshBackground: View {
-    let colors: [Color]
-    /// v2.6.0 — 팔레트 크로스페이드: 이전 색 · 시작 시각 · 길이(초, 0.9s easeInOut).
-    var previousColors: [Color] = []
-    var fadeStart: Date = .distantPast
-    var fadeDuration: Double = 0.9
-    let clock: FluidMeshClock
-    let size: CGSize
-    let animating: Bool
-    /// v2.5.5 — 색감 모드 (앨범 색 다채롭게 / 오로라·보색 확장).
-    var richness: WallpaperMeshRichness = .album
-
-    /// v2.6.0 — 내부 렌더링 해상도 배율 (0.45~0.5×) — GPU 비용을 4분의 1로.
-    /// v2.6.1 — 0.5× → **0.35×**: 부드러운 색 메시는 GPU 바이쿨리어 업스케일과 거의 구분되지 않으면서 픽셀 부담이 2× 더 줄어든다.
-    static let renderScale: CGFloat = 0.35
-    /// v2.6.0 — 느리게 떠다니는 방울은 30fps면 60fps와 구분되지 않는다 (GPU 부담 절반).
-    /// v2.6.1 — **24fps**: 아주 느리게 흐르는 그라데이션엔 충분하고 WindowServer를 120Hz로 지키기에 더 가볍다.
-    static let frameInterval: Double = 1.0 / 24.0
-
-    // v2.5.5 — 8개의 작고 진한 보석 방울: 0…2 = 깊은 바탕(anchor, normal) · 3…7 = 빛나는 강조(accent, screen/plusLighter)
-    private static let blobCount = 8
-    private static let orbitX: [CGFloat] = [0.34, 0.40, 0.36, 0.44, 0.41, 0.38, 0.43, 0.37]
-    private static let orbitY: [CGFloat] = [0.27, 0.33, 0.34, 0.30, 0.35, 0.31, 0.26, 0.36]
-    private static let speed: [Double] = [0.92, -0.74, 0.58, -0.84, 0.68, -0.62, 0.78, -0.70]
-    private static let radiusScale: [CGFloat] = [0.48, 0.44, 0.40, 0.36, 0.34, 0.33, 0.32, 0.31]
-    private static let alpha: [Double] = [0.78, 0.74, 0.70, 0.70, 0.68, 0.66, 0.64, 0.62]
-    /// v2.6.0 — "부담스럽기도 하고…" 수정: `.plusLighter` · `.screen` 가산 블렌드는 밝은 네온 핫스팟을 만들어
-    /// 눈부셨다 → **전부 부드러운 `.normal`**(벨벳처럼 겹쳐 섞임)으로 바꿨다 — 번쩍임·네온 핫스팟 없음.
-    private static let blend: [GraphicsContext.BlendMode] = [.normal, .normal, .normal, .normal, .normal, .normal, .normal, .normal]
-    /// v2.5.5 — 색 메시 전용 채도 부스트(×1.34 — 색이 있는 색에만 적용).
-    private static let saturationBoost: CGFloat = 1.34
-    /// v2.5.5 — 이 채도 미만은 중성색(회색·실버·차콜·크림)으로 보고 채도를 부풀리지 않는다.
-    private static let neutralSaturationThreshold: CGFloat = 0.16
-    /// v2.5.5 — 밝기 바닥(어두운 파랑·보라도 또렷하게 빛나도록).
-    private static let brightnessFloor: CGFloat = 0.22
-    /// v2.5.5 — 오로라 모드 합성 각도(도): 아날로그 ±28°, 삼각·보색 +110° / −70°.
-    private static let auroraAnalogous: [Double] = [28, -28, 110, -70]
+/// 앨범 표지에서 뽑은 색(보라·회색 포함)으로 8개의 보석 방울 색을 만든다.
+/// - **8개의 작고 진한 보석 방울**: 깊은 바탕 3개(anchor) + 빛나는 강조 5개(accent).
+/// - **채도 부스트는 색이 있는 색에만**: `s ≥ 0.16` 인 색은 채도 ×1.34, 회색·실버·차콜·크림 같은 중성색은
+///   채도를 지켜 미스트 실버그레이로 빛난다. 밝기 바닥은 0.22.
+/// - `aurora` 모드는 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색을 합성한다.
+enum FluidMeshPalette {
+    static let blobCount = 8
+    static let orbitX: [CGFloat] = [0.34, 0.40, 0.36, 0.44, 0.41, 0.38, 0.43, 0.37]
+    static let orbitY: [CGFloat] = [0.27, 0.33, 0.34, 0.30, 0.35, 0.31, 0.26, 0.36]
+    static let speed: [Double] = [0.92, -0.74, 0.58, -0.84, 0.68, -0.62, 0.78, -0.70]
+    static let radiusScale: [CGFloat] = [0.48, 0.44, 0.40, 0.36, 0.34, 0.33, 0.32, 0.31]
+    static let alpha: [Double] = [0.78, 0.74, 0.70, 0.70, 0.68, 0.66, 0.64, 0.62]
+    /// 색 메시 전용 채도 부스트(×1.34 — 색이 있는 색에만 적용).
+    static let saturationBoost: CGFloat = 1.34
+    /// 이 채도 미만은 중성색(회색·실버·차콜·크림)으로 보고 채도를 부풀리지 않는다.
+    static let neutralSaturationThreshold: CGFloat = 0.16
+    /// 밝기 바닥(어두운 파랑·보라도 또렷하게 빛나도록).
+    static let brightnessFloor: CGFloat = 0.22
+    /// 오로라 모드 합성 각도(도): 아날로그 ±28°, 삼각·보색 +110° / −70°.
+    static let auroraAnalogous: [Double] = [28, -28, 110, -70]
 
     /// 표지에서 뽑은 원본 색(가공 전).
-    private func raw(_ index: Int, in source: [Color]) -> Color {
+    static func raw(_ index: Int, in source: [Color]) -> Color {
         guard !source.isEmpty else { return Color(hexValue: 0x2A2A44) }
         return source[index % source.count]
     }
 
     /// `Color`를 sRGB HSB로 바꿔 **색이 있는 색만** 채도를 올린다(×1.34).
-    /// - 중성색(`s < 0.16`)은 원래의 은은한 색조·낮은 채도를 그대로 두고 밝기만 최소 0.22로 올린다 —
-    ///   보라+회색 표지에서 회색이 보라로 물들지 않고 미스트 실버그레이로 빛난다.
-    private static func vivid(_ color: Color, brighten: CGFloat = 1.0) -> Color {
+    static func vivid(_ color: Color, brighten: CGFloat = 1.0) -> Color {
         guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return color }
         var h: CGFloat = 0
         var s: CGFloat = 0
@@ -1328,18 +1606,18 @@ private struct FluidMeshBackground: View {
     }
 
     /// 지금 모드의 8방울 색 팔레트 (앞 3개 = 바탕 anchor, 뒤 5개 = 강조 accent).
-    private func palette(for source: [Color]) -> [Color] {
-        let base: [Color] = (0..<5).map { Self.vivid(raw($0, in: source)) }
+    static func palette(for source: [Color], richness: WallpaperMeshRichness) -> [Color] {
+        let base: [Color] = (0..<5).map { vivid(raw($0, in: source)) }
         let anchors: [Color] = [base[0], base[1], base[2]]
         let accents: [Color]
         switch richness {
         case .album:
             accents = [
-                Self.vivid(raw(3, in: source), brighten: 1.10),
-                Self.vivid(raw(4, in: source), brighten: 1.10),
-                Self.vivid(raw(0, in: source), brighten: 1.14),
-                Self.vivid(raw(3, in: source), brighten: 1.16),
-                Self.vivid(raw(4, in: source), brighten: 1.16)
+                vivid(raw(3, in: source), brighten: 1.10),
+                vivid(raw(4, in: source), brighten: 1.10),
+                vivid(raw(0, in: source), brighten: 1.14),
+                vivid(raw(3, in: source), brighten: 1.16),
+                vivid(raw(4, in: source), brighten: 1.16)
             ]
         case .aurora:
             accents = auroraAccents(from: base, source: source)
@@ -1347,33 +1625,9 @@ private struct FluidMeshBackground: View {
         return anchors + accents
     }
 
-    /// v2.6.0 — 이전 팔레트 → 새 팔레트를 0.9초 easeInOut(smoothstep)으로 색 보간한다.
-    /// 교체 직후가 아니면(평소) 새 팔레트를 그대로 돌려준다.
-    private func blendedPalette(at now: Double) -> [Color] {
-        let target = palette(for: colors)
-        guard fadeDuration > 0.01, !previousColors.isEmpty, previousColors != colors else { return target }
-        let elapsed = now - fadeStart.timeIntervalSinceReferenceDate
-        guard elapsed >= 0, elapsed < fadeDuration else { return target }
-        let t = min(1.0, max(0.0, elapsed / fadeDuration))
-        let eased = t * t * (3.0 - 2.0 * t)   // easeInOut
-        let from = palette(for: previousColors)
-        return zip(from, target).map { Self.mixColor($0, $1, eased) }
-    }
-
-    /// 두 `Color`를 sRGB에서 성분별로 선형 보간한다.
-    private static func mixColor(_ a: Color, _ b: Color, _ t: Double) -> Color {
-        guard let na = NSColor(a).usingColorSpace(.sRGB), let nb = NSColor(b).usingColorSpace(.sRGB) else { return b }
-        let k = CGFloat(min(1.0, max(0.0, t)))
-        return Color(.sRGB,
-                     red: Double(na.redComponent + (nb.redComponent - na.redComponent) * k),
-                     green: Double(na.greenComponent + (nb.greenComponent - na.greenComponent) * k),
-                     blue: Double(na.blueComponent + (nb.blueComponent - na.blueComponent) * k),
-                     opacity: Double(na.alphaComponent + (nb.alphaComponent - na.alphaComponent) * k))
-    }
-
-    /// v2.5.5 — 오로라 모드: 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색 4개를
+    /// 오로라 모드: 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색 4개를
     /// 합성하고, 남는 1자리에는 앨범 색(4번째)을 밝혀 넣는다. 회색뿐인 표지도 기본 보라로 폴백해 피어난다.
-    private func auroraAccents(from base: [Color], source: [Color]) -> [Color] {
+    static func auroraAccents(from base: [Color], source: [Color]) -> [Color] {
         var best: (h: CGFloat, s: CGFloat, b: CGFloat) = (0.72, 0.72, 0.86)
         var bestScore: CGFloat = -1
         for c in base {
@@ -1383,7 +1637,7 @@ private struct FluidMeshBackground: View {
             var b: CGFloat = 0
             var a: CGFloat = 0
             rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-            if s < Self.neutralSaturationThreshold { continue }
+            if s < neutralSaturationThreshold { continue }
             let score = s * b
             if score > bestScore { bestScore = score; best = (h, s, b) }
         }
@@ -1396,20 +1650,86 @@ private struct FluidMeshBackground: View {
             let hue = ((rawHue.truncatingRemainder(dividingBy: 1.0)) + 1.0).truncatingRemainder(dividingBy: 1.0)
             return Color(hue: Double(hue),
                          saturation: Double(min(1.0, dominantSat * satMul)),
-                         brightness: Double(min(1.0, max(Self.brightnessFloor, dominantBri * briMul))),
+                         brightness: Double(min(1.0, max(brightnessFloor, dominantBri * briMul))),
                          opacity: 1)
         }
         return [
-            ribbon(Self.auroraAnalogous[2], 0.95, 1.06),  // 삼각 +110°
-            ribbon(Self.auroraAnalogous[3], 0.95, 1.04),  // 삼각 −70° (보색 쪽)
-            ribbon(Self.auroraAnalogous[0], 1.00, 1.08),  // 아날로그 +28°
-            ribbon(Self.auroraAnalogous[1], 1.00, 1.04),  // 아날로그 −28°
-            Self.vivid(raw(3, in: source), brighten: 1.14)            // 앨범 색
+            ribbon(auroraAnalogous[2], 0.95, 1.06),  // 삼각 +110°
+            ribbon(auroraAnalogous[3], 0.95, 1.04),  // 삼각 −70° (보색 쪽)
+            ribbon(auroraAnalogous[0], 1.00, 1.08),  // 아날로그 +28°
+            ribbon(auroraAnalogous[1], 1.00, 1.04),  // 아날로그 −28°
+            vivid(raw(3, in: source), brighten: 1.14)            // 앨범 색
         ]
     }
 
+    /// 두 `Color`를 sRGB에서 성분별로 선형 보간한다.
+    static func mixColor(_ a: Color, _ b: Color, _ t: Double) -> Color {
+        guard let na = NSColor(a).usingColorSpace(.sRGB), let nb = NSColor(b).usingColorSpace(.sRGB) else { return b }
+        let k = CGFloat(min(1.0, max(0.0, t)))
+        return Color(.sRGB,
+                     red: Double(na.redComponent + (nb.redComponent - na.redComponent) * k),
+                     green: Double(na.greenComponent + (nb.greenComponent - na.greenComponent) * k),
+                     blue: Double(na.blueComponent + (nb.blueComponent - na.blueComponent) * k),
+                     opacity: Double(na.alphaComponent + (nb.alphaComponent - na.alphaComponent) * k))
+    }
+}
+
+/// v2.4.4 — 정적 블러 앨범 표지 배경에 아주 느린 회전(±1.1°)과 스케일 호흡(1.065…1.105)을 더한다.
+/// v2.6.4 — 평상시에는 CoreAnimation(`AmbientWallpaperHostNSView.imageLayer`)이 맡고,
+/// 이 SwiftUI 버전은 파문 왜곡(layerEffect) 스테이지 안에서만 쓰인다(낮은 해상도 · 20fps).
+private struct BreathingAmbientImage: View {
+    let image: NSImage
+    let clock: AmbientBreathClock
+    let size: CGSize
+    let animating: Bool
+
     var body: some View {
-        // v2.6.0 — 30fps TimelineView + 0.5× 내부 해상도 Canvas → GPU 바이쿨리어 업스케일.
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animating)) { timeline in
+            let t = clock.elapsed(at: timeline.date.timeIntervalSinceReferenceDate)
+            let angle = sin(t * 0.34) * 1.1
+            let scale = CGFloat(1.085 + 0.020 * sin(t * 0.47 + 0.9))
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(scale)
+                .rotationEffect(.degrees(angle))
+                .clipped()
+        }
+    }
+}
+
+/// v2.5.5 — 앨범 표지에서 뽑은 색이 화면 곳곳을 헤엄치며 뒤섞여 흐르는 **색 메시 배경**(SwiftUI Canvas 판).
+/// v2.6.4 — 평상시에는 CoreAnimation(`AmbientWallpaperHostNSView`)이 이 배경을 그리므로, 이 Canvas 판은
+/// 파문 왜곡(layerEffect) 스테이지 안에서만 낮은 해상도(0.30×)·20fps로 쓰인다.
+private struct FluidMeshBackground: View {
+    let colors: [Color]
+    var previousColors: [Color] = []
+    var fadeStart: Date = .distantPast
+    var fadeDuration: Double = 0.9
+    let clock: FluidMeshClock
+    let size: CGSize
+    let animating: Bool
+    var richness: WallpaperMeshRichness = .album
+
+    /// v2.6.4 — 내부 렌더링 해상도 배율 0.30× (파문 스테이지 0.24× 레이어 안 → 화면의 약 7% 픽셀).
+    static let renderScale: CGFloat = 0.30
+    /// v2.6.4 — 20fps.
+    static let frameInterval: Double = 1.0 / 20.0
+
+    /// 이전 팔레트 → 새 팔레트를 0.9초 easeInOut(smoothstep)으로 색 보간한다.
+    private func blendedPalette(at now: Double) -> [Color] {
+        let target = FluidMeshPalette.palette(for: colors, richness: richness)
+        guard fadeDuration > 0.01, !previousColors.isEmpty, previousColors != colors else { return target }
+        let elapsed = now - fadeStart.timeIntervalSinceReferenceDate
+        guard elapsed >= 0, elapsed < fadeDuration else { return target }
+        let t = min(1.0, max(0.0, elapsed / fadeDuration))
+        let eased = t * t * (3.0 - 2.0 * t)   // easeInOut
+        let from = FluidMeshPalette.palette(for: previousColors, richness: richness)
+        return zip(from, target).map { FluidMeshPalette.mixColor($0, $1, eased) }
+    }
+
+    var body: some View {
         TimelineView(.animation(minimumInterval: Self.frameInterval, paused: !animating)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let phase = clock.phase(at: now)
@@ -1424,23 +1744,23 @@ private struct FluidMeshBackground: View {
                     Gradient(colors: [blobs[1], blobs[2], blobs[0]]),
                     startPoint: .zero,
                     endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)))
-                // 2) 작고 진한 보석 방울 8개가 서로 다른 궤도·속도로 소용돌이치며 블렌드 모드로 진짜 섞이고 빛난다
+                // 2) 작고 진한 보석 방울 8개가 서로 다른 궤도·속도로 소용돌이치며 섞이고 빛난다
                 let maxSide = max(canvasSize.width, canvasSize.height)
-                for i in 0..<Self.blobCount {
+                for i in 0..<FluidMeshPalette.blobCount {
                     let c = blobs[i % blobs.count]
-                    let a = phase * Self.speed[i] + Double(i) * 1.37
-                    let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * Self.orbitX[i]
-                    let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * Self.orbitY[i]
+                    let a = phase * FluidMeshPalette.speed[i] + Double(i) * 1.37
+                    let cx = canvasSize.width * 0.5 + CGFloat(cos(a)) * canvasSize.width * FluidMeshPalette.orbitX[i]
+                    let cy = canvasSize.height * 0.5 + CGFloat(sin(a * 1.18 + Double(i) * 0.6)) * canvasSize.height * FluidMeshPalette.orbitY[i]
                     let breathe = 1.0 + 0.10 * sin(phase * 0.9 + Double(i) * 1.1)
-                    let radius = maxSide * Self.radiusScale[i] * CGFloat(breathe)
-                    let blobAlpha = Self.alpha[i]
+                    let radius = maxSide * FluidMeshPalette.radiusScale[i] * CGFloat(breathe)
+                    let blobAlpha = FluidMeshPalette.alpha[i]
                     let gradient = Gradient(stops: [
                         .init(color: c.opacity(blobAlpha), location: 0.0),
                         .init(color: c.opacity(blobAlpha * 0.86), location: 0.34),
                         .init(color: c.opacity(blobAlpha * 0.38), location: 0.68),
                         .init(color: c.opacity(0.0), location: 1.0)
                     ])
-                    context.blendMode = Self.blend[i]
+                    context.blendMode = .normal
                     context.fill(full, with: .radialGradient(gradient,
                                                              center: CGPoint(x: cx, y: cy),
                                                              startRadius: 0,
@@ -1449,7 +1769,7 @@ private struct FluidMeshBackground: View {
                 context.blendMode = .normal
             }
             .frame(width: low.width, height: low.height)
-            // 0.5×로 그린 Canvas를 GPU가 부드럽게(바이쿨리어) 2× 업스케일해 화면을 채운다.
+            // 0.30×로 그린 Canvas를 GPU가 부드럽게(바이쿨리어) 업스케일해 화면을 채운다.
             .scaleEffect(1.0 / Self.renderScale, anchor: .center)
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -1465,6 +1785,8 @@ private struct FluidMeshBackground: View {
 ///     단어 사이 쉼에서는 멈춰 있으며, 두 줄로 감긴 가사도 읽는 순서대로 음절별로 차오른다.
 /// - 단어 타임스탬프가 없는 줄은 깔끔한 흰색 텍스트(활성 줄만 은은한 글로우).
 /// - v2.6.1 — 잠금화면 풀배경(오른쪽 열) 가사에서도 같은 카리오케 채움을 쓰도록 파일 밖으로 공개한다.
+/// - v2.6.4 — Apple Music TTML `ttm:role="x-bg"` **배경 보컬**을 본줄 바로 아래에 Apple Music 스타일로 그린다:
+///   약 78% 크기 · 부드러운 투명도(활성 0.42 → 채워지면 0.72, 비활성 0.60) · 단어 타임스탬프가 있으면 카라오케 채움.
 struct LyricLineContent: View {
     let text: String
     let fontSize: CGFloat
@@ -1472,21 +1794,38 @@ struct LyricLineContent: View {
     let lineEnd: Double
     let isActive: Bool
     let playhead: LiveLyricPlayhead
+    /// v2.6.4 — 배경 보컬(x-bg) 텍스트(타임스탬프 없는 경우).
+    let bgText: String?
+    /// v2.6.4 — 배경 보컬(x-bg) 음절/단어 타임스탬프.
+    let bgWords: [LyricWord]?
 
     /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
     @State private var fills: [Double] = []
+    /// v2.6.4 — 배경 보컬 단어별 채움 진행률.
+    @State private var bgFills: [Double] = []
 
     init(text: String, fontSize: CGFloat, words: [LyricWord]?, lineEnd: Double,
-         isActive: Bool, playhead: LiveLyricPlayhead) {
+         isActive: Bool, playhead: LiveLyricPlayhead,
+         bgText: String? = nil, bgWords: [LyricWord]? = nil) {
         self.text = text
         self.fontSize = fontSize
         self.words = words
         self.lineEnd = lineEnd
         self.isActive = isActive
         self.playhead = playhead
+        self.bgText = bgText
+        self.bgWords = bgWords
     }
 
     private var hasKaraoke: Bool { !(words ?? []).isEmpty }
+    /// 배경 보컬 글자 크기 — 본줄의 약 78%.
+    private var bgFontSize: CGFloat { max(11, fontSize * 0.78) }
+    private var bgPlainText: String { (bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var bgWordList: [LyricWord]? {
+        if let w = bgWords, !w.isEmpty { return w }
+        return nil
+    }
+    private var hasBackingVocals: Bool { bgWordList != nil || !bgPlainText.isEmpty }
 
     /// 시작은 빠르게, 끝은 부드럽게 — 20fps 재생 헤드에서도 매끈하게 차오른다.
     private static func eased(_ p: Double) -> Double {
@@ -1495,7 +1834,7 @@ struct LyricLineContent: View {
     }
 
     /// 단어별 실제 구간으로 채움 진행률을 계산한다.
-    /// - `word.end`(Apple Music TTML 원본 종료 시각)가 있으면 그 구간 전체를 쓴다 — 길게 끄는 음은 천천히,
+    /// - `word.end`(Apple Music TTML 원본 종료 시각)이 있으면 그 구간 전체를 쓴다 — 길게 끄는 음은 천천히,
     ///   짧은 음절은 빠르게, 단어 사이 공백(쉼)에서는 멈춰 있다.
     /// - Enhanced LRC처럼 end가 없으면 다음 단어 시작(마지막 단어는 줄 끝, 최대 0.9초)까지를 구간으로 쓴다.
     private func computeFills(at t: Double, words: [LyricWord]) -> [Double] {
@@ -1517,39 +1856,61 @@ struct LyricLineContent: View {
     }
 
     var body: some View {
-        Group {
-            if let words, !words.isEmpty {
-                karaokeText(words: words)
-            } else {
-                Text(text)
-                    .font(.system(size: fontSize, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(2)
-                    .lineSpacing(fontSize * 0.06)
-                    .multilineTextAlignment(.leading)
-                    .minimumScaleFactor(0.82)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
-                            radius: isActive ? 9 : 0)
+        VStack(alignment: .leading, spacing: hasBackingVocals ? bgFontSize * 0.16 : 0) {
+            Group {
+                if let words, !words.isEmpty {
+                    karaokeText(words: words)
+                } else {
+                    Text(text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(2)
+                        .lineSpacing(fontSize * 0.06)
+                        .multilineTextAlignment(.leading)
+                        .minimumScaleFactor(0.82)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .shadow(color: isActive ? Color.white.opacity(0.32) : Color.clear,
+                                radius: isActive ? 9 : 0)
+                }
+            }
+            if hasBackingVocals {
+                backingVocalLine
+                    .animation(.easeInOut(duration: 0.28), value: isActive)
             }
         }
         .onReceive(playhead.$position) { t in
-            guard isActive, let words, !words.isEmpty else { return }
-            let next = computeFills(at: t, words: words)
-            if next != fills { fills = next }
+            if isActive, let words, !words.isEmpty {
+                let next = computeFills(at: t, words: words)
+                if next != fills { fills = next }
+            }
+            if isActive, let bwords = bgWordList {
+                let next = computeFills(at: t, words: bwords)
+                if next != bgFills { bgFills = next }
+            }
         }
         .onChange(of: isActive) { _, active in
-            guard let words, !words.isEmpty else { return }
-            if active {
-                fills = computeFills(at: playhead.position, words: words)
-            } else if !fills.isEmpty {
-                fills = []
+            if let words, !words.isEmpty {
+                if active {
+                    fills = computeFills(at: playhead.position, words: words)
+                } else if !fills.isEmpty {
+                    fills = []
+                }
+            }
+            if let bwords = bgWordList {
+                if active {
+                    bgFills = computeFills(at: playhead.position, words: bwords)
+                } else if !bgFills.isEmpty {
+                    bgFills = []
+                }
             }
         }
         .onAppear {
             if isActive, let words, !words.isEmpty {
                 fills = computeFills(at: playhead.position, words: words)
+            }
+            if isActive, let bwords = bgWordList {
+                bgFills = computeFills(at: playhead.position, words: bwords)
             }
         }
     }
@@ -1574,5 +1935,43 @@ struct LyricLineContent: View {
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .shadow(color: isActive ? Color.white.opacity(0.22) : Color.clear, radius: isActive ? 8 : 0)
+    }
+
+    // MARK: - v2.6.4 배경 보컬 (Apple Music 스타일 · 본줄 아래 작은 글씨)
+
+    @ViewBuilder private var backingVocalLine: some View {
+        if let bwords = bgWordList {
+            bgKaraokeText(words: bwords)
+        } else {
+            Text(bgPlainText)
+                .font(.system(size: bgFontSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(isActive ? 0.66 : 0.54))
+                .lineLimit(2)
+                .lineSpacing(bgFontSize * 0.06)
+                .multilineTextAlignment(.leading)
+                .minimumScaleFactor(0.82)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func bgKaraokeText(words: [LyricWord]) -> some View {
+        let activeFills: [Double] = isActive
+            ? (bgFills.count == words.count ? bgFills : computeFills(at: playhead.position, words: words))
+            : []
+        var combined = Text("")
+        for (i, word) in words.enumerated() {
+            let p = i < activeFills.count ? activeFills[i] : 1.0
+            let opacity = isActive ? (0.42 + 0.30 * p) : 0.60
+            combined = combined + Text(word.text).foregroundStyle(Color.white.opacity(opacity))
+        }
+        return combined
+            .font(.system(size: bgFontSize, weight: .semibold))
+            .lineLimit(2)
+            .lineSpacing(bgFontSize * 0.06)
+            .multilineTextAlignment(.leading)
+            .minimumScaleFactor(0.82)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

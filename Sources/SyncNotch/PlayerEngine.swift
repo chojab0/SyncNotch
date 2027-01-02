@@ -2,6 +2,16 @@ import Foundation
 import AppKit
 import QuartzCore
 
+/// v2.6.4 — **20fps 재생 위치 전용 클럭**.
+/// 기존에는 `position` · `lyricPosition`이 `PlayerEngine`의 `@Published`라서 20Hz 틱마다
+/// `PlayerEngine`을 구독하는 모든 뷰(노치 루트·펼친 카드·설정 창 등)가 통째로 다시 계산됐다.
+/// 이제 위치는 이 작은 객체만 발행하고, 카라오케 와이프·진행 막대처럼 **위치가 실제로 필요한 뷰만** 구독한다.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var position: Double = 0
+    @Published var lyricPosition: Double = 0
+}
+
 /// Apple Music 재생 상태·가사·앨범 아트를 한곳에서 관리한다.
 /// - 1초 폴링 + `com.apple.Music.playerInfo` 분산 알림으로 즉시 갱신
 /// - 20fps 로컬 타임라인 보간으로 가사가 끊기지 않게
@@ -9,7 +19,9 @@ import QuartzCore
 final class PlayerEngine: ObservableObject {
 
     @Published private(set) var snapshot = MusicSnapshot()
-    @Published private(set) var position: Double = 0
+    /// v2.6.4 — 20fps 위치는 `clock`이 발행한다(PlayerEngine.objectWillChange 20Hz 폭주 제거).
+    let clock = PlaybackClock()
+    var position: Double { clock.position }
     @Published private(set) var artwork: NSImage?
     @Published private(set) var albumPalette: NotchPalette = .defaultPalette
     /// v2.4.0: 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 — 표지에서 대표색·위·아래·왼·오른쪽 색을 뽑는다.
@@ -20,7 +32,7 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var lyricsFailed = false
     @Published private(set) var currentLineIndex: Int? = nil
     /// 가사 싱크용 재생 위치(초) — `position + lyricsOffsetSeconds`. 가사 줄 판정·단어 강조·라이브 가사가 모두 이 값을 쓴다.
-    @Published private(set) var lyricPosition: Double = 0
+    var lyricPosition: Double { clock.lyricPosition }
     /// 가사 싱크 미세 조정(초) — 기본 0.0. 사용자가 설정에서 조정할 때만 바뀐다.
     private(set) var lyricsOffsetSeconds: Double = 0
     /// 접힌 노치 아래 1줄 가사 바에 표시할 텍스트 (""이면 숨김).
@@ -127,6 +139,8 @@ final class PlayerEngine: ObservableObject {
                 self?.tick()
             }
         }
+        // v2.6.4 — 톨러런스로 시스템 타이머 병합을 허용(깨움 절감, 가사 타이밍 오차 ±5ms).
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
         lastTickTime = CACurrentMediaTime()
@@ -230,9 +244,9 @@ final class PlayerEngine: ObservableObject {
     /// 재생 위치와 가사 싱크 위치(position + 오프셋)를 함께 발행한다.
     private func publishPosition(_ value: Double) {
         let clamped = max(0, value)
-        if abs(clamped - position) > 0.0001 { position = clamped }
+        if abs(clamped - clock.position) > 0.0001 { clock.position = clamped }
         let lyric = clamped + lyricsOffsetSeconds
-        if abs(lyric - lyricPosition) > 0.0001 { lyricPosition = lyric }
+        if abs(lyric - clock.lyricPosition) > 0.0001 { clock.lyricPosition = lyric }
     }
 
     private func clearTrack() {
@@ -248,7 +262,7 @@ final class PlayerEngine: ObservableObject {
         albumPalette = .defaultPalette
         albumMesh = .fallback
         currentLineIndex = nil
-        lyricPosition = 0
+        if clock.lyricPosition != 0 { clock.lyricPosition = 0 }
         publishBar()
     }
 
@@ -267,7 +281,8 @@ final class PlayerEngine: ObservableObject {
         lyricsFailed = false
         lyricsLoading = true
         currentLineIndex = nil
-        lyricPosition = max(0, snap.position) + lyricsOffsetSeconds
+        let newLyric = max(0, snap.position) + lyricsOffsetSeconds
+        if abs(newLyric - clock.lyricPosition) > 0.0001 { clock.lyricPosition = newLyric }
         artwork = nil
         albumPalette = .defaultPalette
         albumMesh = .fallback
@@ -412,7 +427,7 @@ final class PlayerEngine: ObservableObject {
         let clamped = max(-3.0, min(3.0, seconds))
         guard abs(clamped - lyricsOffsetSeconds) > 0.0001 else { return }
         lyricsOffsetSeconds = clamped
-        lyricPosition = position + clamped
+        clock.lyricPosition = clock.position + clamped
         updateCurrentLine()
     }
 

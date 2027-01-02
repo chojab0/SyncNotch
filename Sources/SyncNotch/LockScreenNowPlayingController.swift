@@ -285,7 +285,7 @@ final class LockScreenNowPlayingController: ObservableObject {
         p.isExcludedFromWindowsMenu = true
         p.level = Self.lockLevel
         p.collectionBehavior = Self.behavior
-        let root = LockScreenNowPlayingView(controller: self, settings: settings, engine: engine, spectrum: spectrum, system: system)
+        let root = LockScreenNowPlayingView(controller: self, settings: settings, engine: engine, spectrum: spectrum, system: system, clock: engine.clock)
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: NSSize(width: LockCardLayout.windowWidth, height: LockCardLayout.windowHeight))
         host.autoresizingMask = [.width, .height]
@@ -612,13 +612,13 @@ final class LockScreenNowPlayingController: ObservableObject {
         engine.$lyricsLoading.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
         engine.$currentLineIndex.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
         // 20fps 진행 위치는 진행 막대 모델에만, 카라오케 재생 헤드는 활성 가사 줄에만 흘려보낸다.
-        engine.$position.receive(on: RunLoop.main).sink { [weak self, weak model] pos in
+        engine.clock.$position.receive(on: RunLoop.main).sink { [weak self, weak model] pos in
             Task { @MainActor in
                 guard let self = self, let model = model, let engine = self.engine else { return }
                 self.applyFullArtProgress(model, position: pos, duration: engine.snapshot.duration)
             }
         }.store(in: &fullArtCancellables)
-        engine.$lyricPosition.receive(on: RunLoop.main).sink { [weak model] pos in
+        engine.clock.$lyricPosition.receive(on: RunLoop.main).sink { [weak model] pos in
             Task { @MainActor in
                 guard let model = model else { return }
                 if abs(model.playhead.position - pos) > 0.0001 { model.playhead.position = pos }

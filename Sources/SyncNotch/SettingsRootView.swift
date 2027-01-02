@@ -79,7 +79,8 @@ struct SettingsRootView: View {
     @ObservedObject var locks: LockScreenManager
     @ObservedObject var login: LaunchAtLoginManager
     @ObservedObject var keyboardClean: KeyboardCleanController
-    @ObservedObject var spectrum: SpectrumEngine
+    /// v2.6.4 — 설정 루트는 스펙트럼을 자식에게 전달만 하므로 관찰하지 않는다(20Hz 전체 재계산 방지).
+    let spectrum: SpectrumEngine
     @ObservedObject var wallpaper: WallpaperSyncController
     @ObservedObject var liveWallpaper: LiveLyricsWallpaperController
     @ObservedObject var notch: NotchController

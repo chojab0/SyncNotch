@@ -3,6 +3,7 @@ import AVFoundation
 import Accelerate
 import ScreenCaptureKit
 import CoreMedia
+import QuartzCore
 
 /// ScreenCaptureKit의 오디오 전용 SCStream으로 시스템 소리를 받아 6밴드 스펙트럼으로 바꾼다.
 /// — "실시간 시스템 오디오 반응"을 켰을 때만 start()가 호출되며, 그때 macOS가 권한을 묻는다.
@@ -24,6 +25,16 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
     private var fftSetup: FFTSetup?
     private var window: [Float] = []
     private var pending: [Float] = []
+    // v2.6.4 — FFT 작업 버퍼 재사용(호출마다 배열 4개 할당 → 0회) · FFT 연산 20Hz 상한.
+    private var fftWindowed: [Float] = []
+    private var fftReal: [Float] = []
+    private var fftImag: [Float] = []
+    private var fftMags: [Float] = []
+    private var lastFFTTime: CFTimeInterval = 0
+    private static let minFFTInterval: CFTimeInterval = 1.0 / 20.0
+    // v2.6.4 — 재생 중이 아니거나 잠금·잠자기·화면 숨김 상태면 오디오 버퍼를 즉시 버린다(FFT 0회).
+    private var processingActive = false
+    private let activeLock = NSLock()
     /// 밴드별 비대칭 스무딩 상태 (attack 0.90 / release 0.36 — 비트에 즉각 튀고 탄력 있게 가라앉음).
     private var smoothed: [Double] = [0.08, 0.08, 0.08, 0.08, 0.08, 0.08]
     /// 왼쪽(저음) → 오른쪽(고음) 로그 밴드 경계 (48kHz, FFT 2048 기준).
@@ -38,6 +49,23 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
         fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
         window = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+        fftWindowed = [Float](repeating: 0, count: fftSize)
+        fftReal = [Float](repeating: 0, count: fftSize / 2)
+        fftImag = [Float](repeating: 0, count: fftSize / 2)
+        fftMags = [Float](repeating: 0, count: fftSize / 2)
+    }
+
+    /// v2.6.4 — 버퍼 처리 스위치. false면 들어오는 오디오 버퍼를 곧바로 버려 FFT·콜백 비용이 0이다.
+    func setProcessingActive(_ active: Bool) {
+        activeLock.lock()
+        processingActive = active
+        activeLock.unlock()
+    }
+
+    private var isProcessingActive: Bool {
+        activeLock.lock()
+        defer { activeLock.unlock() }
+        return processingActive
     }
 
     deinit {
@@ -55,14 +83,18 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
         }
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let config = SCStreamConfiguration()
+        // v2.6.4 — 우리는 오디오만 원한다: 비디오는 2×2px · 1fps로 최소화해 macOS가 데스크톱 프레임을
+        // 변환·전달하는 숨은 비용을 없앤다(화면 출력(.screen)은 아예 붙이지 않는다).
         config.capturesAudio = true
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48000
         config.channelCount = 1
         config.width = 2
         config.height = 2
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-        config.queueDepth = 5
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        config.scalesToFit = false
+        config.showsCursor = false
+        config.queueDepth = 3
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
@@ -70,9 +102,12 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
         streamLock.lock()
         self.stream = stream
         streamLock.unlock()
+        lastFFTTime = 0
+        setProcessingActive(true)
     }
 
     func stop() async {
+        setProcessingActive(false)
         streamLock.lock()
         let current = stream
         stream = nil
@@ -93,16 +128,21 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sampleBuffer.isValid else { return }
+        guard isProcessingActive else { return }
         let samples = extractSamples(sampleBuffer)
         guard !samples.isEmpty else { return }
 
         fftQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.isProcessingActive else { return }
             self.pending.append(contentsOf: samples)
             if self.pending.count > 8192 {
                 self.pending.removeFirst(self.pending.count - 4096)
             }
             guard self.pending.count >= self.fftSize else { return }
+            // v2.6.4 — 버퍼는 약 23Hz로 들어오지만 FFT·콜백은 20Hz면 충분히 부드럽다.
+            let now = CACurrentMediaTime()
+            guard now - self.lastFFTTime >= Self.minFFTInterval else { return }
+            self.lastFFTTime = now
             let bands = self.computeBands(self.pending)
             guard !bands.isEmpty else { return }
             self.onBands?(bands)
@@ -155,27 +195,24 @@ final class SystemAudioSpectrumAnalyzer: NSObject, SCStreamOutput, SCStreamDeleg
 
     private func computeBands(_ input: [Float]) -> [Double] {
         guard let setup = fftSetup, input.count >= fftSize else { return [] }
-        var windowed = [Float](repeating: 0, count: fftSize)
+        // v2.6.4 — 미리 만들어 둔 버퍼를 재사용한다(fftQueue 직렬 큐에서만 호출).
         let start = input.count - fftSize
         input.withUnsafeBufferPointer { src in
-            vDSP_vmul(src.baseAddress! + start, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
+            vDSP_vmul(src.baseAddress! + start, 1, window, 1, &fftWindowed, 1, vDSP_Length(fftSize))
         }
-        var real = [Float](repeating: 0, count: fftSize / 2)
-        var imag = [Float](repeating: 0, count: fftSize / 2)
-        var mags = [Float](repeating: 0, count: fftSize / 2)
-
-        real.withUnsafeMutableBufferPointer { rp in
-            imag.withUnsafeMutableBufferPointer { ip in
+        fftReal.withUnsafeMutableBufferPointer { rp in
+            fftImag.withUnsafeMutableBufferPointer { ip in
                 var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
-                windowed.withUnsafeBufferPointer { wp in
+                fftWindowed.withUnsafeBufferPointer { wp in
                     wp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { cp in
                         vDSP_ctoz(cp, 2, &split, 1, vDSP_Length(fftSize / 2))
                     }
                 }
                 vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                vDSP_zvmags(&split, 1, &mags, 1, vDSP_Length(fftSize / 2))
+                vDSP_zvmags(&split, 1, &fftMags, 1, vDSP_Length(fftSize / 2))
             }
         }
+        let mags = fftMags
 
         let sampleRate = 48000.0
         let binHz = sampleRate / Double(fftSize)

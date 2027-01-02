@@ -10,7 +10,9 @@ struct NotchRootView: View {
     @ObservedObject var system: SystemControls
     @ObservedObject var login: LaunchAtLoginManager
     @ObservedObject var keyboardClean: KeyboardCleanController
-    @ObservedObject var spectrum: SpectrumEngine
+    /// v2.6.4 — 루트는 스펙트럼을 직접 읽지 않고 자식에게 전달만 하므로 관찰하지 않는다
+    /// (20Hz `bars` 발행마다 항상 떠 있는 노치 루트 전체가 다시 계산되던 비용 제거).
+    let spectrum: SpectrumEngine
     /// v2.5.0 — 내장 타이머/스톱워치 · 시계 앱 감시
     @ObservedObject var timer: BuiltInTimerStore
     @ObservedObject var clockApp: ClockAppMonitor

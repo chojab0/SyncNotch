@@ -30,7 +30,12 @@ final class NotchController: ObservableObject {
     }
 
     @Published private(set) var metrics: NotchMetrics = NotchMetrics()
-    @Published private(set) var expanded = false
+    @Published private(set) var expanded = false {
+        didSet {
+            // v2.6.4 — 펼친 동안에만 호버 감시 타이머를 돌리고, 접히면 즉시 멈춘다.
+            if oldValue != expanded { syncHoverTimer() }
+        }
+    }
     @Published private(set) var pinned = false
     @Published private(set) var windowMode: WindowMode = .hidden
     @Published private(set) var lyricExtraInPanel = false
@@ -1165,17 +1170,33 @@ final class NotchController: ObservableObject {
     // MARK: - 호버 / 클릭 감시
 
     private func startHoverMonitor() {
-        let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pollHover()
+        // v2.6.4 — 12.5Hz 상시 폴링 타이머 제거:
+        // · 마우스가 움직일 때만(전역·로컬 mouseMoved 모니터) pollHover()를 불러 유휴 깨움 0회.
+        // · 펼친 카드처럼 "마우스가 멈춰 있어도 시간이 지나면 접혀야 하는" 동안에만 0.12초 타이머를 돌린다.
+        pollHover()
+        syncHoverTimer()
+    }
+
+    private func syncHoverTimer() {
+        if expanded {
+            guard hoverTimer == nil else { return }
+            let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pollHover()
+                }
             }
+            t.tolerance = 0.02
+            RunLoop.main.add(t, forMode: .common)
+            hoverTimer = t
+        } else if hoverTimer != nil {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
         }
-        RunLoop.main.add(t, forMode: .common)
-        hoverTimer = t
     }
 
     private func pollHover() {
         guard settings != nil else { return }
+        defer { syncHoverTimer() }
         // v2.5.2 — 마우스가 보이는 노치 밖에 있으면 창을 클릭 통과로 되돌린다(메뉴 막대 클릭 보호).
         refreshMousePassthrough()
         guard let settings = settings, let keyboardClean = keyboardClean else { return }
@@ -1306,8 +1327,8 @@ final class NotchController: ObservableObject {
                     // 버튼을 놓으면 압력 단계 초기화 — 다음 세게 클릭이 다시 1 → 2로 올라온다.
                     self.forcePressureStage = 0
                 case .mouseMoved:
-                    // v2.5.2 — 우리 앱이 활성일 때도 마우스 이동 즉시 클릭 통과 상태를 갱신한다.
-                    self.refreshMousePassthrough()
+                    // v2.6.4 — 마우스 이동 이벤트가 상시 폴링을 대신한다(호버 진입·통과 상태 즉시 갱신).
+                    self.pollHover()
                 default:
                     break
                 }
@@ -1317,7 +1338,8 @@ final class NotchController: ObservableObject {
         // v2.5.2 — 마우스가 보이는 노치 밖으로 나가면 80ms 폴링을 기다리지 않고 즉시 창을 클릭 통과로 되돌린다.
         mouseMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshMousePassthrough()
+                // v2.6.4 — 전역 마우스 이동에서도 호버 판정과 클릭 통과를 함께 갱신한다(상시 타이머 없음).
+                self?.pollHover()
             }
         }
         // v2.4.3 — 노치를 세게 클릭(Force Click)했을 때 선택한 동작 실행.
