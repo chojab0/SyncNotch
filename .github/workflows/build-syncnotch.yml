@@ -83,6 +83,25 @@ jobs:
           file "$APP_PATH/Contents/MacOS/SyncNotch"
           echo "archs: $(lipo -archs "$APP_PATH/Contents/MacOS/SyncNotch" 2>/dev/null || true)"
 
+      - name: Verify default.metallib (WaterRipple shader)
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release/SyncNotch.app"
+          METALLIB=$(find "$APP_PATH" -name "default.metallib" | head -n 1)
+          if [ -z "$METALLIB" ]; then
+            echo "default.metallib 이 앱 번들에 없습니다 — WaterRipple.metal 컴파일 실패" >&2
+            find "$APP_PATH" -maxdepth 4 -type f | head -n 40 || true
+            exit 1
+          fi
+          echo "metallib: $METALLIB"
+          ls -lh "$METALLIB"
+          # 컴파일된 Metal 기본 라이브러리에 syncnotchWaterRipple 함수가 실제로 들어있는지 확인
+          if ! strings "$METALLIB" | grep -q "syncnotchWaterRipple"; then
+            echo "default.metallib에 syncnotchWaterRipple 심볼이 없습니다" >&2
+            exit 1
+          fi
+          echo "MTLB OK — default.metallib · syncnotchWaterRipple 확인"
+
       - name: Package SyncNotch-mac.zip (ditto)
         run: |
           set -euo pipefail
