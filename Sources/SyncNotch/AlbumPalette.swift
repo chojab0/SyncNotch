@@ -5,8 +5,66 @@ import AppKit
 enum AlbumPaletteExtractor {
 
     static func palette(from image: NSImage) -> NotchPalette {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .defaultPalette }
+        // v2.6.8 — `cgImage(forProposedRect:)`가 nil을 돌려주는 표현(벡터·블록 기반 등)까지 커버하는 공용 추출기.
+        guard let cg = extractCGImage(from: image) else { return .defaultPalette }
         return palette(from: cg)
+    }
+
+    // MARK: - v2.6.8 rock-solid 이미지 → 픽셀 추출
+
+    /// v2.6.8 — 어떤 NSImage 표현(비트맵 · JPEG/HEIC/TIFF · 벡터/PDF · 블록 기반)이든 CGImage를 확실히 얻는다.
+    /// ① `cgImage(forProposedRect:)` → ② TIFF → `NSBitmapImageRep.cgImage` → ③ 64×64 sRGB 컨텍스트에 직접 렌더.
+    static func extractCGImage(from image: NSImage) -> CGImage? {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) { return cg }
+        if let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let cg = rep.cgImage {
+            return cg
+        }
+        return renderCGImage(from: image, side: 64)
+    }
+
+    /// v2.6.8 — NSImage를 sRGB 비트맵 컨텍스트에 직접 그려 CGImage로 만든다.
+    static func renderCGImage(from image: NSImage, side: Int = 64) -> CGImage? {
+        let w = max(8, side)
+        let h = max(8, side)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let previous = NSGraphicsContext.current
+        NSGraphicsContext.current = ns
+        let size = (image.size.width > 0 && image.size.height > 0) ? image.size : NSSize(width: w, height: h)
+        image.draw(in: NSRect(x: 0, y: 0, width: w, height: h),
+                   from: NSRect(origin: .zero, size: size),
+                   operation: .copy, fraction: 1.0)
+        NSGraphicsContext.current = previous
+        return ctx.makeImage()
+    }
+
+    /// v2.6.8 — NSImage를 지정 크기 RGBA(프리멀티플라이드) 버퍼에 **직접 그린다**.
+    /// `cgImage`를 아예 만들 수 없는 표현이어도 AppKit의 그리기 자체는 되므로, 이 경로면 픽셀을 반드시 얻는다.
+    static func drawRGBA(from image: NSImage, width: Int, height: Int) -> [UInt8]? {
+        let w = max(1, width)
+        let h = max(1, height)
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+            let previous = NSGraphicsContext.current
+            NSGraphicsContext.current = ns
+            let size = (image.size.width > 0 && image.size.height > 0) ? image.size : NSSize(width: w, height: h)
+            image.draw(in: NSRect(x: 0, y: 0, width: w, height: h),
+                       from: NSRect(origin: .zero, size: size),
+                       operation: .copy, fraction: 1.0)
+            NSGraphicsContext.current = previous
+            return true
+        }
+        return ok ? pixels : nil
     }
 
     static func palette(from cg: CGImage) -> NotchPalette {
@@ -124,22 +182,36 @@ struct AlbumMeshPalette: Equatable {
 
     var colors: [NSColor] { [vibrant, top, bottom, left, right] }
 
-    /// 표지가 없거나 색을 찾지 못했을 때의 기본 색 메시 팔레트 — 보라·파랑·분홍·청록·주황.
+    /// v2.6.8 — 표지가 없거나 색을 찾지 못했을 때의 기본 색 메시 팔레트.
+    /// 예전에는 보라(0.44, 0.26, 0.90) · 파랑 · 마젠타 분홍의 네온 폴백이어서, 표지는 초록·빨강·금색인데
+    /// 배경만 보라로 보이는 사고가 났다. 이제는 **무채색 흑연(그래파이트) 톤**만 쓴다 — 어떤 경우에도
+    /// 표지와 무관한 보라·분홍·파랑이 화면에 나타나지 않는다.
     static let fallback = AlbumMeshPalette(
-        vibrant: NSColor(srgbRed: 0.44, green: 0.26, blue: 0.90, alpha: 1),
-        top: NSColor(srgbRed: 0.12, green: 0.42, blue: 0.80, alpha: 1),
-        bottom: NSColor(srgbRed: 0.86, green: 0.24, blue: 0.54, alpha: 1),
-        left: NSColor(srgbRed: 0.14, green: 0.68, blue: 0.62, alpha: 1),
-        right: NSColor(srgbRed: 0.93, green: 0.46, blue: 0.22, alpha: 1)
+        vibrant: NSColor(srgbRed: 0.30, green: 0.31, blue: 0.33, alpha: 1),
+        top: NSColor(srgbRed: 0.20, green: 0.21, blue: 0.23, alpha: 1),
+        bottom: NSColor(srgbRed: 0.36, green: 0.37, blue: 0.39, alpha: 1),
+        left: NSColor(srgbRed: 0.25, green: 0.26, blue: 0.28, alpha: 1),
+        right: NSColor(srgbRed: 0.33, green: 0.34, blue: 0.36, alpha: 1)
     )
 }
 
 extension AlbumPaletteExtractor {
 
     /// v2.4.1 — 표지 이미지에서 흐르는 색 메시용 5색을 뽑는다.
+    /// v2.6.8 — `cgImage(forProposedRect:)` 하나만 믿지 않는다:
+    /// ① CGImage 추출(3단 폴백) → 48×48 양자화 → 실패하면 ② NSImage를 직접 48×48 RGBA 버퍼에 그려
+    /// 같은 양자화를 돌린다. 픽셀을 얻는 한 **절대 네온 폴백으로 떨어지지 않는다**.
     static func meshPalette(from image: NSImage) -> AlbumMeshPalette {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .fallback }
-        return meshPalette(from: cg)
+        let side = 48
+        if let cg = extractCGImage(from: image) {
+            let sampled = meshPalette(from: cg)
+            if sampled != .fallback { return sampled }
+        }
+        if let pixels = drawRGBA(from: image, width: side, height: side) {
+            let sampled = meshPalette(fromPixels: pixels, width: side, height: side)
+            if sampled != .fallback { return sampled }
+        }
+        return .fallback
     }
 
     /// v2.4.1 — **색상 다양성 우선 양자화(hue-diverse vibrant color quantization)**.
@@ -158,12 +230,26 @@ extension AlbumPaletteExtractor {
         let h = 48
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return .fallback
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return false
+            }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
         }
-        ctx.interpolationQuality = .medium
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // v2.6.8 — 컨텍스트 생성이 실패해도 네온 폴백 대신 중립 회색조(빈 픽셀도 회색조로 귀결)를 돌려준다.
+        guard drawn else { return grayscaleMeshPalette(fromLuminances: [0.5]) }
+        return meshPalette(fromPixels: pixels, width: w, height: h)
+    }
+
+    /// v2.6.8 — RGBA(프리멀티플라이드) 픽셀 버퍼에서 5색을 뽑는 본체. `meshPalette(from cg:)`와
+    /// 직접 그리기(`drawRGBA`) 경로가 같은 양자화를 공유한다.
+    static func meshPalette(fromPixels pixels: [UInt8], width: Int, height: Int) -> AlbumMeshPalette {
+        let w = width
+        let h = height
+        guard w > 0, h > 0, pixels.count >= w * h * 4 else { return .fallback }
 
         let hueBins = 24
         var binW = [Double](repeating: 0, count: hueBins)

@@ -497,6 +497,8 @@ final class LockScreenNowPlayingController: ObservableObject {
         fullArtCancellables.removeAll()
         // v2.6.5 — 전체 배경을 접으면 간주 펼침 상태도 초기화한다(다시 열 때 onAppear가 현재 위치로 맞춘다).
         if let m = fullArtModel, m.interlude.openIndex != nil { m.interlude.openIndex = nil }
+        // v2.6.8 — '구간에만 표시' 배경 보컬 자리 표시도 초기화한다.
+        fullArtModel?.backingVocal.clear()
         guard let backdrop = backdropPanel else { return }
         backdropPanel = nil
         backdropSkyLightDelegated = false
@@ -591,6 +593,8 @@ final class LockScreenNowPlayingController: ObservableObject {
             model.trackKey = key
             // v2.6.5 — 곡이 바뀌면 이전 곡의 간주 펼침 상태를 지운다.
             if model.interlude.openIndex != nil { model.interlude.openIndex = nil }
+            // v2.6.8 — '구간에만 표시' 배경 보컬 자리 표시도 지운다.
+            model.backingVocal.clear()
         }
         applyFullArtProgress(model, position: engine.position, duration: engine.snapshot.duration)
         if abs(model.playhead.position - engine.lyricPosition) > 0.0001 {

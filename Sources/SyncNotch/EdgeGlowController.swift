@@ -20,6 +20,9 @@ final class EdgeGlowController: ObservableObject {
     /// 재생이 시작되면 0.50초 easeOut으로 0→1 떠오른다. 화면 가장자리 빛과 노치 랩 글로우 모두 이 값을 곱한다.
     @Published private(set) var presence: Double = 0
     @Published private(set) var sweepDegrees: Double = 0  // 회전 스윕 각도(도)
+    /// v2.6.8 — 박자 반응 위상(rad). `consume`에서 `speed = 0.55 + energy * 3.4`로 누적된다.
+    /// 조용한 구간은 천천히, 킥·드롭에서는 빠르게 빛이 숨 쉬며 박자에 맞춰 빨라지고 느려진다 (타이머 추가 0).
+    @Published private(set) var beatPhase: Double = 0
     @Published private(set) var topColor: Color = .white
     @Published private(set) var bottomColor: Color = Color(white: 0.72)
     @Published private(set) var statusText = "꺼짐"
@@ -208,6 +211,7 @@ final class EdgeGlowController: ObservableObject {
         fadeKind = nil
         if presence != 0 { presence = 0 }
         if energy != 0 { energy = 0 }
+        if beatPhase != 0 { beatPhase = 0 }
         window?.orderOut(nil)
         windowOrderedOut = true
         if isActive { isActive = false }
@@ -263,6 +267,7 @@ final class EdgeGlowController: ObservableObject {
         lastTick = CACurrentMediaTime()
         // 완전히 가려지면 이미 차오른 빛을 한 번에 가라앉히고, 그 뒤로는 에너지·스윕을 전혀 발행하지 않는다.
         if occluded && energy > 0.003 { energy = 0 }
+        if occluded && beatPhase != 0 { beatPhase = 0 }
     }
 
     private func positionWindow() {
@@ -330,6 +335,10 @@ final class EdgeGlowController: ObservableObject {
         if musicPlaying || next > 0.001 {
             let angle = (sweepDegrees + dt * (18.0 + 220.0 * max(0.0, next))).truncatingRemainder(dividingBy: 360.0)
             if abs(angle - sweepDegrees) > 0.02 { sweepDegrees = angle }
+            // v2.6.8 — 박자 반응 빛 속도: 조용하면느리게(0.55 rad/s), 에너지가 클수록 빠르게(최대 ~3.95 rad/s).
+            // 새 타이머 없이 오디오 콜백(consume) 안에서만 누적된다 — 정지·가림·잠금이면 0회.
+            let phase = (beatPhase + dt * (0.55 + max(0.0, next) * 3.4)).truncatingRemainder(dividingBy: 2.0 * Double.pi * 16.0)
+            if abs(phase - beatPhase) > 0.003 { beatPhase = phase }
         }
     }
 
@@ -392,20 +401,25 @@ struct EdgeGlowView: View {
             let intensity = CGFloat(controller.intensity)
             let spread = CGFloat(controller.blurRadius)
             let energy = controller.energy
+            // v2.6.8 — 박자 반응 빛: sin(위상) 기본 파동 + 은은한 2차 반짝임. 위상 속도가 에너지에 따라 변한다.
+            let beat = CGFloat(0.5 + 0.5 * sin(controller.beatPhase))
+            let shimmer = CGFloat(0.5 + 0.5 * sin(controller.beatPhase * 2.0 + 1.3))
             // v2.5.2 — 재생 중일 때만 빛난다: 페이드 프레즌스(0…1)를 모든 빛 알파에 곱한다.
             // 일시정지·정지 → 0.40초 easeOut으로 0까지 가라앉고 창이 orderOut, 재생 시작 → 0.50초 easeOut으로 떠오른다.
             let presence = CGFloat(min(1.0, max(0.0, controller.presence)))
-            // 기본 밝기를 높이고(0.52) 저음 펄스에 크게 반응(0.68)하도록 — 일반 음량에서도 빛이 살아 있다.
-            let peak = min(1.0, max(0.0, (0.52 + 0.68 * energy) * intensity)) * presence
-            // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더를 그대로 반영한다.
-            let depth = max(24, thickness * 2.2 + spread * 2.0)
+            // v2.6.8 — 에너지 대비를 넓혀(0.28 + 0.72) 킥·드롭에서 빛이 확실히 튀게 한다.
+            let peak = min(1.0, max(0.0, (0.28 + 0.72 * energy) * intensity)) * presence
+            // 빛이 화면 안쪽으로 스며드는 깊이 — 두께·번짐 슬라이더 + 박자 파동(최대 ±0.10)으로 숨 쉰다.
+            let depth = max(24, (thickness * 2.2 + spread * 2.0) * (0.92 + 0.12 * beat + 0.03 * shimmer))
             let sweep = controller.sweepDegrees
             let top = swept(controller.topColor, controller.bottomColor, degrees: sweep)
             let bottom = swept(controller.bottomColor, controller.topColor, degrees: sweep + 150)
             let left = swept(controller.topColor, controller.bottomColor, degrees: sweep + 75)
             let right = swept(controller.bottomColor, controller.topColor, degrees: sweep + 225)
-            let bandAlpha = min(1.0, 0.56 * peak)
-            let cornerAlpha = min(1.0, 0.30 * peak)
+            // v2.6.8 — 박자 파동이 빛 밝기 정지점에도 들어간다(조용한 구간에서도 천천히 숨 쉼).
+            let pulseGain = 0.78 + 0.30 * beat + 0.06 * shimmer
+            let bandAlpha = min(1.0, 0.56 * peak * pulseGain)
+            let cornerAlpha = min(1.0, 0.30 * peak * pulseGain)
 
             ZStack {
                 // 위 · 아래 · 왼쪽 · 오른쪽 — 각 변에서 안쪽으로 지수적으로 사라지는 빛 비네트
@@ -512,7 +526,9 @@ struct NotchWrapGlow: View {
         let intensity = CGFloat(glow.intensity)
         let spread = CGFloat(glow.blurRadius)
         // v2.5.2 — 재생 중일 때만 빛난다: 프레즌스를 곱해 일시정지·정지 중에는 0으로 가라앉힌다(0이면 아예 그리지 않는다).
-        let peak = min(1.0, max(0.0, (0.55 + 0.68 * glow.energy) * intensity)) * presence
+        // v2.6.8 — 박자 반응: 넓힌 에너지 대비(0.28 + 0.72) + 위상 파동.
+        let beatShimmer = CGFloat(0.86 + 0.10 * sin(glow.beatPhase) + 0.04 * sin(glow.beatPhase * 2.0 + 1.3))
+        let peak = min(1.0, max(0.0, (0.28 + 0.72 * glow.energy) * intensity)) * presence * beatShimmer
         let gradient = AngularGradient(
             gradient: Gradient(colors: [glow.topColor, glow.bottomColor,
                                         glow.topColor, glow.bottomColor,

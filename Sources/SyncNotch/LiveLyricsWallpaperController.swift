@@ -21,6 +21,28 @@ final class LyricInterludeModel: ObservableObject {
     @Published var openIndex: Int? = nil
 }
 
+/// v2.6.8 — '구간에만 표시'(timedOnly)에서 지금 **자리를 차지하고 있는 배경 보컬 줄**(인덱스).
+/// - 배경 보컬 구간(`[첫 음절 − 0.15초, 마지막 음절 끝 + 0.35초]`) 밖에서는 배경 보컬을 레이아웃에서 아예 뺀다(높이 0).
+/// - 그래서 구간이 아니면 본줄 아래에 빈 공간이 남지 않고, 구간이 되면 그 자리가 부드럽게 열리며 아래 가사가 내려간다.
+/// - `always` 모드는 예전처럼 항상 자리를 차지한다(이 모델을 쓰지 않는다).
+@MainActor
+final class LyricBackingVocalModel: ObservableObject {
+    @Published var visibleIndices: Set<Int> = []
+
+    func setVisible(_ visible: Bool, index: Int) {
+        guard index >= 0 else { return }
+        if visible {
+            if !visibleIndices.contains(index) { visibleIndices.insert(index) }
+        } else if visibleIndices.contains(index) {
+            visibleIndices.remove(index)
+        }
+    }
+
+    func clear() {
+        if !visibleIndices.isEmpty { visibleIndices.removeAll() }
+    }
+}
+
 /// 라이브 가사 바탕화면의 **앨범 테두리 물방울 파문** 상태 (v2.3.3 → v2.6.5 CoreAnimation 파문 링).
 /// - 파문이 생길 때만 값을 발행하므로, 바탕화면 전체 뷰는 다시 그려지지 않고 CoreAnimation 링 레이어만 갱신된다.
 /// - 음악이 멈추거나 잠금·화면 잠자기·설정 OFF면 clear()로 모두 지워 남은 링 레이어가 곧바로 사라진다(0 fps).
@@ -196,6 +218,8 @@ final class LiveLyricsWallpaperModel: ObservableObject {
     @Published var backingVocalMode: BackingVocalDisplayMode = .always
     /// v2.6.5 — 지금 펼쳐져 있는 간주 줄 인덱스(Apple Music 점 3개) — 가사 열 레이아웃이 구독한다.
     let interlude = LyricInterludeModel()
+    /// v2.6.8 — '구간에만 표시'에서 지금 자리를 차지하는 배경 보컬 줄 인덱스 — 가사 열 레이아웃이 구독한다.
+    let backingVocal = LyricBackingVocalModel()
     /// v2.4.4 — 재생이 시작될 때 라이브 바탕화면이 살짝 줌인하며 나타나는 배율 (1.045 → 1.0, 0.65초 easeOut).
     /// 페이드(불투명도)는 창의 `alphaValue`로 구동하므로 여기서는 줌 스케일만 다룬다.
     @Published var revealScale: Double = 1.0
@@ -365,9 +389,14 @@ final class LiveLyricsWallpaperController: ObservableObject {
         }.store(in: &cancellables)
 
         // v2.4.0 — 표지에서 뽑은 5색 팔레트 → 흐르는 색 메시 배경
-        engine.$albumMesh.receive(on: RunLoop.main).sink { [weak self] _ in
+        // v2.6.8 — `@Published`는 **willSet에서 방출**된다. 방출된 값을 그대로 받아 쓰고,
+        // 그 값이 지금 엔진의 현재 `albumMesh`와 짝이 맞을 때만(`albumMeshTrackKey` 포함) 적용한다.
+        // → 곡이 바뀔 때 **이전 곡 팔레트가 한 곡 밀려 적용되는** 사고를 원천 차단.
+        engine.$albumMesh.receive(on: RunLoop.main).sink { [weak self] newPalette in
             Task { @MainActor [weak self] in
-                self?.updateMeshColors()
+                guard let self = self, let engine = self.engine else { return }
+                guard newPalette == engine.albumMesh else { return }
+                self.updateMeshColors(palette: newPalette, paletteTrackKey: engine.albumMeshTrackKey)
             }
         }.store(in: &cancellables)
 
@@ -420,6 +449,8 @@ final class LiveLyricsWallpaperController: ObservableObject {
         if model.activeIndex != nil { model.activeIndex = nil }
         // v2.6.5 — 곡이 바뀌면 이전 곡의 간주 펼침 상태를 지운다.
         if model.interlude.openIndex != nil { model.interlude.openIndex = nil }
+        // v2.6.8 — 곡이 바뀌면 이전 곡의 배경 보컬 자리 표시도 지운다.
+        model.backingVocal.clear()
     }
 
     /// 스펙트럼 6밴드에서 **저음(서브베이스·베이스 = 킥·베이스라인)만** 읽어, 확 올라오는 **온셋 피크**에만
@@ -444,23 +475,32 @@ final class LiveLyricsWallpaperController: ObservableObject {
 
     /// v2.4.0 — 표지에서 뽑은 5색 팔레트를 흐르는 색 메시 배경으로 옮긴다.
     /// v2.6.0 — 하드 스냅 대신 `setMeshColors`로 0.9초 easeInOut 크로스페이드한다.
-    private func updateMeshColors() {
+    /// v2.6.8 — **한 곡 밀림(lag) 제거**: 팔레트는 그 팔레트가 나온 곡(`paletteTrackKey`)과 짝지어져야만 적용된다.
+    /// · 방출된 값을 직접 받고(`palette:`), 현재 엔진 값과 같을 때만 쓴다.
+    /// · 표지가 있는데 팔레트가 폴백이면 표지에서 즉시 다시 뽑는다(`ensureAlbumMesh`).
+    /// · 다른 곡의 팔레트면 버리고 새 곡의 진짜 팔레트를 기다린다.
+    /// · 같은 곡·같은 색이면 다시 적용하지 않는다(같은 곡 안 재배열 방지).
+    private func updateMeshColors(palette emitted: AlbumMeshPalette? = nil, paletteTrackKey emittedKey: String? = nil) {
         guard let engine = engine else { return }
         let key = engine.snapshot.isActive ? engine.snapshot.trackKey : ""
-        let palette = engine.albumMesh
-        let isFallback = palette == .fallback
-        // v2.6.0 — "가끔씩 배경이 확바뀌는데? / 순간이동같이" 수정:
-        // ① 같은 곡의 팔레트를 이미 갖고 있으면 다시 계산·덮어쓰지 않는다 (같은 곡 안 색 재배열 방지).
-        if key == model.meshColorsTrackKey {
-            if isFallback { return }                 // 같은 곡을 폴백으로 되돌리지 않는다
-            if !model.meshColorsAreFallback { return } // 이미 진짜 팔레트를 갖고 있다 → 그대로 유지
-        } else {
-            // ② 곡이 실제로 바뀜: 새 곡의 진짜 팔레트가 아직 없으면(폴백) 이전 곡 색을 그대로 두고 기다린다
-            //    — 폴백으로 한 번 튀었다가 다시 바뀌는 '확' 플립을 막는다.
-            if isFallback { return }
+        var palette = emitted ?? engine.albumMesh
+        var paletteKey = emittedKey ?? engine.albumMeshTrackKey
+        // v2.6.8 — 표지가 있는데 팔레트가 폴백이면 표지에서 즉시 다시 뽑는다 (보라 폴백 고착 차단).
+        if palette == .fallback, engine.artwork != nil {
+            let ensured = engine.ensureAlbumMesh()
+            if ensured != .fallback {
+                palette = ensured
+                paletteKey = engine.albumMeshTrackKey
+            }
         }
+        // 폴백은 어떤 경우에도 화면에 적용하지 않는다(첫 진짜 팔레트만 보여 준다).
+        guard palette != .fallback else { return }
+        guard !key.isEmpty else { return }
+        // v2.6.8 — 다른 곡에서 뽑은 팔레트면 적용하지 않는다 ("전곡 테마가 되는데" 한 곡 밀림 방지).
+        if !paletteKey.isEmpty && paletteKey != key { return }
         let colors = palette.colors.map { Color(nsColor: $0) }
-        model.noteMeshColorsApplied(trackKey: key, isFallback: isFallback)
+        if key == model.meshColorsTrackKey && colors == model.meshColors { return }
+        model.noteMeshColorsApplied(trackKey: key, isFallback: false)
         // ③ 새 곡의 진짜 팔레트는 0.9초 easeInOut 크로스페이드로 부드럽게 섞여 넘어간다.
         model.setMeshColors(colors)
     }
@@ -784,7 +824,7 @@ final class LiveLyricsWallpaperController: ObservableObject {
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         w.level = Self.desktopLevel()
 
-        let hosting = NSHostingView(rootView: LiveLyricsWallpaperView(model: model, spectrum: spectrum, interlude: model.interlude))
+        let hosting = NSHostingView(rootView: LiveLyricsWallpaperView(model: model, spectrum: spectrum, interlude: model.interlude, backingVocal: model.backingVocal))
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         hosting.autoresizingMask = [.width, .height]
         w.contentView = hosting
@@ -820,6 +860,8 @@ struct LiveLyricsWallpaperView: View {
     let spectrum: SpectrumEngine?
     /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(점 3개) — 바뀔 때만 가사 열 레이아웃을 다시 계산한다.
     @ObservedObject var interlude: LyricInterludeModel
+    /// v2.6.8 — '구간에만 표시'에서 지금 자리를 차지하는 배경 보컬 줄 인덱스 — 바뀔 때만 레이아웃을 다시 계산한다.
+    @ObservedObject var backingVocal: LyricBackingVocalModel
 
     /// v2.3.3: 앨범 표지의 실제 화면 프레임 — 물결 왜곡 셰이더의 라운드 사각형 SDF 중심·크기를
     /// 앨범이 왼쪽 ↔ 가운데로 미끄러질 때도 정확히 따라가게 한다.
@@ -972,8 +1014,12 @@ struct LiveLyricsWallpaperView: View {
     /// v2.6.5 — `openInterlude`: 지금 펼쳐져 있는 간주 줄 인덱스(없으면 nil).
     /// 닫힌 간주 줄은 높이 0으로 접혀 다음 가사들이 자연스럽게 붙어 있고, 펼쳐진 간주만 제 높이를 차지해
     /// 가사들을 아래로 부드럽게 밀어 낸다. `rowTops`·`centerY`는 이 실제 높이를 반영한다.
+    /// v2.6.8 — `backingVocalMode` · `visibleBackingIndices`: '구간에만 표시'(timedOnly)에서는 배경 보컬이
+    /// 구간 밖일 때 행 높이에서 배경 보컬 몫을 아예 빼서 빈 공간이 남지 않게 한다(`always`는 기존 그대로).
     private func makeLayout(lines: [LyricLine], fontSize baseSize: CGFloat, columnWidth: CGFloat,
-                            openInterlude: Int? = nil) -> LyricsLayout {
+                            openInterlude: Int? = nil,
+                            backingVocalMode: BackingVocalDisplayMode = .always,
+                            visibleBackingIndices: Set<Int> = []) -> LyricsLayout {
         let width = max(80, columnWidth)
         func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
         func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
@@ -999,7 +1045,13 @@ struct LiveLyricsWallpaperView: View {
             let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
             let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !((lines[i].bgWords ?? []).isEmpty)
-            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
+            // v2.6.8 — '구간에만 표시'에서 지금 구간 밖이면 배경 보컬은 자리를 차지하지 않는다(빈 공간 0).
+            let showBg: Bool
+            switch backingVocalMode {
+            case .always: showBg = hasBg
+            case .timedOnly: showBg = hasBg && visibleBackingIndices.contains(i)
+            }
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
             // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
             let isInterludeLine = text == LyricDisplayList.interludeText
             let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
@@ -1030,7 +1082,9 @@ struct LiveLyricsWallpaperView: View {
             // v2.6.5 — 활성 줄 저음 호흡(1.06×)이 오른쪽 클립 경계에서 글자를 자르지 않도록 안쪽 여유를 둔다.
             let trailingInset = LyricLineContent.trailingBreathInset(forWidth: width)
             let layout = makeLayout(lines: model.lines, fontSize: activeSize, columnWidth: width - trailingInset,
-                                    openInterlude: interlude.openIndex)
+                                    openInterlude: interlude.openIndex,
+                                    backingVocalMode: model.backingVocalMode,
+                                    visibleBackingIndices: backingVocal.visibleIndices)
             let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
             let scrollCenter = count > 0 ? layout.centerY(of: current) : 0
             let rowYOffset = anchorY - scrollCenter
@@ -1081,6 +1135,9 @@ struct LiveLyricsWallpaperView: View {
                                     // (줄마다 별도 id를 붙이면 줄 전환 때마다 뷰가 다시 만들어져 한 프레임 튀는 끊김이 생겼다)
                                     .offset(y: rowYOffset)
                                     .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
+                                    // v2.6.8 — 배경 보컬 자리가 열리고 접힐 때(행 높이·앵커 이동)도 끊김 없이 스프링으로 따라간다.
+                                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: rowYOffset)
+                                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: layout.rowHeights)
                             } else {
                                 Color.clear
                                     .frame(width: width, height: layout.rowEffHeights[i])
@@ -1130,7 +1187,8 @@ struct LiveLyricsWallpaperView: View {
                                 rowHeight: rowHeight,
                                 interludeStart: interlude?.start, interludeEnd: interlude?.end,
                                 interludeState: interludeState, interludeIndex: i,
-                                isRightAligned: rightAligned)
+                                isRightAligned: rightAligned,
+                                backingVocalState: backingVocal)
             .modifier(ActiveLineBreath(spectrum: isInterlude ? nil : spectrum, isActive: isActive,
                                        anchor: rightAligned ? .trailing : .leading))
             .frame(width: width, alignment: rightAligned ? .trailing : .leading)
@@ -1225,6 +1283,7 @@ private struct AmbientWallpaperBackground: View {
     var body: some View {
         AmbientWallpaperHostView(style: model.backgroundStyle,
                                  meshColors: model.meshColors,
+                                 meshColorsAreFallback: model.meshColorsAreFallback,
                                  richness: model.meshRichness,
                                  motionAnimating: motionAnimating,
                                  ambientImage: model.ambientImage,
@@ -1243,6 +1302,8 @@ private struct AmbientWallpaperBackground: View {
 private struct AmbientWallpaperHostView: NSViewRepresentable {
     let style: WallpaperBackgroundStyle
     let meshColors: [Color]
+    /// v2.6.8 — 지금 색이 아직 기본(폴백)인지 — 폴백 → 첫 진짜 팔레트는 크로스페이드 없이 즉시 적용.
+    let meshColorsAreFallback: Bool
     let richness: WallpaperMeshRichness
     let motionAnimating: Bool
     let ambientImage: NSImage?
@@ -1258,7 +1319,8 @@ private struct AmbientWallpaperHostView: NSViewRepresentable {
 
     func updateNSView(_ nsView: AmbientWallpaperHostNSView, context: Context) {
         nsView.updateBackdrop(style: style, colors: meshColors, richness: richness,
-                              animating: motionAnimating, image: ambientImage)
+                              animating: motionAnimating, image: ambientImage,
+                              paletteIsFallback: meshColorsAreFallback)
         nsView.updateRipple(drops: rippleDrops, strength: rippleStrength, tint: rippleTint,
                             albumFrame: albumFrame, viewSize: viewSize)
     }
@@ -1281,6 +1343,8 @@ final class AmbientWallpaperHostNSView: NSView {
     private var geometrySize: CGSize = .zero
     private var didSetup = false
     private var backdropPaletteApplied = false
+    /// v2.6.8 — 지금 화면에 걸려 있는 팔레트가 기본(폴백)인지 — 첫 진짜 팔레트를 즉시 적용할지 결정한다.
+    private var backdropPaletteWasFallback = true
 
     // v2.6.5 — CoreAnimation 파문 링 상태
     private var rippleRingLayers: [CAShapeLayer] = []
@@ -1354,7 +1418,7 @@ final class AmbientWallpaperHostNSView: NSView {
     // MARK: - 배경 (CoreAnimation)
 
     func updateBackdrop(style: WallpaperBackgroundStyle, colors: [Color], richness: WallpaperMeshRichness,
-                        animating: Bool, image: NSImage?) {
+                        animating: Bool, image: NSImage?, paletteIsFallback: Bool = false) {
         setupLayersIfNeeded()
         let styleChanged = style != self.style
         self.style = style
@@ -1375,12 +1439,16 @@ final class AmbientWallpaperHostNSView: NSView {
                 sourceColors = colors
                 self.richness = richness
                 let palette = FluidMeshPalette.palette(for: colors, richness: richness).map(Self.cgColor)
-                applyMeshPalette(palette, animated: hadPalette && changed)
+                // v2.6.8 — 폴백 → 첫 진짜 팔레트는 기다리지 않고 **즉시** 적용한다(폴백 색이 오래 머물지 않게).
+                let animate = hadPalette && changed && !paletteIsFallback && !backdropPaletteWasFallback
+                applyMeshPalette(palette, animated: animate)
                 backdropPaletteApplied = true
+                backdropPaletteWasFallback = paletteIsFallback
             }
         } else if let image = image, sourceImage !== image {
             sourceImage = image
-            imageLayer.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            // v2.6.8 — cgImage(forProposedRect:)가 nil인 표현도 그릴 수 있게 공용 추출기를 쓴다.
+            imageLayer.contents = AlbumPaletteExtractor.extractCGImage(from: image)
             imageLayer.contentsGravity = .resizeAspectFill
         }
         backdropAnimating = animating
@@ -1705,8 +1773,9 @@ enum FluidMeshPalette {
     static let auroraAnalogous: [Double] = [28, -28, 110, -70]
 
     /// 표지에서 뽑은 원본 색(가공 전).
+    /// v2.6.8 — 빈 배열일 때의 기본값도 보라(0x2A2A44) 대신 중립 흑연을 쓰다.
     static func raw(_ index: Int, in source: [Color]) -> Color {
-        guard !source.isEmpty else { return Color(hexValue: 0x2A2A44) }
+        guard !source.isEmpty else { return Color(hexValue: 0x2A2B2E) }
         return source[index % source.count]
     }
 
@@ -1748,8 +1817,16 @@ enum FluidMeshPalette {
     }
 
     /// 오로라 모드: 앨범의 지배 색상(H)에서 아날로그(±28°)·삼각·보색(+110° / −70°) 리본 색 4개를
-    /// 합성하고, 남는 1자리에는 앨범 색(4번째)을 밝혀 넣는다. 회색뿐인 표지도 기본 보라로 폴백해 피어난다.
+    /// 합성하고, 남는 1자리에는 앨범 색(4번째)을 밝혀 넣는다.
+    /// v2.6.8 — 색이 있는 색이 하나도 없는 표지(흑백)에서는 보라 리본을 지어내지 않고 앨범 색 그대로 쓴다.
     static func auroraAccents(from base: [Color], source: [Color]) -> [Color] {
+        let albumAccents: [Color] = [
+            vivid(raw(3, in: source), brighten: 1.10),
+            vivid(raw(4, in: source), brighten: 1.10),
+            vivid(raw(0, in: source), brighten: 1.14),
+            vivid(raw(3, in: source), brighten: 1.16),
+            vivid(raw(4, in: source), brighten: 1.16)
+        ]
         var best: (h: CGFloat, s: CGFloat, b: CGFloat) = (0.72, 0.72, 0.86)
         var bestScore: CGFloat = -1
         for c in base {
@@ -1763,7 +1840,8 @@ enum FluidMeshPalette {
             let score = s * b
             if score > bestScore { bestScore = score; best = (h, s, b) }
         }
-        if bestScore < 0 { best = (0.72, 0.72, 0.86) }
+        // 색이 있는 색이 전혀 없으면(흑백 표지) 보라를 합성하지 않고 앨범 색을 그대로 쓴다.
+        if bestScore < 0 { return albumAccents }
         let dominantHue = best.h
         let dominantSat = min(1.0, max(0.55, best.s))
         let dominantBri = min(1.0, max(0.60, best.b))
@@ -1843,6 +1921,8 @@ struct LyricLineContent: View {
     let interludeIndex: Int
     /// v2.6.6 — Apple Music 듀엣: 보조 보컬(v2 등) 줄이면 오른쪽 정렬(본줄·배경 보컬 모두).
     let isRightAligned: Bool
+    /// v2.6.8 — '구간에만 표시'에서 지금 배경 보컬이 자리를 차지하는지 알려 주는 공용 상태(가사 열 레이아웃이 구독).
+    let backingVocalState: LyricBackingVocalModel?
 
     /// 단어별 채움 진행률(0...1, ease-out 적용). 활성 줄일 때만 갱신된다.
     @State private var fills: [Double] = []
@@ -1863,7 +1943,8 @@ struct LyricLineContent: View {
          rowHeight: CGFloat = 0,
          interludeStart: Double? = nil, interludeEnd: Double? = nil,
          interludeState: LyricInterludeModel? = nil, interludeIndex: Int = -1,
-         isRightAligned: Bool = false) {
+         isRightAligned: Bool = false,
+         backingVocalState: LyricBackingVocalModel? = nil) {
         self.text = text
         self.fontSize = fontSize
         self.words = words
@@ -1880,6 +1961,7 @@ struct LyricLineContent: View {
         self.interludeState = interludeState
         self.interludeIndex = interludeIndex
         self.isRightAligned = isRightAligned
+        self.backingVocalState = backingVocalState
     }
 
     /// v2.6.5 — 활성 줄 저음 호흡(`ActiveLineBreath` 최대 1.06× · anchor .leading)이 오른쪽 클립 경계를 넘지 않도록
@@ -1958,6 +2040,31 @@ struct LyricLineContent: View {
         }
     }
 
+    /// v2.6.8 — 배경 보컬이 **지금 자리를 차지해야 하는지**.
+    /// - `always`: 배경 보컬이 있는 줄이면 항상(기존과 동일).
+    /// - `timedOnly`: 재생 위치가 구간 안일 때만(타임스탬프 없는 텍스트는 줄이 활성일 때만).
+    ///   구간 밖이면 숨김(opacity 0)만 하는 게 아니라 **레이아웃에서 아예 빼서** 빈 공간이 남지 않는다.
+    private var backingVocalVisible: Bool {
+        guard hasBackingVocals else { return false }
+        switch backingVocalMode {
+        case .always: return true
+        case .timedOnly:
+            if bgTimedWindow != nil { return bgReveal > 0.001 }
+            return isActive
+        }
+    }
+
+    /// v2.6.8 — 가사 열 레이아웃 모델에 "이 줄이 지금 배경 보컬 자리를 차지한다"를 알린다.
+    private func syncBackingVocalVisibility() {
+        guard let state = backingVocalState else { return }
+        if backingVocalMode == .timedOnly {
+            state.setVisible(backingVocalVisible, index: interludeIndex)
+        } else {
+            // 항상 표시 모드에서는 자리 표시 모델을 쓸 필요가 없다(위성이 남아 있으면 지운다).
+            state.setVisible(false, index: interludeIndex)
+        }
+    }
+
     /// v2.6.5 — 간주 구간의 열림·진행률·호흡 파형을 재생 위치에서 갱신한다.
     private func updateInterlude(at t: Double) {
         guard let start = interludeStart, let end = interludeEnd, end > start else {
@@ -2030,6 +2137,8 @@ struct LyricLineContent: View {
             } else {
                 lyricBody
                     .frame(height: rowHeight > 0 ? rowHeight : nil, alignment: .center)
+                    // v2.6.8 — 배경 보컬이 구간에 들어오고 나갈 때 행 높이가 부드럽게 열리고 접히게(아래 가사가 스르르 밀림).
+                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: backingVocalVisible)
             }
         }
         .padding(isRightAligned ? .leading : .trailing, trailingInset)
@@ -2075,7 +2184,19 @@ struct LyricLineContent: View {
             }
         }
         .onChange(of: backingVocalMode) { _, _ in
-            bgReveal = backingVocalReveal(at: playhead.position)
+            let reveal = backingVocalReveal(at: playhead.position)
+            bgReveal = reveal
+            // @State 쓰기 직후 같은 턴에서 읽으면 이전 값일 수 있어, 방금 계산한 reveal로 직접 알린다.
+            if backingVocalMode == .timedOnly {
+                let visible = bgTimedWindow == nil ? isActive : reveal > 0.001
+                backingVocalState?.setVisible(visible, index: interludeIndex)
+            } else {
+                backingVocalState?.setVisible(false, index: interludeIndex)
+            }
+        }
+        // v2.6.8 — 보임/숨김 상태가 바뀌면 가사 열 레이아웃에 자리 차지 여부를 알린다.
+        .onChange(of: backingVocalVisible) { _, _ in
+            syncBackingVocalVisibility()
         }
         .onAppear {
             if isInterlude {
@@ -2088,13 +2209,25 @@ struct LyricLineContent: View {
             if isActive, let bwords = bgWordList {
                 bgFills = computeFills(at: playhead.position, words: bwords)
             }
-            bgReveal = backingVocalReveal(at: playhead.position)
+            let reveal = backingVocalReveal(at: playhead.position)
+            bgReveal = reveal
+            if backingVocalMode == .timedOnly {
+                let visible = bgTimedWindow == nil ? isActive : reveal > 0.001
+                backingVocalState?.setVisible(visible, index: interludeIndex)
+            } else {
+                backingVocalState?.setVisible(false, index: interludeIndex)
+            }
+        }
+        .onDisappear {
+            // 화면 밖으로 밀려 사라진 줄은 자리 표시를 지운다(구간이 지나간 뒤 빈 자리가 남지 않게).
+            backingVocalState?.setVisible(false, index: interludeIndex)
         }
     }
 
     /// 일반 가사 줄 — 본줄(+ 단어별 카라오케) 아래에 배경 보컬.
     private var lyricBody: some View {
-        VStack(alignment: lineAlignment, spacing: hasBackingVocals ? bgFontSize * 0.16 : 0) {
+        let showBackingVocal = backingVocalVisible
+        return VStack(alignment: lineAlignment, spacing: showBackingVocal ? bgFontSize * 0.16 : 0) {
             Group {
                 if let words, !words.isEmpty {
                     karaokeText(words: words)
@@ -2112,9 +2245,12 @@ struct LyricLineContent: View {
                                 radius: isActive ? 9 : 0)
                 }
             }
-            if hasBackingVocals {
+            // v2.6.8 — '구간에만 표시'에서는 구간 밖에 배경 보컬을 **레이아웃에서 아예 빼** 빈 공간이 남지 않는다.
+            // (`always`는 기존처럼 항상 포함 · 고정 높이.)
+            if hasBackingVocals && showBackingVocal {
                 backingVocalLine
                     .opacity(backingVocalOpacity)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                     .animation(.easeInOut(duration: 0.28), value: isActive)
             }
         }
@@ -2152,19 +2288,9 @@ struct LyricLineContent: View {
         let activeFills: [Double] = isActive
             ? (fills.count == words.count ? fills : computeFills(at: playhead.position, words: words))
             : []
-        var combined = Text("")
-        for (i, word) in words.enumerated() {
-            let p = i < activeFills.count ? activeFills[i] : 1.0
-            let opacity = isActive ? (0.35 + 0.65 * p) : 1.0
-            combined = combined + Text(word.text).foregroundStyle(Color.white.opacity(opacity))
-        }
-        return combined
-            .font(.system(size: fontSize, weight: .bold))
-            .lineLimit(2)
-            .lineSpacing(fontSize * 0.06)
-            .multilineTextAlignment(textAlignment)
-            .minimumScaleFactor(0.82)
-            .truncationMode(.tail)
+        // v2.6.8 — Apple Music Sing풍 음절별 카라오케 + 지속 시간 기반 팝(느린 음은 드리미하게, 빠른 음은 스케일 없이).
+        return SingKaraokeLine(words: words, activeFills: activeFills, isActive: isActive,
+                               fontSize: fontSize, lineEnd: lineEnd, isRightAligned: isRightAligned)
             .frame(maxWidth: .infinity, alignment: frameAlignment)
             .shadow(color: isActive ? Color.white.opacity(0.22) : Color.clear, radius: isActive ? 8 : 0)
     }
@@ -2205,5 +2331,114 @@ struct LyricLineContent: View {
             .minimumScaleFactor(0.82)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: frameAlignment)
+    }
+}
+
+
+// MARK: - v2.6.8 Apple Music Sing풍 음절별 카라오케 (지속 시간 기반 팝)
+
+/// 음절(단어) 뷰를 공백 없이 이어 붙이며 폭이 넘치면 줄바꿈하는 가사 전용 플로우 레이아웃.
+/// (단어마다 `scaleEffect` 팝을 주려면 연결된 `Text` 한 덩어리 대신 음절별 뷰가 필요하다.)
+private struct SingSyllableFlow: Layout {
+    var lineSpacing: CGFloat = 0
+    var alignTrailing: Bool = false
+
+    private struct Row {
+        var items: [(index: Int, x: CGFloat, size: CGSize)]
+        var width: CGFloat
+        var height: CGFloat
+    }
+
+    private func rows(subviews: Subviews, maxWidth: CGFloat) -> [Row] {
+        var rows: [Row] = []
+        var current = Row(items: [], width: 0, height: 0)
+        for (i, v) in subviews.enumerated() {
+            let s = v.sizeThatFits(.unspecified)
+            if current.width > 0 && current.width + s.width > maxWidth + 0.5 {
+                rows.append(current)
+                current = Row(items: [], width: 0, height: 0)
+            }
+            current.items.append((i, current.width, s))
+            current.width += s.width
+            current.height = max(current.height, s.height)
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rs = rows(subviews: subviews, maxWidth: maxWidth)
+        let gap = CGFloat(max(0, rs.count - 1)) * lineSpacing
+        let height = rs.reduce(0) { $0 + $1.height } + gap
+        let width = rs.map(\.width).max() ?? 0
+        return CGSize(width: proposal.width ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rs = rows(subviews: subviews, maxWidth: bounds.width)
+        var y = bounds.minY
+        for row in rs {
+            let offsetX = alignTrailing ? max(0, bounds.width - row.width) : 0
+            for item in row.items {
+                subviews[item.index].place(at: CGPoint(x: bounds.minX + offsetX + item.x, y: y),
+                                           proposal: ProposedViewSize(item.size))
+            }
+            y += row.height + lineSpacing
+        }
+    }
+}
+
+/// v2.6.8 — Apple Music Sing 스타일 **음절(단어)별 카라오케 + 지속 시간 기반 팝**.
+/// - 각 음절은 자기 `[time, end]` 구간에서 불투명도가 0.35 → 1.0으로 차오른다.
+/// - 팝 강도는 그 음절이 불리는 **길이(span)** 로 나뉜다:
+///   · 느린 음(≥ 0.45초): 천천히 부풀었다 가라앉는 드리미한 팝(최대 1.08×) + 은은한 흰 글로우
+///   · 중간(0.18초 ≤ span < 0.45초): 짧고 또렷한 바운스(최대 1.04×)
+///   · 아주 빠름(< 0.18초): 스케일 팝 없음(1.0×) — 채움·불투명도만 매끄럽게 흘러 연타 가사가 떨리지 않는다
+private struct SingKaraokeLine: View {
+    let words: [LyricWord]
+    /// 활성 줄일 때 음절별 진행률(0…1) — 비활성이면 빈 배열.
+    let activeFills: [Double]
+    let isActive: Bool
+    let fontSize: CGFloat
+    let lineEnd: Double
+    let isRightAligned: Bool
+
+    private func span(of index: Int) -> Double {
+        let w = words[index]
+        let end: Double
+        if let explicit = w.end, explicit > w.time {
+            end = explicit
+        } else if index + 1 < words.count {
+            end = max(words[index + 1].time, w.time + 0.05)
+        } else {
+            end = max(w.time + 0.3, min(lineEnd, w.time + 0.9))
+        }
+        return max(0.05, end - w.time)
+    }
+
+    var body: some View {
+        SingSyllableFlow(lineSpacing: fontSize * 0.06, alignTrailing: isRightAligned) {
+            ForEach(words.indices, id: \.self) { i in
+                let p: Double = isActive ? (i < activeFills.count ? activeFills[i] : 1.0) : 0.0
+                let opacity: Double = isActive ? (0.35 + 0.65 * p) : 1.0
+                let span = span(of: i)
+                let bell = sin(Double.pi * min(1.0, max(0.0, p)))
+                let popScale: CGFloat
+                if isActive && span >= 0.45 {
+                    popScale = 1.0 + 0.08 * CGFloat(bell)          // 느린 음: 드리미하게 1.08×
+                } else if isActive && span >= 0.18 {
+                    popScale = 1.0 + 0.04 * CGFloat(bell)          // 중간: 또렷한 1.04×
+                } else {
+                    popScale = 1.0                                  // 아주 빠른 음: 스케일 없음
+                }
+                let glow: Double = (isActive && span >= 0.45) ? 0.34 * bell : 0.0
+                Text(words[i].text)
+                    .font(.system(size: fontSize, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(opacity))
+                    .shadow(color: Color.white.opacity(glow), radius: glow > 0.01 ? fontSize * 0.26 : 0)
+                    .scaleEffect(popScale, anchor: .center)
+            }
+        }
     }
 }

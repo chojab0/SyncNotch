@@ -26,6 +26,10 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var albumPalette: NotchPalette = .defaultPalette
     /// v2.4.0: 흐르는 색 메시(fluid mesh) 배경용 5색 팔레트 — 표지에서 대표색·위·아래·왼·오른쪽 색을 뽑는다.
     @Published private(set) var albumMesh: AlbumMeshPalette = .fallback
+    /// v2.6.8 — `albumMesh`가 **어떤 곡(trackKey)의 표지에서 뽑혔는지**를 함께 기록한다.
+    /// 곡이 바뀌는 순간 이전 곡 팔레트가 새 곡 이름으로 적용되어 **배경이 한 곡 밀리는** 사고를 막는다.
+    /// 항상 `albumMesh`보다 **먼저** 갱신된다(방출 시점에 짝이 맞도록).
+    private(set) var albumMeshTrackKey: String = ""
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var lyricsSource: String?
     @Published private(set) var lyricsLoading = false
@@ -260,6 +264,7 @@ final class PlayerEngine: ObservableObject {
         lyricsFailed = false
         artwork = nil
         albumPalette = .defaultPalette
+        albumMeshTrackKey = ""
         albumMesh = .fallback
         currentLineIndex = nil
         if clock.lyricPosition != 0 { clock.lyricPosition = 0 }
@@ -285,6 +290,7 @@ final class PlayerEngine: ObservableObject {
         if abs(newLyric - clock.lyricPosition) > 0.0001 { clock.lyricPosition = newLyric }
         artwork = nil
         albumPalette = .defaultPalette
+        albumMeshTrackKey = ""
         albumMesh = .fallback
         publishBar()
 
@@ -294,6 +300,7 @@ final class PlayerEngine: ObservableObject {
         if let cached = artworkLoader.cachedImage(trackKey: key) {
             artwork = cached
             albumPalette = AlbumPaletteExtractor.palette(from: cached)
+            albumMeshTrackKey = key
             albumMesh = AlbumPaletteExtractor.meshPalette(from: cached)
         }
 
@@ -341,7 +348,24 @@ final class PlayerEngine: ObservableObject {
         artworkLoader.store(image, trackKey: trackKey)
         artwork = image
         albumPalette = AlbumPaletteExtractor.palette(from: image)
+        // v2.6.8 — 한 곡 밀림 방지: 팔레트가 어느 곡의 표지에서 나왔는지 먼저 기록한 뒤 발행한다.
+        albumMeshTrackKey = trackKey
         albumMesh = AlbumPaletteExtractor.meshPalette(from: image)
+    }
+
+    /// v2.6.8 — 표지가 있는데도 색 메시가 아직 폴백이면 표지에서 다시 뽑는다.
+    /// (시작 타이밍·표지 표현 차이로 폴백이 고착되는 것을 원천 차단)
+    @discardableResult
+    func ensureAlbumMesh() -> AlbumMeshPalette {
+        if albumMesh == .fallback, let art = artwork {
+            let key = snapshot.isActive ? snapshot.trackKey : ""
+            let recomputed = AlbumPaletteExtractor.meshPalette(from: art)
+            if recomputed != .fallback {
+                albumMeshTrackKey = key
+                if recomputed != albumMesh { albumMesh = recomputed }
+            }
+        }
+        return albumMesh
     }
 
     private func tick() {

@@ -47,9 +47,9 @@ func formatClock(_ seconds: Double) -> String {
 /// 접힘 ↔ 펼침 ↔ HUD/연결/충전 ↔ 잠금/해제까지 — 노치의 모든 상태 전환에 같은 스프링을 쓴다.
 enum NotchMotion {
     /// 커질 때(펼침 · 보조 알약 등장): 살짝 탄성 있는 다이나믹 아일랜드 스프링.
-    static let expand = Animation.spring(response: 0.35, dampingFraction: 0.72)
+    static let expand = Animation.spring(response: 0.42, dampingFraction: 0.68)
     /// 줄어들 때(접힘 · 보조 알약 퇴장): v2.6.2 — "인 아웃 그거 해야지" — 가속 후 부드럽게 감속하는 크리스프한 ease-in-out 커브.
-    static let collapse = Animation.timingCurve(0.42, 0.0, 0.22, 1.0, duration: 0.34)
+    static let collapse = Animation.spring(response: 0.36, dampingFraction: 0.78)
     /// v2.6.2 — 접기 1단계에서 펼친 카드 내용이 알약이 좁혀지는 동안 먼저 빠르게 사라지는 ease-out (날개 복귀와 박자를 맞춘다).
     static let collapseContentFade = Animation.easeOut(duration: 0.15)
     /// 잠금 해제 → 컴팩트 노치: 접힘과 같은 스프링으로 끊김 없이 이어진다.
@@ -58,14 +58,14 @@ enum NotchMotion {
     static let wingRecede = Animation.easeIn(duration: 0.075)
     /// v2.6.0 — 펼치기 1단계: 컴팩트 날개 내용(아트·스펙트럼 또는 타이머 링·시간)이 가운데로 오므라들며 사라지는 ease-in (~0.11초).
     /// 이 동작이 끝난 뒤에야 펼친 카드가 바깥으로 피어난다 ("노치가 안쪽으로 사라짐 >> 펼쳐짐").
-    static let wingTuck = Animation.easeIn(duration: 0.11)
+    static let wingTuck = Animation.timingCurve(0.55, 0.0, 1.0, 0.45, duration: 0.12)
     /// v2.6.0 — 접기 2단계: 카드가 notchWidth까지 닫힌 뒤 컴팩트 날개 내용이 바깥으로 미끄러져 나오는 스프링 (~0.12초).
-    static let wingReveal = Animation.spring(response: 0.22, dampingFraction: 0.80)
+    static let wingReveal = Animation.spring(response: 0.32, dampingFraction: 0.68)
     /// v2.6.0 — 펼치기 1단계(날개 오므라들기) 지속 시간(초).
-    static let wingTuckDuration: Double = 0.11
+    static let wingTuckDuration: Double = 0.12
     /// v2.6.0 — 접기 1단계: 펼친 카드가 notchWidth까지 닫히는 `collapse` 스프링이 정착할 때까지 기다리는 시간(초).
     /// 이 시간 뒤에야 컴팩트 날개 내용이 다시 나타난다 ("노치가 없어짐 >> 노치가 표시됨").
-    static let collapseSettleDelay: Double = 0.30
+    static let collapseSettleDelay: Double = 0.22
     /// v2.6.0 — 접기 2단계 날개 등장 스프링이 끝난 뒤 `.visible`로 정리하기까지의 시간(초).
     static let wingRevealSettleDelay: Double = 0.20
     /// 펼칠 때만 7.5pt → 0pt로 걷히는 초점 모션 블러 (v2.5.4 — 120Hz에서도 눈에 보이도록 7.5pt · 0.28초 ease-out)

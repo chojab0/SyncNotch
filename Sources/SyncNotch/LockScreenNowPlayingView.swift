@@ -703,6 +703,8 @@ final class FullArtLockModel: ObservableObject {
     let progress = FullArtProgressModel()
     /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(Apple Music 점 3개) — 가사 열 레이아웃이 구독한다.
     let interlude = LyricInterludeModel()
+    /// v2.6.8 — '구간에만 표시'에서 지금 자리를 차지하는 배경 보컬 줄 인덱스 — 가사 열 레이아웃이 구독한다.
+    let backingVocal = LyricBackingVocalModel()
 }
 
 /// v2.6.1 — 전체 앨범 배경 진행 막대 전용 모델(20fps 갱신이 화면 전체를 다시 그리지 않게 분리).
@@ -793,7 +795,7 @@ struct LockFullArtBackdropView: View {
             leftColumn
                 .frame(width: artSide)
             Color.clear.frame(width: columnGap, height: 1)
-            FullArtLyricsColumn(model: model, interlude: model.interlude)
+            FullArtLyricsColumn(model: model, interlude: model.interlude, backingVocal: model.backingVocal)
                 .frame(width: lyricsWidth, height: contentHeight)
         }
         .padding(.leading, sidePadding)
@@ -1082,6 +1084,8 @@ private struct FullArtLyricsColumn: View {
     @ObservedObject var model: FullArtLockModel
     /// v2.6.5 — 지금 펼쳐진 간주 줄 인덱스(점 3개) — 바뀔 때만 가사 열 레이아웃을 다시 계산한다.
     @ObservedObject var interlude: LyricInterludeModel
+    /// v2.6.8 — '구간에만 표시'에서 지금 자리를 차지하는 배경 보컬 줄 인덱스 — 바뀔 때만 레이아웃을 다시 계산한다.
+    @ObservedObject var backingVocal: LyricBackingVocalModel
 
     private struct LyricsLayout {
         var fontSize: CGFloat
@@ -1134,7 +1138,9 @@ private struct FullArtLyricsColumn: View {
         // v2.6.5 — 활성 줄이 오른쪽 클립 경계를 넘지 않도록 줄 폭의 6%를 안쪽 여유로 비워 둔다.
         let trailingInset = LyricLineContent.trailingBreathInset(forWidth: width)
         let layout = makeLayout(lines: model.lines, baseSize: baseSize, columnWidth: width - trailingInset,
-                                openInterlude: interlude.openIndex)
+                                openInterlude: interlude.openIndex,
+                                backingVocalMode: model.backingVocalMode,
+                                visibleBackingIndices: backingVocal.visibleIndices)
         let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
         let anchorY = height * 0.5
         let scrollCenter = layout.centerY(of: current)
@@ -1168,11 +1174,15 @@ private struct FullArtLyricsColumn: View {
                                         interludeState: self.interlude,
                                         interludeIndex: i,
                                         playhead: model.playhead,
-                                        nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
+                                        nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0,
+                                        backingVocalState: backingVocal)
                             .scaleEffect(rowScale, anchor: rightAligned ? .trailing : .leading)
                             .opacity(rowOpacity)
                             .offset(y: rowYOffset)
                             .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
+                            // v2.6.8 — 배경 보컬 자리 열림/접힘에 따라 앵커·행 높이가 부드럽게 따라간다.
+                            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: rowYOffset)
+                            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: layout.rowHeights)
                     } else {
                         Color.clear
                             .frame(width: width, height: layout.rowEffHeights[i])
@@ -1196,8 +1206,11 @@ private struct FullArtLyricsColumn: View {
 
     /// 가장 긴 줄도 두 줄 안에 들어오도록 폰트 크기를 조금 낮추고, 줄마다 실제 높이(1줄/2줄)를 재어 스크롤 오프셋을 정확히 맞춘다.
     /// v2.6.5 — `openInterlude`: 지금 펼쳐져 있는 간주 줄 인덱스(없으면 nil). 닫힌 간주 줄은 0 높이로 접힌다.
+    /// v2.6.8 — `backingVocalMode` · `visibleBackingIndices`: '구간에만 표시'에서는 구간 밖 배경 보컬 몫을 행 높이에서 뺀다.
     private func makeLayout(lines: [LyricLine], baseSize: CGFloat, columnWidth: CGFloat,
-                            openInterlude: Int? = nil) -> LyricsLayout {
+                            openInterlude: Int? = nil,
+                            backingVocalMode: BackingVocalDisplayMode = .always,
+                            visibleBackingIndices: Set<Int> = []) -> LyricsLayout {
         let width = max(120, columnWidth)
         func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
         func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
@@ -1222,7 +1235,13 @@ private struct FullArtLyricsColumn: View {
             let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
             let hasBg = !(lines[i].bgText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !((lines[i].bgWords ?? []).isEmpty)
-            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (hasBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
+            // v2.6.8 — '구간에만 표시'에서 지금 구간 밖이면 배경 보컬은 자리를 차지하지 않는다(빈 공간 0).
+            let showBg: Bool
+            switch backingVocalMode {
+            case .always: showBg = hasBg
+            case .timedOnly: showBg = hasBg && visibleBackingIndices.contains(i)
+            }
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap + (showBg ? bgLineHeight + fontSize * 0.78 * 0.16 : 0)
             // v2.6.5 — 간주 줄(`♪`)은 펼쳐졌을 때만 제 높이를 차지하고, 닫히면 0 높이로 접힌다.
             let isInterludeLine = text == LyricDisplayList.interludeText
             let effH: CGFloat = isInterludeLine ? ((openInterlude == i) ? h : 0) : h
@@ -1250,6 +1269,8 @@ private struct FullArtLyricRow: View {
     let interludeIndex: Int
     let playhead: LiveLyricPlayhead
     let nextTime: Double
+    /// v2.6.8 — '구간에만 표시' 배경 보컬 자리 표시 공용 상태(가사 열 레이아웃과 공유).
+    var backingVocalState: LyricBackingVocalModel? = nil
 
     var body: some View {
         let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1267,7 +1288,8 @@ private struct FullArtLyricRow: View {
                                 rowHeight: rowHeight,
                                 interludeStart: interludeStart, interludeEnd: interludeEnd,
                                 interludeState: interludeState, interludeIndex: interludeIndex,
-                                isRightAligned: rightAligned)
+                                isRightAligned: rightAligned,
+                                backingVocalState: backingVocalState)
             .frame(width: width, alignment: rightAligned ? .trailing : .leading)
     }
 }
