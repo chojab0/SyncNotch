@@ -2419,26 +2419,32 @@ private struct SingKaraokeLine: View {
 
     var body: some View {
         SingSyllableFlow(lineSpacing: fontSize * 0.06, alignTrailing: isRightAligned) {
-            ForEach(words.indices, id: \.self) { i in
-                let p: Double = isActive ? (i < activeFills.count ? activeFills[i] : 1.0) : 0.0
-                let opacity: Double = isActive ? (0.35 + 0.65 * p) : 1.0
-                let span = span(of: i)
-                let bell = sin(Double.pi * min(1.0, max(0.0, p)))
-                let popScale: CGFloat
-                if isActive && span >= 0.45 {
-                    popScale = 1.0 + 0.08 * CGFloat(bell)          // 느린 음: 드리미하게 1.08×
-                } else if isActive && span >= 0.18 {
-                    popScale = 1.0 + 0.04 * CGFloat(bell)          // 중간: 또렷한 1.04×
-                } else {
-                    popScale = 1.0                                  // 아주 빠른 음: 스케일 없음
-                }
-                let glow: Double = (isActive && span >= 0.45) ? 0.34 * bell : 0.0
-                Text(words[i].text)
-                    .font(.system(size: fontSize, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(opacity))
-                    .shadow(color: Color.white.opacity(glow), radius: glow > 0.01 ? fontSize * 0.26 : 0)
-                    .scaleEffect(popScale, anchor: .center)
+            // 다른 가사 ForEach와 같은 `0..<count` 형태 — 인덱스는 항상 Int.
+            ForEach(0..<words.count, id: \.self) { i in
+                syllable(at: i)
             }
         }
+    }
+
+    /// 음절 하나 — 채움 불투명도 + 지속 시간 기반 팝 스케일 + 느린 음 글로우.
+    private func syllable(at i: Int) -> some View {
+        let p: Double = isActive ? (i < activeFills.count ? activeFills[i] : 1.0) : 0.0
+        let opacity: Double = isActive ? (0.35 + 0.65 * p) : 1.0
+        let span = span(of: i)
+        let bell = sin(Double.pi * min(1.0, max(0.0, p)))
+        let popScale: CGFloat
+        if isActive && span >= 0.45 {
+            popScale = 1.0 + 0.08 * CGFloat(bell)          // 느린 음: 드리미하게 1.08×
+        } else if isActive && span >= 0.18 {
+            popScale = 1.0 + 0.04 * CGFloat(bell)          // 중간: 또렷한 1.04×
+        } else {
+            popScale = 1.0                                  // 아주 빠른 음: 스케일 없음
+        }
+        let glow: Double = (isActive && span >= 0.45) ? 0.34 * bell : 0.0
+        return Text(words[i].text)
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundStyle(Color.white.opacity(opacity))
+            .shadow(color: Color.white.opacity(glow), radius: glow > 0.01 ? fontSize * 0.26 : 0)
+            .scaleEffect(popScale, anchor: .center)
     }
 }
