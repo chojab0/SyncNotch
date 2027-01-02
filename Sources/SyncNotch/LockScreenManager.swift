@@ -104,6 +104,11 @@ final class LockScreenManager: ObservableObject {
     private var workspaceTokens: [NSObjectProtocol] = []
     private var generation = 0
     private var started = false
+    /// v2.7.4 — macOS 스크린 보호기(화면 보호기)가 지금 떠 있는지.
+    /// '스크린 보호기 시작 후 암호 요구'가 꺼져 있으면(또는 지연 시간 전이면) 그동안 잠금 노치(Touch ID·비밀번호)를 띄우지 않는다.
+    private var isScreensaverActive = false
+    private var screensaverStartAt: Date?
+    private var screensaverRevealWork: DispatchWorkItem?
 
     // v2.4.3 — 잠금 중에만 살아 있는 감시 상태
     private var lastAuthFailureAt: Date?
@@ -173,6 +178,13 @@ final class LockScreenManager: ObservableObject {
         distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.handleScreenUnlocked() }
         })
+        // v2.7.4 — 스크린 보호기 시작/종료 감시: '암호 요구'가 꺼져 있으면 보호기 중 잠금 노치를 띄우지 않는다.
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleScreensaver(active: true) }
+        })
+        distributedTokens.append(dnc.addObserver(forName: NSNotification.Name("com.apple.screensaver.didstop"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleScreensaver(active: false) }
+        })
 
         let wc = NSWorkspace.shared.notificationCenter
         workspaceTokens.append(wc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -234,6 +246,10 @@ final class LockScreenManager: ObservableObject {
     func stop() {
         reconcileWork?.cancel()
         reconcileWork = nil
+        screensaverRevealWork?.cancel()
+        screensaverRevealWork = nil
+        isScreensaverActive = false
+        screensaverStartAt = nil
         generation += 1
         stopLockedWatchers()
         authFailureResetWork?.cancel()
@@ -257,7 +273,61 @@ final class LockScreenManager: ObservableObject {
 
     // MARK: - 실제 잠금/해제
 
+    /// v2.7.4 — `com.apple.screensaver` 환경설정에서 '스크린 보호기 시작 후 암호 요구'까지 남은 조건.
+    /// - `askForPassword` 0(또는 없음) → 요구 안 함 → 보호기 중에는 잠금 UI 금지(true).
+    /// - `askForPassword` 1 → `askForPasswordDelay`초가 지나야 잠금 UI 허용.
+    private func screensaverBlocksLockUI() -> Bool {
+        guard isScreensaverActive else { return false }
+        let prefs = UserDefaults(suiteName: "com.apple.screensaver")
+        let ask = (prefs?.object(forKey: "askForPassword") as? NSNumber)?.intValue ?? 0
+        if ask == 0 { return true }
+        let delay = max(0.0, (prefs?.object(forKey: "askForPasswordDelay") as? NSNumber)?.doubleValue ?? 0.0)
+        if delay <= 0 { return false }
+        let elapsed = screensaverStartAt.map { Date().timeIntervalSince($0) } ?? delay
+        return elapsed < delay
+    }
+
+    /// v2.7.4 — 스크린 보호기 시작/종료. 시작 때는 조건(암호 요구·지연)을 확인하고, 종료 때는 실제 잠금 상태로 다시 맞춘다.
+    private func handleScreensaver(active: Bool) {
+        screensaverRevealWork?.cancel()
+        screensaverRevealWork = nil
+        if active {
+            isScreensaverActive = true
+            screensaverStartAt = Date()
+            AppLogger.shared.log("스크린 보호기 시작 — 암호 요구 확인")
+            let prefs = UserDefaults(suiteName: "com.apple.screensaver")
+            let ask = (prefs?.object(forKey: "askForPassword") as? NSNumber)?.intValue ?? 0
+            let delay = max(0.0, (prefs?.object(forKey: "askForPasswordDelay") as? NSNumber)?.doubleValue ?? 0.0)
+            if ask != 0 {
+                if delay <= 0.05 {
+                    reconcileWithSystem()
+                } else {
+                    // 지연이 끝나는 순간 실제 잠금 상태를 다시 확인한다(그때까지는 잠금 UI를 띄우지 않는다).
+                    let work = DispatchWorkItem { [weak self] in
+                        Task { @MainActor [weak self] in self?.reconcileWithSystem() }
+                    }
+                    screensaverRevealWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.35, execute: work)
+                }
+            } else if isLocked && !Self.screenIsActuallyLocked() {
+                // 암호 요구가 꺼져 있는데 보호기 때문에 잠금 UI가 떠 있었다면 즉시 내린다.
+                handleScreenUnlocked()
+            }
+        } else {
+            isScreensaverActive = false
+            screensaverStartAt = nil
+            AppLogger.shared.log("스크린 보호기 종료 — 실제 잠금 상태로 재확인")
+            reconcileWithSystem()
+        }
+    }
+
     private func handleScreenLocked() {
+        // v2.7.4 — 스크린 보호기 중 '암호 요구'가 아직 충족되지 않았으면 잠금 노치를 띄우지 않는다.
+        // (Cmd+Ctrl+Q·전원 버튼 잠금처럼 보호기가 아닐 때의 잠금은 그대로 동작한다.)
+        if screensaverBlocksLockUI() {
+            AppLogger.shared.log("스크린 보호기 중(암호 요구 전) → 잠금 노치 표시 보류")
+            return
+        }
         isLocked = true
         generation += 1
         // v2.4.4 — 새 잠금은 항상 새 시퀀스: 이전 해제의 비밀번호 스냅샷·해제 시각을 초기화한다.
