@@ -2392,54 +2392,92 @@ struct LyricLineContent: View {
         return 1.0 - pow(1.0 - clamped, 1.7)
     }
 
-    /// 단어별 실제 구간으로 채움 진행률을 계산한다.
-    /// - `word.end`(Apple Music TTML 원본 종료 시각)이 있으면 그 구간 전체를 쓴다 — 길게 끄는 음은 천천히,
-    ///   짧은 음절은 빠르게, 단어 사이 공백(쉼)에서는 멈춰 있다.
-    /// - Enhanced LRC처럼 end가 없으면 다음 단어 시작(마지막 단어는 줄 끝, 최대 0.9초)까지를 구간으로 쓴다.
-    /// v2.7.0 — Sing 음절 리프트 포락선(0…1): 그 음절이 시작될 때 빠르게(최대 0.20초) 부드럽게 떠오르고,
-    /// 음절이 끝난 뒤 0.34초 동안 살며시 내려앉는다. 활성 줄이 아니게 된 뒤에도 이 값은 재생 위치를 따라
-    /// 자연스럽게 0으로 가라앉는다(줄 전환 때 툭 내려앉지 않음).
-    private static func smooth01(_ x: Double) -> Double {
-        let c = min(1.0, max(0.0, x))
-        return c * c * (3.0 - 2.0 * c)
+    /// v2.7.3 — 단어 하나의 실제 발음 구간(초). `end`(Apple Music TTML 원본 종료 시각)가 있으면 그 구간 전체를
+    /// 쓰고(길게 끄는 음은 천천히), 없으면 다음 단어 시작(마지막 단어는 줄 끝, 최대 0.9초)까지를 쓴다.
+    private func wordSpan(at i: Int, words: [LyricWord]) -> Double {
+        let w = words[i]
+        let end: Double
+        if let explicit = w.end, explicit > w.time {
+            end = explicit
+        } else if i + 1 < words.count {
+            end = max(words[i + 1].time, w.time + 0.05)
+        } else {
+            end = max(w.time + 0.3, min(lineEnd, w.time + 0.9))
+        }
+        return max(0.05, end - w.time)
     }
 
-    private func computeLifts(at t: Double, words: [LyricWord]) -> [Double] {
-        var result: [Double] = []
+    /// v2.7.3 — 단어 하나를 **글자(음절) 조각**으로 나눈다. 공백이 아닌 글자 수 n으로 단어 구간 `[start, start+span)`을
+    /// 균등하게 n등분하고, 공백 글자는 시간을 차지하지 않는다(소리도 없고 띄우지도 않는다).
+    private static func charSlices(_ text: String, start: Double, span: Double)
+        -> [(text: Character, isSpace: Bool, start: Double, span: Double)] {
+        let chars = Array(text)
+        let spoken = max(1, chars.filter { !$0.isWhitespace }.count)
+        let slice = max(0.02, span / Double(spoken))
+        var out: [(text: Character, isSpace: Bool, start: Double, span: Double)] = []
+        out.reserveCapacity(chars.count)
+        var k = 0
+        for ch in chars {
+            if ch.isWhitespace {
+                out.append((ch, true, start, 0))
+            } else {
+                out.append((ch, false, start + Double(k) * slice, slice))
+                k += 1
+            }
+        }
+        return out
+    }
+
+    /// v2.7.0 → v2.7.3 — **글자(음절)별** 리프트 포락선(0…1), 단어 → 글자 배열.
+    /// 그 글자가 시작될 때 코사인 이징으로 부드럽게 떠오르고(최대 0.16초), 글자가 끝난 뒤 0.36초 동안
+    /// 코사인 곡선(정점·바닥 모두 기울기 0 → C¹ 연속)으로 살며시 내려앉는다.
+    /// 앞 글자가 내려앉는 동안 다음 글자가 떠올라 이웃 글자의 포락선이 겹치며 물결처럼 흐른다.
+    /// 활성 줄이 아니게 된 뒤에도 이 값은 재생 위치를 따라 자연스럽게 0으로 가라앉는다(줄 전환 때 툭 내려앉지 않음).
+    private func computeLifts(at t: Double, words: [LyricWord]) -> [[Double]] {
+        var result: [[Double]] = []
         result.reserveCapacity(words.count)
         for (i, word) in words.enumerated() {
-            let end: Double
-            if let explicit = word.end, explicit > word.time {
-                end = explicit
-            } else if i + 1 < words.count {
-                end = max(words[i + 1].time, word.time + 0.05)
-            } else {
-                end = max(word.time + 0.3, min(lineEnd, word.time + 0.9))
+            let slices = Self.charSlices(word.text, start: word.time, span: wordSpan(at: i, in: words))
+            var row: [Double] = []
+            row.reserveCapacity(slices.count)
+            for sl in slices {
+                if sl.isSpace { row.append(0); continue }
+                let attack = min(0.16, max(0.05, sl.span * 0.55))
+                let release = 0.36
+                let riseP = min(1.0, max(0.0, (t - sl.start) / attack))
+                let rise = 0.5 - 0.5 * cos(Double.pi * riseP)          // 0 → 1, 양끝 기울기 0
+                let fallP = min(1.0, max(0.0, (t - (sl.start + sl.span)) / release))
+                let fall = 0.5 + 0.5 * cos(Double.pi * fallP)          // 1 → 0, 양끝 기울기 0
+                row.append(max(0.0, min(1.0, rise * fall)))
             }
-            let span = max(0.05, end - word.time)
-            let attack = min(0.20, max(0.06, span * 0.55))
-            let release = 0.34
-            let rise = Self.smooth01((t - word.time) / attack)
-            let fall = 1.0 - Self.smooth01((t - end) / release)
-            result.append(max(0.0, min(1.0, rise * fall)))
+            result.append(row)
         }
         return result
     }
 
-    private func computeFills(at t: Double, words: [LyricWord]) -> [Double] {
+    /// v2.7.3 — **글자(음절)별** 채움 진행률(0…1), 단어 → 글자 배열. 글자 하나가 불리는 동안 그 글자 폭만큼 차오른다.
+    private func computeFills(at t: Double, words: [LyricWord]) -> [[Double]] {
+        var result: [[Double]] = []
+        result.reserveCapacity(words.count)
+        for (i, word) in words.enumerated() {
+            let slices = Self.charSlices(word.text, start: word.time, span: wordSpan(at: i, in: words))
+            var row: [Double] = []
+            row.reserveCapacity(slices.count)
+            for sl in slices {
+                if sl.isSpace { row.append(0); continue }
+                row.append(Self.eased((t - sl.start) / sl.span))
+            }
+            result.append(row)
+        }
+        return result
+    }
+
+    /// v2.6.8 — 배경 보컬(작은 글씨)은 단어 단위 채움 진행률 0…1 그대로 쓴다.
+    private func computeWordFills(at t: Double, words: [LyricWord]) -> [Double] {
         var result: [Double] = []
         result.reserveCapacity(words.count)
         for (i, word) in words.enumerated() {
-            let end: Double
-            if let explicit = word.end, explicit > word.time {
-                end = explicit
-            } else if i + 1 < words.count {
-                end = max(words[i + 1].time, word.time + 0.05)
-            } else {
-                end = max(word.time + 0.3, min(lineEnd, word.time + 0.9))
-            }
-            let span = max(0.05, end - word.time)
-            result.append(Self.eased((t - word.time) / span))
+            result.append(Self.eased((t - word.time) / wordSpan(at: i, in: words)))
         }
         return result
     }
@@ -2484,7 +2522,7 @@ struct LyricLineContent: View {
                 if abs(next - bgReveal) > 0.004 { bgReveal = next }
             }
             if isActive, let bwords = bgWordList {
-                let next = computeFills(at: t, words: bwords)
+                let next = computeWordFills(at: t, words: bwords)
                 if next != bgFills { bgFills = next }
             }
         }
@@ -2502,7 +2540,7 @@ struct LyricLineContent: View {
             }
             if let bwords = bgWordList {
                 if active {
-                    bgFills = computeFills(at: playhead.position, words: bwords)
+                    bgFills = computeWordFills(at: playhead.position, words: bwords)
                 } else if !bgFills.isEmpty {
                     bgFills = []
                 }
@@ -2538,7 +2576,7 @@ struct LyricLineContent: View {
                 fills = computeFills(at: playhead.position, words: words)
             }
             if isActive, let bwords = bgWordList {
-                bgFills = computeFills(at: playhead.position, words: bwords)
+                bgFills = computeWordFills(at: playhead.position, words: bwords)
             }
             let reveal = backingVocalReveal(at: playhead.position)
             bgReveal = reveal
@@ -2624,10 +2662,11 @@ struct LyricLineContent: View {
 
     /// 단어별로 실제 불투명도가 다른 **연결된 `Text`** — 자연 줄바꿈(2줄)에서도 읽는 순서대로 음절별로 차오른다.
     private func karaokeText(words: [LyricWord]) -> some View {
-        let activeFills: [Double] = isActive
+        let activeFills: [[Double]] = isActive
             ? (fills.count == words.count ? fills : computeFills(at: playhead.position, words: words))
             : []
         // v2.6.8 — Apple Music Sing풍 음절별 카라오케 + 지속 시간 기반 팝(느린 음은 드리미하게, 빠른 음은 스케일 없이).
+        // v2.7.3 — 이제 리프트·스케일·글로우·채움이 단어가 아니라 글자(음절) 하나하나에 적용된다.
         return SingKaraokeLine(words: words, activeFills: activeFills, liftAmounts: lifts, isActive: isActive,
                                fontSize: fontSize, lineEnd: lineEnd, isRightAligned: isRightAligned)
             .frame(maxWidth: .infinity, alignment: frameAlignment)
@@ -2654,7 +2693,7 @@ struct LyricLineContent: View {
 
     private func bgKaraokeText(words: [LyricWord]) -> some View {
         let activeFills: [Double] = isActive
-            ? (bgFills.count == words.count ? bgFills : computeFills(at: playhead.position, words: words))
+            ? (bgFills.count == words.count ? bgFills : computeWordFills(at: playhead.position, words: words))
             : []
         var combined = Text("")
         for (i, word) in words.enumerated() {
@@ -2728,21 +2767,26 @@ private struct SingSyllableFlow: Layout {
     }
 }
 
-/// v2.6.8 — Apple Music Sing 스타일 **음절(단어)별 카라오케 + 지속 시간 기반 팝**.
+/// v2.6.8 — Apple Music Sing 스타일 **글자(음절)별 카라오케 + 지속 시간 기반 팝**.
 /// v2.7.0 — 정품 Apple Music Sing(준우 화면 기록 8:30:30 · 8:31:51 관찰)을 그대로 재현한다:
-/// - 채워진 음절은 왼쪽에서 오른쪽으로 **부드러운 진행률 채움**(밝은 흰 글자가 음절 폭만큼 차오른다).
-/// - 발음되는 동안 음절이 베이스라인에서 **부드럽게 위로 떠오르고**(`offset(y: -lift)`), 끝나면 살며시 내려앉는다.
-///   · 길게 끄는 음(≥ 0.45초): 최대 `-3.4pt` · `1.08×` · 흰 글로우 `0.45 × intensity`, radius 8
-///   · 중간(0.18~0.45초): 최대 `-2.0pt` · `1.045×` · 글로우 `0.25 × intensity`, radius 5
-///   · 아주 빠름(< 0.18초): `-0.8pt` · 스케일 없음 · 글로우 없음 — 연타 가사가 떨리지 않는 깔끔한 채움만.
-/// - 포락선(`liftAmounts`)은 0.06~0.20초 어택으로 떠오르고 음절이 끝난 뒤 0.34초 동안 정착한다.
+/// - 채워진 글자는 왼쪽에서 오른쪽으로 **부드러운 진행률 채움**(밝은 흰 글자가 글자 폭만큼 차오른다).
+/// - 발음되는 동안 글자가 베이스라인에서 **부드럽게 위로 떠오르고**(`offset(y: -lift)`), 끝나면 살며시 내려앉는다.
+/// v2.7.3 — 리프트·스케일·글로우·채움이 **단어가 아니라 글자(음절) 하나하나**에 적용된다:
+///   "웃음꽃은"처럼 여러 음절이 한 단어로 묶여 와도 `웃 → 음 → 꽃 → 은`이 차례로 떠오르며 물결친다.
+///   · 길게 끄는 글자(≥ 0.45초): 최대 `-3.4pt` · `1.08×` · 흰 글로우 `0.45`, radius 8
+///   · 중간(0.18~0.45초): 최대 `-2.0pt` · `1.045×` · 글로우 `0.25`, radius 5
+///   · 짧음(0.08~0.18초): `-0.8pt` · 스케일 없음 · 글로우 없음 — 연타 가사가 떨리지 않는 깔끔한 채움만.
+///   · 아주 빠름(글자 < 0.08초 또는 단어 전체 < 0.14초): 리프트·스케일·글로우 없이 채움만 — 빠른 랩이 떨리지 않는다.
+/// - 포락선은 코사인 곡선(출발·정점·바닥의 기울기가 모두 0 → C¹ 연속)이고, 내려앉는 0.36초가 다음 글자의
+///   상승과 겹쳐 이웃 글자가 유영하듯 차례로 떠오른다.
+/// - 20Hz 재생 위치 갱신 사이는 글자마다 `.animation(.easeOut(duration: 0.08))`으로 이어 60fps처럼 매끈하다.
 /// - 왼쪽 정렬·오른쪽 정렬(듀엣) 모두 같은 흐름으로 동작한다(플로우 레이아웃이 정렬을 담당).
 private struct SingKaraokeLine: View {
     let words: [LyricWord]
-    /// 활성 줄일 때 음절별 진행률(0…1) — 비활성이면 빈 배열.
-    let activeFills: [Double]
-    /// v2.7.0 — 음절별 리프트 포락선(0…1).
-    let liftAmounts: [Double]
+    /// 활성 줄일 때 글자별 진행률(0…1) — 단어 → 글자 배열. 비활성이면 빈 배열.
+    let activeFills: [[Double]]
+    /// v2.7.3 — 글자별 리프트 포락선(0…1) — 단어 → 글자 배열.
+    let liftAmounts: [[Double]]
     let isActive: Bool
     let fontSize: CGFloat
     let lineEnd: Double
@@ -2764,44 +2808,67 @@ private struct SingKaraokeLine: View {
     var body: some View {
         SingSyllableFlow(lineSpacing: fontSize * 0.06, alignTrailing: isRightAligned) {
             // 다른 가사 ForEach와 같은 `0..<count` 형태 — 인덱스는 항상 Int.
+            // 줄바꿈은 단어 단위 그대로(단어 안 글자들이 줄에서 갈라지지 않는다).
             ForEach(0..<words.count, id: \.self) { i in
                 syllable(at: i)
             }
         }
     }
 
-    /// 음절 하나 — 채우기 진행률 + 리프트(float up) + 지속 시간별 스케일·글로우.
+    /// 단어 하나 — 안의 글자(음절)마다 따로 채우고·떠오르고·커지고·빛난다.
     private func syllable(at i: Int) -> some View {
-        let p: Double = isActive ? (i < activeFills.count ? activeFills[i] : 1.0) : 0.0
-        let span = span(of: i)
-        let env: CGFloat = CGFloat(max(0.0, min(1.0, i < liftAmounts.count ? liftAmounts[i] : 0.0)))
-        // 지속 시간에 따른 Sing 파라미터 (doc 참고).
+        let chars = Array(words[i].text)
+        let wordSpan = span(of: i)
+        let nonSpace = max(1, chars.filter { !$0.isWhitespace }.count)
+        let charSpan = max(0.02, wordSpan / Double(nonSpace))
+        // 지속 시간에 따른 Sing 파라미터 (doc 참고) — 아주 빠른 글자·단어는 튀지 않게 채움만.
         let liftMax: CGFloat
         let scaleGain: CGFloat
         let glowMax: Double
         let glowRadius: CGFloat
-        if span >= 0.45 {
+        if charSpan < 0.08 || wordSpan < 0.14 {
+            liftMax = 0; scaleGain = 0; glowMax = 0; glowRadius = 0
+        } else if charSpan >= 0.45 {
             liftMax = 3.4; scaleGain = 0.080; glowMax = 0.45; glowRadius = 8
-        } else if span >= 0.18 {
+        } else if charSpan >= 0.18 {
             liftMax = 2.0; scaleGain = 0.045; glowMax = 0.25; glowRadius = 5
         } else {
             liftMax = 0.8; scaleGain = 0.0; glowMax = 0.0; glowRadius = 0
         }
+        let font = Font.system(size: fontSize, weight: .bold)
+        let fillRow: [Double] = (isActive && i < activeFills.count) ? activeFills[i] : []
+        let liftRow: [Double] = i < liftAmounts.count ? liftAmounts[i] : []
+
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            ForEach(0..<chars.count, id: \.self) { c in
+                characterView(chars[c],
+                              fill: c < fillRow.count ? fillRow[c] : (isActive ? 1.0 : 0.0),
+                              envelope: c < liftRow.count ? liftRow[c] : 0.0,
+                              font: font, liftMax: liftMax, scaleGain: scaleGain,
+                              glowMax: glowMax, glowRadius: glowRadius)
+            }
+        }
+    }
+
+    /// 글자 하나 — 채우기 진행률 + 리프트(float up) + 지속 시간별 스케일·글로우.
+    /// 공백은 채우지도 띄우지도 않고 제 폭만 지킨다(앞 단어와의 간격 유지).
+    private func characterView(_ ch: Character, fill rawFill: Double, envelope rawEnv: Double,
+                               font: Font, liftMax: CGFloat, scaleGain: CGFloat,
+                               glowMax: Double, glowRadius: CGFloat) -> some View {
+        let isSpace = ch.isWhitespace
+        let fill = isSpace ? 0.0 : max(0.0, min(1.0, rawFill))
+        let env: CGFloat = isSpace ? 0.0 : CGFloat(max(0.0, min(1.0, rawEnv)))
         let lift = liftMax * env
         let scale = 1.0 + scaleGain * env
         let glow = glowMax * Double(env)
-        let fill = max(0.0, min(1.0, p))
-        let font = Font.system(size: fontSize, weight: .bold)
-        let word = words[i].text
-
         return ZStack(alignment: .leading) {
             // 바탕(아직 안 부른 부분) — 은은한 흰색.
-            Text(word)
+            Text(String(ch))
                 .font(font)
                 .foregroundStyle(Color.white.opacity(isActive ? 0.34 : 1.0))
-            // 채워지는 부분 — 왼쪽에서 오른쪽으로 밝은 흰색이 차오른다.
-            if isActive {
-                Text(word)
+            // 채워지는 부분 — 글자 폭만큼 왼쪽에서 오른쪽으로 밝은 흰색이 차오른다.
+            if isActive && !isSpace {
+                Text(String(ch))
                     .font(font)
                     .foregroundStyle(Color.white)
                     .mask(Self.fillMask(fill))
@@ -2810,9 +2877,11 @@ private struct SingKaraokeLine: View {
         }
         .scaleEffect(scale, anchor: .center)
         .offset(y: -lift)
+        // v2.7.3 — 20Hz 재생 위치 갱신 사이를 0.08초 easeOut으로 이어, 글자가 떠오르고 커지는 움직임이 60fps처럼 매끈하다.
+        .animation(.easeOut(duration: 0.08), value: env)
     }
 
-    /// 음절 폭의 `fill`(0…1)까지 꽉 찬 흰색, 그 뒤 0.1 정도만 부드럽게 사라지는 왼쪽→오른쪽 마스크.
+    /// 글자 폭의 `fill`(0…1)까지 꽉 찬 흰색, 그 뒤 0.1 정도만 부드럽게 사라지는 왼쪽→오른쪽 마스크.
     private static func fillMask(_ fill: Double) -> LinearGradient {
         let stops: [Gradient.Stop]
         if fill <= 0.001 {
