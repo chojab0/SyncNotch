@@ -944,17 +944,53 @@ final class NotchController: ObservableObject {
 
     func showHUD(_ toast: HUDToast) {
         guard let settings = settings, settings.hudEnabled else { return }
+        // v2.6.1 — 알림 충돌 방지("에어팟이랑 소리랑 겹치는", "밝기랑 충전이랑 겹치는"):
+        // 1) 지금 기기 연결·충전 알림이 떠 있으면 자동 음량/밝기 HUD가 그것을 절대 덮지 않는다.
+        if isPriorityAux(aux) { return }
+        // 2) 기기 연결·충전 알림이 뜬 직후 2.5초 동안은 자동 음량/밝기 HUD를 띄우지 않는다.
+        if ProcessInfo.processInfo.systemUptime - lastPriorityNoticeAt < Self.priorityNoticeSuppressWindow { return }
+        // v2.6.1 — 초고속 HUD 경로("상태바가 좀 느리게 작동"): HUD 알약이 이미 드러나 있으면
+        // 대기열·딜레이·암시적 애니메이션 없이 같은 런루프에서 바로 최신 값으로 갈아끼운다.
+        // 막대 채움은 HudNotchView의 스프링(response 0.14 · damping 0.90)이 `toast.level`을 직접 따라간다.
+        if case .hud = aux, auxRevealed, auxRevealWork == nil, windowMode == .normal, !expanded, !isTimerRinging() {
+            auxHideWork?.cancel()
+            auxHideWork = nil
+            pendingAux = .hud(toast)
+            aux = .hud(toast)
+            scheduleAuxHide(after: Constants.hudDuration)
+            return
+        }
         presentAux(.hud(toast), duration: Constants.hudDuration)
+    }
+
+    /// v2.6.1 — 기기 연결·충전 알림에 우선순위를 주는 충돌 방지 규칙.
+    private static let priorityNoticeSuppressWindow: TimeInterval = 2.5
+    /// 마지막으로 기기 연결(.device) 또는 충전(.charging) 알림이 울린 시각(systemUptime 기준).
+    private var lastPriorityNoticeAt: TimeInterval = 0
+
+    /// 지금 떠 있는 보조 알약이 기기 연결·충전처럼 자동 HUD보다 우선하는 알림인지.
+    private func isPriorityAux(_ aux: PillAux?) -> Bool {
+        switch aux {
+        case .device, .charging: return true
+        default: return false
+        }
     }
 
     func showDeviceConnect(_ notice: DeviceConnectNotice) {
         guard let settings = settings, settings.deviceNoticeEnabled else { return }
+        notePriorityNotice()
         presentAux(.device(notice), duration: Constants.deviceNoticeDuration)
     }
 
     func showCharging(_ notice: ChargingNotice) {
         guard let settings = settings, settings.chargingNoticeEnabled else { return }
+        notePriorityNotice()
         presentAux(.charging(notice), duration: Constants.chargingNoticeDuration)
+    }
+
+    /// v2.6.1 — 기기 연결·충전 알림이 울린 시각을 기록하고, 그 뒤 2.5초 동안 따라오는 자동 음량/밝기 HUD를 막는다.
+    private func notePriorityNotice() {
+        lastPriorityNoticeAt = ProcessInfo.processInfo.systemUptime
     }
 
     /// v2.5.5 — 키보드 입력 소스(한/영) 전환 표시: 노치 높이 그대로 약 1.1초.
@@ -973,6 +1009,8 @@ final class NotchController: ObservableObject {
 
     private func presentAux(_ newAux: PillAux, duration: TimeInterval) {
         guard auxAllowed else { return }
+        // v2.6.1 — 자동 음량/밝기 HUD는 떠 있는 기기 연결·충전 알림을 절대 덮지 않는다(어떤 경로로 들어와도).
+        if case .hud = newAux, isPriorityAux(aux) { return }
         // 진행 중인 접힘 정착 작업은 새 내용이 도착했으니 취소한다.
         auxSettleWork?.cancel()
         auxSettleWork = nil

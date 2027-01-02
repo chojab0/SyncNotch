@@ -57,6 +57,24 @@ final class SettingsStore: ObservableObject {
     @Published var lockScreenCardPosition: LockCardPosition { didSet { defaults.set(lockScreenCardPosition.rawValue, forKey: SettingsKey.lockScreenCardPosition) } }
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
     @Published var lockScreenCardBottomOffset: Double { didSet { defaults.set(lockScreenCardBottomOffset, forKey: SettingsKey.lockScreenCardBottomOffset) } }
+    /// v2.6.1 — 잠금화면 카드 사용자 지정 위치 X (0.08…0.92, 기본 0.5 = 가로 가운데).
+    @Published var lockCardPosX: Double {
+        didSet {
+            let clamped = min(LockCardCustomPosition.maxX, max(LockCardCustomPosition.minX, lockCardPosX))
+            if clamped != lockCardPosX { lockCardPosX = clamped }
+            defaults.set(clamped, forKey: SettingsKey.lockCardPosX)
+        }
+    }
+    /// v2.6.1 — 잠금화면 카드 사용자 지정 위치 Y (0.12…0.88, 기본 0.76 — 화면 위 0에서 아래 1로 잰 값).
+    @Published var lockCardPosY: Double {
+        didSet {
+            let clamped = min(LockCardCustomPosition.maxY, max(LockCardCustomPosition.minY, lockCardPosY))
+            if clamped != lockCardPosY { lockCardPosY = clamped }
+            defaults.set(clamped, forKey: SettingsKey.lockCardPosY)
+        }
+    }
+    /// v2.6.1 — 미리보기에서 카드를 한 번이라도 드래그하면 자동으로 켜지는 사용자 지정 위치 플래그(기본 꺼짐 = 기존 위치 피커·여유 슬라이더 사용).
+    @Published var useCustomLockCardPosition: Bool { didSet { defaults.set(useCustomLockCardPosition, forKey: SettingsKey.useCustomLockCardPosition) } }
     /// 라이브 가사 바탕화면 배경 스타일 (v2.4.0 — 기본 흐르는 색 메시).
     @Published var wallpaperBackgroundStyle: WallpaperBackgroundStyle { didSet { defaults.set(wallpaperBackgroundStyle.rawValue, forKey: SettingsKey.wallpaperBackgroundStyle) } }
     /// 흐르는 색 메시의 느린 소용돌이 움직임 (v2.4.0 — 기본 켜짐).
@@ -126,6 +144,9 @@ final class SettingsStore: ObservableObject {
         notchForceClickAction = NotchForceClickAction(rawValue: defaults.string(forKey: SettingsKey.notchForceClickAction) ?? "") ?? .playPause
         lockScreenCardPosition = LockCardPosition(rawValue: defaults.string(forKey: SettingsKey.lockScreenCardPosition) ?? "") ?? .center
         lockScreenCardBottomOffset = min(240, max(24, defaults.object(forKey: SettingsKey.lockScreenCardBottomOffset) as? Double ?? 64.0))
+        lockCardPosX = min(LockCardCustomPosition.maxX, max(LockCardCustomPosition.minX, defaults.object(forKey: SettingsKey.lockCardPosX) as? Double ?? LockCardCustomPosition.defaultX))
+        lockCardPosY = min(LockCardCustomPosition.maxY, max(LockCardCustomPosition.minY, defaults.object(forKey: SettingsKey.lockCardPosY) as? Double ?? LockCardCustomPosition.defaultY))
+        useCustomLockCardPosition = defaults.object(forKey: SettingsKey.useCustomLockCardPosition) as? Bool ?? false
         wallpaperBackgroundStyle = WallpaperBackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.wallpaperBackgroundStyle) ?? "") ?? .fluidMesh
         wallpaperMotionEnabled = defaults.object(forKey: SettingsKey.wallpaperMotionEnabled) as? Bool ?? true
         wallpaperRippleEnabled = defaults.object(forKey: SettingsKey.wallpaperRippleEnabled) as? Bool ?? true
@@ -162,5 +183,12 @@ final class SettingsStore: ObservableObject {
 
     func selectSwatch(_ hex: UInt32) {
         customColorHex = String(format: "%02X%02X%02X", (hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF)
+    }
+
+    /// v2.6.1 — 잠금화면 카드 위치를 기존(가운데 아래 · 기본 아래 여유)으로 되돌리고 사용자 지정 위치를 끈다.
+    func resetLockCardCustomPosition() {
+        lockCardPosX = LockCardCustomPosition.defaultX
+        lockCardPosY = LockCardCustomPosition.defaultY
+        useCustomLockCardPosition = false
     }
 }

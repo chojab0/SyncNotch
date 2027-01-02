@@ -31,6 +31,11 @@ final class LockScreenNowPlayingController: ObservableObject {
     /// v2.4.2: 전체 앨범 배경 창 — 카드 창 바로 아래(같은 레벨, 카드보다 뒤)에 깔린다.
     private var backdropPanel: FullArtBackdropPanel?
     private var backdropSkyLightDelegated = false
+    /// v2.6.1 — 전체 앨범 배경(왼쪽 큰 앨범 + 오른쪽 싱크 가사) 화면 모델과 구독.
+    private var fullArtModel: FullArtLockModel?
+    private var fullArtCancellables = Set<AnyCancellable>()
+    /// v2.6.1 — 전체 앨범 배경 중 Esc 키로 바로 접기 (앱이 키를 받을 때만 동작하는 로컬 모니터).
+    private var fullArtEscMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
     private var workspaceTokens: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
@@ -71,6 +76,10 @@ final class LockScreenNowPlayingController: ObservableObject {
         // v2.4.2: 카드 위치(왼쪽/가운데/오른쪽 아래) · 아래 여유 변경 → 미리보기 중에도 즉시 이동.
         settings.$lockScreenCardPosition.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         settings.$lockScreenCardBottomOffset.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        // v2.6.1 — 미리보기 드래그로 정한 사용자 지정 위치(가로·세로) + 사용 여부.
+        settings.$lockCardPosX.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        settings.$lockCardPosY.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
+        settings.$useCustomLockCardPosition.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         engine.$snapshot.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$isLocked.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
         locks.$displayAsleep.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &cancellables)
@@ -103,6 +112,9 @@ final class LockScreenNowPlayingController: ObservableObject {
         reassertWork?.cancel()
         reassertWork = nil
         // v2.4.2: 전체 앨범 배경도 함께 정리한다.
+        removeFullArtEscMonitor()
+        fullArtCancellables.removeAll()
+        fullArtModel = nil
         isFullArtExpanded = false
         if let backdrop = backdropPanel {
             if backdropSkyLightDelegated {
@@ -180,11 +192,21 @@ final class LockScreenNowPlayingController: ObservableObject {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if panel.level != Self.lockLevel { panel.level = Self.lockLevel }
         if panel.collectionBehavior != Self.behavior { panel.collectionBehavior = Self.behavior }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        // v2.6.1 — 전체 앨범 배경이 펼쳐져 있는 동안에는 하단 카드 창을 함부로 올리지 않는다
+        // (앨범·가사·컨트롤은 배경 창 왼쪽 열이 담당, 노치 알약은 배경보다 위에 유지).
+        if isFullArtExpanded {
+            if panel.isVisible { panel.orderOut(nil) }
+        } else if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
         // v2.4.2: 전체 앨범 배경이 깔려 있으면 카드 창이 항상 그 위에 있게 한다.
         if let backdrop = backdropPanel {
             backdrop.setFrame(screen.frame, display: true)
-            panel.order(.above, relativeTo: backdrop.windowNumber)
+            if isFullArtExpanded {
+                raiseNotchAboveBackdrop(backdrop)
+            } else {
+                panel.order(.above, relativeTo: backdrop.windowNumber)
+            }
         }
 
         if !presented {
@@ -275,14 +297,24 @@ final class LockScreenNowPlayingController: ObservableObject {
         guard let panel = panel, let screen = NotchGeometry.primaryScreen() else { return }
         let frame = currentWindowFrame(screenFrame: screen.frame)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
-        if let backdrop = backdropPanel, backdrop.frame != screen.frame {
-            backdrop.setFrame(screen.frame, display: true)
+        if let backdrop = backdropPanel {
+            if backdrop.frame != screen.frame {
+                backdrop.setFrame(screen.frame, display: true)
+            }
+            // v2.6.1 — 전체 앨범 배경 중에는 노치 알약을 항상 배경 위에 둔다.
+            if isFullArtExpanded { raiseNotchAboveBackdrop(backdrop) }
         }
     }
 
     /// v2.4.2: 설정(가로 위치 · 아래 여유)을 반영한 현재 카드 창 프레임.
+    /// v2.6.1 — 사용자 지정 위치(`useCustomLockCardPosition`)가 켜져 있으면 드래그로 정한 정규화 좌표를 쓴다.
     private func currentWindowFrame(screenFrame: CGRect) -> CGRect {
-        LockCardLayout.windowFrame(
+        if let s = settings, s.useCustomLockCardPosition {
+            return LockCardLayout.customWindowFrame(screenFrame: screenFrame,
+                                                    posX: s.lockCardPosX,
+                                                    posY: s.lockCardPosY)
+        }
+        return LockCardLayout.windowFrame(
             screenFrame: screenFrame,
             position: settings?.lockScreenCardPosition ?? .center,
             bottomOffset: CGFloat(settings?.lockScreenCardBottomOffset ?? Double(LockCardLayout.bottomMargin))
@@ -352,9 +384,15 @@ final class LockScreenNowPlayingController: ObservableObject {
             backdrop.level = Self.lockLevel
             backdrop.collectionBehavior = Self.behavior
             backdrop.orderFrontRegardless()
+            // v2.6.1 — 전체 앨범 배경 중에는 노치 알약을 배경 위에 올려 둔다(앨범·가사만 보이고 노치는 그대로).
+            if isFullArtExpanded {
+                raiseNotchAboveBackdrop(backdrop)
+            }
         }
-        panel.orderFrontRegardless()
-        if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop.windowNumber) }
+        if !isFullArtExpanded {
+            panel.orderFrontRegardless()
+            if let backdrop = backdropPanel { panel.order(.above, relativeTo: backdrop.windowNumber) }
+        }
         if LockScreenManager.screenIsActuallyLocked() {
             delegateLockSpace(panel)
             if let backdrop = backdropPanel { delegateBackdropLockSpace(backdrop) }
@@ -391,18 +429,23 @@ final class LockScreenNowPlayingController: ObservableObject {
         hideFullArtBackdrop()
     }
 
-    /// 카드 영역(아래 여유 + 카드 높이 + 가사 줄 + 여유) — 큰 앨범은 이 위의 빈 공간 가운데에 놓인다.
-    private var backdropBottomInset: CGFloat {
-        let bottom = CGFloat(settings?.lockScreenCardBottomOffset ?? Double(LockCardLayout.bottomMargin))
-        return bottom + LockCardLayout.height + LockCardLayout.lyricHeight + LockCardLayout.lyricGap + 22
-    }
-
     private func showFullArtBackdrop() {
         guard let screen = NotchGeometry.primaryScreen(), let engine = engine else {
             isFullArtExpanded = false
             return
         }
         let frame = screen.frame
+        // v2.6.1 — 화면 모델을 만들고 PlayerEngine(스냅샷·표지·가사·현재 줄·재생 위치)을 구독한다.
+        let model: FullArtLockModel
+        if let existing = fullArtModel {
+            model = existing
+        } else {
+            let created = FullArtLockModel()
+            fullArtModel = created
+            model = created
+        }
+        applyFullArtSnapshot(model)
+        bindFullArtModel(model)
         if backdropPanel == nil {
             let p = FullArtBackdropPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isFloatingPanel = true
@@ -419,9 +462,8 @@ final class LockScreenNowPlayingController: ObservableObject {
             p.isExcludedFromWindowsMenu = true
             p.level = Self.lockLevel
             p.collectionBehavior = Self.behavior
-            let root = LockFullArtBackdropView(controller: self, engine: engine,
-                                               screenSize: frame.size,
-                                               bottomInset: backdropBottomInset)
+            // v2.6.1 — 왼쪽 큰 앨범 + 오른쪽 실시간 싱크 가사 (Apple Music 풀스크린 잠금 레이아웃).
+            let root = LockFullArtBackdropView(controller: self, model: model, engine: engine, screenSize: frame.size)
             let host = NSHostingView(rootView: root)
             host.frame = NSRect(origin: .zero, size: frame.size)
             host.autoresizingMask = [.width, .height]
@@ -434,8 +476,11 @@ final class LockScreenNowPlayingController: ObservableObject {
         backdrop.level = Self.lockLevel
         backdrop.collectionBehavior = Self.behavior
         backdrop.orderFrontRegardless()
-        // 카드 창은 항상 전체 앨범 배경 창보다 위에 있어야 한다 (같은 레벨, 순서만 아래).
-        if let panel = panel { panel.order(.above, relativeTo: backdrop.windowNumber) }
+        // v2.6.1 — 전체 배경이 펼쳐진 동안에는 하단 카드 창을 내리고(내용은 왼쪽 열이 대신한다),
+        // 잠금 화면 노치 알약은 배경 위에 그대로 남긴다.
+        hideCardForFullArt()
+        raiseNotchAboveBackdrop(backdrop)
+        installFullArtEscMonitor()
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.28
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -444,13 +489,17 @@ final class LockScreenNowPlayingController: ObservableObject {
         if let locks = locks, locks.isLocked, !locks.displayAsleep, LockScreenManager.screenIsActuallyLocked() {
             delegateBackdropLockSpace(backdrop)
         }
-        AppLogger.shared.log("잠금화면 전체 앨범 배경 펼침 (window \(backdrop.windowNumber))")
+        AppLogger.shared.log("잠금화면 전체 앨범 배경 펼침 — 왼쪽 앨범 + 오른쪽 싱크 가사 (window \(backdrop.windowNumber))")
     }
 
     private func hideFullArtBackdrop() {
+        removeFullArtEscMonitor()
+        fullArtCancellables.removeAll()
         guard let backdrop = backdropPanel else { return }
         backdropPanel = nil
         backdropSkyLightDelegated = false
+        // v2.6.1 — 하단 재생 카드를 다시 올린다(잠금 중이면 같은 SkyLight space에 다시 붙인다).
+        restoreCardAfterFullArt(aboveBackdrop: backdrop)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -462,7 +511,114 @@ final class LockScreenNowPlayingController: ObservableObject {
                 backdrop.contentView = nil
             }
         })
+        // 페이드아웃이 끝나는 동안에도 노치 알약은 배경 위에 있게 한다.
+        raiseNotchAboveBackdrop(backdrop)
         AppLogger.shared.log("잠금화면 전체 앨범 배경 접힘")
+    }
+
+    // MARK: - v2.6.1 전체 앨범 배경 — 창 순서 · 카드 숨김/복원 · Esc
+
+    /// 전체 배경 중에는 하단 카드 창을 내린다(잠금 카드의 "presented" 상태는 그대로 유지).
+    private func hideCardForFullArt() {
+        guard let panel = panel, panel.isVisible else { return }
+        panel.orderOut(nil)
+    }
+
+    /// 전체 배경을 접은 직후 하단 카드를 다시 올린다.
+    private func restoreCardAfterFullArt(aboveBackdrop backdrop: NSWindow?) {
+        guard presented, let panel = panel else { return }
+        panel.level = Self.lockLevel
+        panel.collectionBehavior = Self.behavior
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+        if let backdrop = backdrop { panel.order(.above, relativeTo: backdrop.windowNumber) }
+        if let locks = locks, locks.isLocked, !locks.displayAsleep, LockScreenManager.screenIsActuallyLocked() {
+            delegateLockSpace(panel)
+        }
+    }
+
+    /// 잠금 화면 노치 알약(NotchPanel)을 전체 배경 창 바로 위로 올린다 — 같은 레벨에서 순서만 노치가 위.
+    /// 잠금 해제·비밀번호 입력은 원래 노치·시스템 잠금 화면이 그대로 처리한다.
+    private func raiseNotchAboveBackdrop(_ backdrop: NSWindow) {
+        guard backdrop.windowNumber > 0,
+              let notch = NSApp.windows.first(where: { $0 is NotchPanel }), notch.isVisible else { return }
+        notch.order(.above, relativeTo: backdrop.windowNumber)
+    }
+
+    private func installFullArtEscMonitor() {
+        guard fullArtEscMonitor == nil else { return }
+        fullArtEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }   // Esc
+            Task { @MainActor [weak self] in self?.setFullArtExpanded(false) }
+            return nil
+        }
+    }
+
+    private func removeFullArtEscMonitor() {
+        if let m = fullArtEscMonitor {
+            NSEvent.removeMonitor(m)
+            fullArtEscMonitor = nil
+        }
+    }
+
+    // MARK: - v2.6.1 전체 앨범 배경 — 화면 모델 동기화
+
+    private func applyFullArtSnapshot(_ model: FullArtLockModel) {
+        guard let engine = engine else { return }
+        if model.title != engine.displayTitle { model.title = engine.displayTitle }
+        if model.artist != engine.displayArtist { model.artist = engine.displayArtist }
+        if model.hasTrack != engine.hasTrack { model.hasTrack = engine.hasTrack }
+        if model.isPlaying != engine.isPlaying { model.isPlaying = engine.isPlaying }
+        if model.isLoved != engine.isLoved { model.isLoved = engine.isLoved }
+        if model.artwork !== engine.artwork { model.artwork = engine.artwork }
+        if model.isLoadingLyrics != engine.lyricsLoading { model.isLoadingLyrics = engine.lyricsLoading }
+        let cleaned = engine.lyrics.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if model.lines != cleaned { model.lines = cleaned }
+        if model.activeIndex != engine.currentLineIndex { model.activeIndex = engine.currentLineIndex }
+        if model.palette != engine.albumPalette { model.palette = engine.albumPalette }
+        let key = engine.snapshot.isActive ? engine.snapshot.trackKey : ""
+        if model.trackKey != key { model.trackKey = key }
+        applyFullArtProgress(model, position: engine.position, duration: engine.snapshot.duration)
+        if abs(model.playhead.position - engine.lyricPosition) > 0.0001 {
+            model.playhead.position = engine.lyricPosition
+        }
+    }
+
+    private func applyFullArtProgress(_ model: FullArtLockModel, position: Double, duration: Double) {
+        let dur = max(0, duration)
+        let frac: CGFloat = dur > 0 ? CGFloat(min(max(position / dur, 0), 1)) : 0
+        if abs(model.progress.fraction - frac) > 0.0005 { model.progress.fraction = frac }
+        if abs(model.progress.elapsed - position) > 0.01 { model.progress.elapsed = position }
+        if model.progress.duration != dur { model.progress.duration = dur }
+    }
+
+    private func bindFullArtModel(_ model: FullArtLockModel) {
+        fullArtCancellables.removeAll()
+        guard let engine = engine else { return }
+        let refresh: () -> Void = { [weak self, weak model] in
+            Task { @MainActor in
+                guard let self = self, let model = model else { return }
+                self.applyFullArtSnapshot(model)
+            }
+        }
+        engine.$snapshot.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        engine.$artwork.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        engine.$lyrics.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        engine.$lyricsLoading.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        engine.$currentLineIndex.receive(on: RunLoop.main).sink { _ in refresh() }.store(in: &fullArtCancellables)
+        // 20fps 진행 위치는 진행 막대 모델에만, 카라오케 재생 헤드는 활성 가사 줄에만 흘려보낸다.
+        engine.$position.receive(on: RunLoop.main).sink { [weak self, weak model] pos in
+            Task { @MainActor in
+                guard let self = self, let model = model, let engine = self.engine else { return }
+                self.applyFullArtProgress(model, position: pos, duration: engine.snapshot.duration)
+            }
+        }.store(in: &fullArtCancellables)
+        engine.$lyricPosition.receive(on: RunLoop.main).sink { [weak model] pos in
+            Task { @MainActor in
+                guard let model = model else { return }
+                if abs(model.playhead.position - pos) > 0.0001 { model.playhead.position = pos }
+            }
+        }.store(in: &fullArtCancellables)
     }
 
     private func delegateBackdropLockSpace(_ backdrop: FullArtBackdropPanel) {

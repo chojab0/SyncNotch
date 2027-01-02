@@ -4,7 +4,7 @@ import CoreGraphics
 /// 앱 전체에서 쓰는 고정값과 경로.
 enum Constants {
     static let appName = "SyncNotch"
-    static let appVersion = "2.6.0"
+    static let appVersion = "2.6.1"
     static let bundleIdentifier = "com.chojab.syncnotch"
 
     /// 가사 캐시 버전 (v2.3.3: Apple Music TTML 단어별 종료 시각(word.end)을 저장하기 이전 캐시를 자동 폐기).
@@ -137,6 +137,10 @@ enum SettingsKey {
     static let lockScreenCardPosition = "lockScreenCardPosition"
     /// 잠금화면 재생 카드의 화면 아래 여유 (v2.4.2 — 24…240pt, 기본 64pt).
     static let lockScreenCardBottomOffset = "lockScreenCardBottomOffset"
+    /// v2.6.1 — 잠금화면 카드 사용자 지정 위치 X (0.08…0.92, 기본 0.5) · Y (0.12…0.88, 기본 0.76) · 사용 여부.
+    static let lockCardPosX = "lockCardPosX"
+    static let lockCardPosY = "lockCardPosY"
+    static let useCustomLockCardPosition = "useCustomLockCardPosition"
     /// 라이브 가사 바탕화면 배경 스타일 — 흐르는 색 메시(fluidMesh) / 정적 블러 앨범 표지(blurredCover) (v2.4.0).
     static let wallpaperBackgroundStyle = "wallpaperBackgroundStyle"
     /// 흐르는 색 메시의 느린 소용돌이 움직임 ON/OFF (v2.4.0, 기본 켜짐).

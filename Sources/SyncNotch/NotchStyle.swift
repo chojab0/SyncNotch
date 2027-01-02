@@ -75,7 +75,11 @@ enum NotchMotion {
     /// 펼침 시작 순간의 모션 블러 반경(pt) — 접힐 때는 항상 0pt (v2.5.4: 3 → 7.5pt, 펼침 시작과 동시에 즉시 적용)
     static let expandBlurRadius: CGFloat = 7.5
     /// HUD 내용 교체(음량 ↔ 밝기) — 알약 폭을 흔들지 않고 아이콘·숫자만 조용히 바꾸는 전환 (v2.3)
-    static let hudContentSwap = Animation.easeOut(duration: 0.14)
+    /// v2.6.1 — HUD 내용 교체·진행 막대가 음량/밝기 키 연타를 즉각 따라가는 초고속 스프링("상태바가 좀 느리게 작동하고 부드럽게 움직이지가 않음").
+    /// easeOut 0.14 → 응답 0.14 · 감쇠 0.90 스프링: 거의 바로 붙되 끝에서 살짝만 부드럽게 정착한다.
+    static let hudContentSwap = Animation.spring(response: 0.14, dampingFraction: 0.90)
+    /// v2.6.1 — HUD 진행 막대 채움(`toast.level`) 전용 스프링.
+    static let hudBar = Animation.spring(response: 0.14, dampingFraction: 0.90)
 }
 
 // MARK: - 모양

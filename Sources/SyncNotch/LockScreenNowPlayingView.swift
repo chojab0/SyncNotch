@@ -69,6 +69,40 @@ enum LockCardLayout {
                       width: windowWidth,
                       height: windowHeight)
     }
+
+    /// v2.6.1 — 설정 → 잠금화면 미리보기에서 드래그로 정한 사용자 지정 위치(정규화 0…1).
+    /// - `posX`: 카드 중심의 가로 위치 (0 = 화면 왼쪽 끝, 1 = 오른쪽 끝)
+    /// - `posY`: 카드 중심의 세로 위치 (0 = 화면 맨 위, 1 = 맨 아래 — 위에서 아래로 측정)
+    /// - 카드가 화면 밖으로 잘리지 않도록 중심을 안전 범위(양쪽 sideMargin · 위아래 8pt)로 클램프한다.
+    static func customWindowFrame(screenFrame: CGRect, posX: Double, posY: Double) -> CGRect {
+        let nx = CGFloat(min(1.0, max(0.0, posX)))
+        let ny = CGFloat(min(1.0, max(0.0, posY)))
+        let minCenterX = screenFrame.minX + sideMargin + width / 2
+        let maxCenterX = screenFrame.maxX - sideMargin - width / 2
+        let rawCenterX = screenFrame.minX + nx * screenFrame.width
+        let centerX: CGFloat = minCenterX <= maxCenterX ? min(max(rawCenterX, minCenterX), maxCenterX) : screenFrame.midX
+        let minCenterY = screenFrame.minY + height / 2 + 8
+        let maxCenterY = screenFrame.maxY - height / 2 - 8
+        let rawCenterY = screenFrame.maxY - ny * screenFrame.height
+        let centerY: CGFloat = minCenterY <= maxCenterY ? min(max(rawCenterY, minCenterY), maxCenterY) : screenFrame.midY
+        return CGRect(x: centerX - windowWidth / 2,
+                      y: centerY - height / 2 - shadowPadding,
+                      width: windowWidth,
+                      height: windowHeight)
+    }
+}
+
+/// v2.6.1 — 잠금화면 재생 카드 사용자 지정 위치(드래그 + 자석 중앙 스냅) 범위.
+enum LockCardCustomPosition {
+    static let minX: Double = 0.08
+    static let maxX: Double = 0.92
+    static let minY: Double = 0.12
+    static let maxY: Double = 0.88
+    static let defaultX: Double = 0.5
+    static let defaultY: Double = 0.76
+    /// 중앙 스냅 자석 반경 — 중심 0.5에서 ±0.025 안으로 들어오면 딱 중앙에 붙는다(16:10 미리보기에서 ±8~11pt).
+    static let snapRadius: Double = 0.025
+    static let center: Double = 0.5
 }
 
 /// 카드 등장/퇴장 모션.
@@ -626,46 +660,90 @@ struct LiquidGlassMaterialView: NSViewRepresentable {
     }
 }
 
-// MARK: - 잠금화면 전체 앨범 배경 (v2.4.2 — 카드 안 앨범 표지를 누르면 펼쳐짐)
+// MARK: - 잠금화면 전체 앨범 배경 (v2.6.1 — Apple Music 풀스크린 잠금 레이아웃: 왼쪽 큰 앨범 + 오른쪽 실시간 싱크 가사)
 
-/// 잠금화면 전체를 덮는 앨범 배경 — 카드 창 **바로 아래**에 깔리는 전용 SkyLight 창의 내용.
-/// - 화면 전체: 현재 앨범 표지를 크게 블러·어둡게 깐 앰비언트 배경(하드 엣지·검은 띠 없이 꽉 채움).
-/// - 카드 영역 위: 또렷한 큰 앨범 표지(둥근 모서리 + 부드러운 그림자)가 가운데에 떠오른다.
-/// - 배경 아무 곳이나 누르거나 카드의 앨범 표지를 다시 누르면 부드럽게 접힌다.
+/// v2.6.1 — 잠금화면 전체 앨범 배경의 화면 모델.
+/// `PlayerEngine`을 화면 전체가 20fps로 구독하지 않도록, 곡·표지·가사·활성 줄·재생 상태가
+/// 실제로 바뀔 때만 @Published 값을 갱신한다. 20fps 카라오케 재생 헤드와 진행 막대는
+/// 각각 `playhead` · `progress`만 구독한다.
+@MainActor
+final class FullArtLockModel: ObservableObject {
+    @Published var artwork: NSImage?
+    @Published var title: String = ""
+    @Published var artist: String = ""
+    @Published var hasTrack = false
+    @Published var isPlaying = false
+    @Published var isLoved = false
+    @Published var lines: [LyricLine] = []
+    @Published var activeIndex: Int? = nil
+    @Published var isLoadingLyrics = false
+    @Published var palette: NotchPalette = .defaultPalette
+    /// 현재 곡 키 — 곡이 바뀔 때 가사 목록을 처음부터 다시 시작하도록 뷰 `.id(...)`에 쓴다.
+    var trackKey: String = ""
+    /// 카라오케 단어별 채움용 재생 헤드(가사 오프셋 포함) — 활성 줄 뷰만 구독한다.
+    let playhead = LiveLyricPlayhead()
+    /// 진행 막대(경과·남은 시간·채움 비율) — 진행 줄 뷰만 구독한다.
+    let progress = FullArtProgressModel()
+}
+
+/// v2.6.1 — 전체 앨범 배경 진행 막대 전용 모델(20fps 갱신이 화면 전체를 다시 그리지 않게 분리).
+@MainActor
+final class FullArtProgressModel: ObservableObject {
+    @Published var fraction: CGFloat = 0
+    @Published var elapsed: Double = 0
+    @Published var duration: Double = 0
+}
+
+/// 잠금화면 전체를 덮는 앨범 배경 — 카드 창 **바로 아래**에 깔리는 전용 SkyLight 창의 내용 (v2.6.1).
+/// - 화면 전체: 현재 앨범 표지를 크게 블러·어둡게 깐 앰비언트 배경.
+/// - **왼쪽 열**: 큰 둥근 앨범 표지(~340–420pt · 누르면 바로 접힘) + 그 아래 곡명/가수 + 컴팩트 Liquid Glass 컨트롤 바.
+/// - **오른쪽 열**: Apple Music 풀스크린 스타일의 크고 읽기 쉬운 **실시간 싱크 가사**(활성 줄 순수 흰색 + 살짝 큰 스케일,
+///   주변 줄은 부드러운 반투명 흰색 · 스프링 스크롤 · 가사가 없으면 "♪ 가사가 없는 곡이에요").
+/// - 배경 아무 곳이나 누르거나 큰 앨범 표지를 누르면 부드럽게 접힌다.
 struct LockFullArtBackdropView: View {
-    @ObservedObject var controller: LockScreenNowPlayingController
-    @ObservedObject var engine: PlayerEngine
+    let controller: LockScreenNowPlayingController
+    @ObservedObject var model: FullArtLockModel
+    /// 컨트롤 동작(재생/이전/다음/좋아요/탐색)에만 쓰고 20fps 구독은 하지 않는다.
+    let engine: PlayerEngine
     let screenSize: CGSize
-    /// 카드 영역(아래 여유 + 카드 높이 + 가사 줄 + 여유) — 앨범은 이 위의 빈 공간 가운데에 놓인다.
-    let bottomInset: CGFloat
 
     @State private var appeared = false
 
-    private var palette: NotchPalette { engine.albumPalette }
+    // MARK: 기하 — 1512×982에서 앨범 약 408pt · 가사 열 약 800pt
 
-    /// 카드 영역 위에 들어갈 수 있는 크기에서 정한 큰 앨범 한 변(최대 460pt).
+    private var sidePadding: CGFloat { max(56, screenSize.width * 0.075) }
+    private var columnGap: CGFloat { max(40, screenSize.width * 0.045) }
+    private var topPadding: CGFloat { max(46, screenSize.height * 0.085) }
+    private var bottomPadding: CGFloat { max(36, screenSize.height * 0.07) }
+    private var contentHeight: CGFloat { max(200, screenSize.height - topPadding - bottomPadding) }
+
+    /// 왼쪽 큰 앨범 한 변 — 1512×982에서 408pt, 작은 화면에서도 240pt 이상.
     private var artSide: CGFloat {
-        let available = max(120, screenSize.height - bottomInset - 36)
-        return min(screenSize.width * 0.62, available * 0.86, 460)
+        min(420, max(240, min(screenSize.width * 0.27, contentHeight * 0.50)))
     }
+    private var artCorner: CGFloat { max(18, artSide * 0.06) }
+    private var lyricsWidth: CGFloat {
+        max(220, screenSize.width - sidePadding * 2 - artSide - columnGap)
+    }
+    private var titleSize: CGFloat { min(30, max(20, artSide * 0.066)) }
+    private var artistSize: CGFloat { max(13, titleSize * 0.66) }
 
     var body: some View {
         ZStack {
             ambientFill
-            artwork
+            content
         }
         .frame(width: screenSize.width, height: screenSize.height)
-        .contentShape(Rectangle())
-        .onTapGesture { controller.setFullArtExpanded(false) }
         .onAppear {
             withAnimation(.spring(response: 0.46, dampingFraction: 0.82)) { appeared = true }
         }
     }
 
     /// 화면 전체 앰비언트 — 앨범 표지를 꽉 채워 크게 블러하고 살짝 어둡게 깐다.
+    /// 배경 아무 곳이나 누르면 바로 잠금 화면(암호 입력)으로 돌아온다.
     @ViewBuilder private var ambientFill: some View {
         ZStack {
-            if let art = engine.artwork {
+            if let art = model.artwork {
                 Image(nsImage: art)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -675,47 +753,370 @@ struct LockFullArtBackdropView: View {
                     .saturation(1.32)
                     .brightness(-0.10)
             } else {
-                LinearGradient(colors: [palette.accentColor.opacity(0.85), Color.black],
+                LinearGradient(colors: [model.palette.accentColor.opacity(0.85), Color.black],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
 
-            // 가독성용 어두운 스크림 — 위는 살짝, 아래(카드·시계 자리)는 더 어둡게
-            LinearGradient(colors: [Color.black.opacity(0.20), Color.black.opacity(0.32), Color.black.opacity(0.48)],
+            // 가독성용 어두운 스크림 — 왼쪽 앨범과 오른쪽 가사가 또렷하게 보이도록
+            LinearGradient(colors: [Color.black.opacity(0.22), Color.black.opacity(0.30), Color.black.opacity(0.42)],
                            startPoint: .top, endPoint: .bottom)
         }
         .frame(width: screenSize.width, height: screenSize.height)
         .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { controller.setFullArtExpanded(false) }
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : 1.04)
     }
 
-    @ViewBuilder private var artwork: some View {
-        Group {
-            if let art = engine.artwork {
-                Image(nsImage: art)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                ZStack {
-                    LinearGradient(colors: [palette.accentColor, Color.black.opacity(0.6)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "music.note")
-                        .font(.system(size: max(28, artSide * 0.32), weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                }
+    private var content: some View {
+        HStack(alignment: .center, spacing: 0) {
+            leftColumn
+                .frame(width: artSide)
+            Color.clear.frame(width: columnGap, height: 1)
+            FullArtLyricsColumn(model: model)
+                .frame(width: lyricsWidth, height: contentHeight)
+        }
+        .padding(.leading, sidePadding)
+        .padding(.trailing, sidePadding)
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
+        .frame(width: screenSize.width, height: screenSize.height, alignment: .center)
+        .opacity(appeared ? 1 : 0)
+        .offset(y: appeared ? 0 : 16)
+        .scaleEffect(appeared ? 1 : 0.97, anchor: .center)
+    }
+
+    // MARK: 왼쪽 열 — 큰 앨범 표지 + 곡명/가수 + 컴팩트 리퀴드 글래스 컨트롤 바
+
+    private var leftColumn: some View {
+        VStack(spacing: 0) {
+            // 큰 앨범 표지 — 누르면 바로 잠금 화면으로(전체 배경 접힘)
+            Button(action: { controller.setFullArtExpanded(false) }) {
+                cover
+                    .frame(width: artSide, height: artSide)
+                    .clipShape(RoundedRectangle(cornerRadius: artCorner, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: artCorner, style: .continuous)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+                    )
+                    .shadow(color: Color.black.opacity(0.55),
+                            radius: max(22, artSide * 0.11), x: 0, y: max(12, artSide * 0.06))
+                    .contentShape(RoundedRectangle(cornerRadius: artCorner, style: .continuous))
+            }
+            .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.97,
+                                                haloSize: max(60, artSide * 0.30), haloOpacity: 0.08))
+            .accessibilityLabel("전체 앨범 배경 접기")
+
+            Color.clear.frame(height: max(18, artSide * 0.075))
+
+            VStack(spacing: 4) {
+                Text(model.hasTrack ? model.title : "지금 재생 중인 노래가 없어요")
+                    .font(.system(size: titleSize, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(model.hasTrack ? 1.0 : 0.82))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .truncationMode(.tail)
+                Text(model.hasTrack ? model.artist : "Apple Music에서 노래를 재생해 보세요")
+                    .font(.system(size: artistSize, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.66))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .truncationMode(.tail)
+            }
+            .frame(width: artSide)
+            .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 2)
+
+            Color.clear.frame(height: max(16, artSide * 0.07))
+
+            FullArtControlBar(engine: engine, model: model, width: artSide)
+        }
+        .frame(width: artSide)
+    }
+
+    @ViewBuilder private var cover: some View {
+        if let art = model.artwork {
+            Image(nsImage: art)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } else {
+            ZStack {
+                LinearGradient(colors: [model.palette.accentColor.opacity(0.62), Color.white.opacity(0.10)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "music.note")
+                    .font(.system(size: max(40, artSide * 0.20), weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.75))
             }
         }
-        .frame(width: artSide, height: artSide)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
-        )
-        .shadow(color: Color.black.opacity(0.55), radius: 40, x: 0, y: 24)
-        .scaleEffect(appeared ? 1 : 0.88)
-        .opacity(appeared ? 1 : 0)
-        // 카드 영역 위의 빈 공간 가운데에 놓는다.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, bottomInset)
+    }
+}
+
+// MARK: - 왼쪽 열 컨트롤 바 (컴팩트 Liquid Glass)
+
+private struct FullArtControlBar: View {
+    let engine: PlayerEngine
+    @ObservedObject var model: FullArtLockModel
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 12) {
+            FullArtProgressRow(engine: engine, progress: model.progress)
+            HStack(spacing: 0) {
+                transportButton(system: "backward.fill", size: 22, width: 44, halo: 48) {
+                    engine.previousTrack()
+                }
+                Spacer(minLength: 2)
+                Button(action: { engine.togglePlayPause() }) {
+                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 31, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .contentTransition(.symbolEffect(.replace))
+                        .offset(x: model.isPlaying ? 0 : 1.5)
+                        .frame(width: 54, height: 46)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.86, haloSize: 66))
+                .accessibilityLabel(model.isPlaying ? "일시정지" : "재생")
+                Spacer(minLength: 2)
+                transportButton(system: "forward.fill", size: 22, width: 44, halo: 48) {
+                    engine.nextTrack()
+                }
+                Spacer(minLength: 2)
+                Button(action: { engine.toggleLoved() }) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(model.isLoved ? Color(hexValue: 0xFFD60A) : Color.white.opacity(0.55))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: 50))
+                .accessibilityLabel(model.isLoved ? "즐겨찾기 해제" : "즐겨찾기")
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 15)
+        .frame(width: width)
+        .background(glassBackdrop)
+    }
+
+    @ViewBuilder private var glassBackdrop: some View {
+        if #available(macOS 26.0, *) {
+            NativeGlassCardBackdrop(cornerRadius: 26)
+        } else {
+            LegacyGlassCardBackdrop(palette: model.palette, cornerRadius: 26)
+        }
+    }
+
+    private func transportButton(system: String, size: CGFloat, width: CGFloat, halo: CGFloat,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: width, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AppleBounceButtonStyle(pressedScale: 0.84, haloSize: halo))
+    }
+}
+
+/// 진행 막대 한 줄 — 20fps 재생 위치는 `progress`만 구독하고, 드래그 탐색은 기존 `LockCapsuleBar`를 그대로 쓴다.
+private struct FullArtProgressRow: View {
+    let engine: PlayerEngine
+    @ObservedObject var progress: FullArtProgressModel
+    @State private var scrubFraction: CGFloat?
+
+    private var duration: Double { max(0, progress.duration) }
+    private var liveFraction: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(progress.elapsed / duration, 0), 1))
+    }
+    private var shownFraction: CGFloat { scrubFraction ?? liveFraction }
+    private var shownPosition: Double {
+        if let f = scrubFraction { return Double(f) * duration }
+        return progress.elapsed
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(formatClock(shownPosition))
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.72))
+                .frame(minWidth: 24, alignment: .leading)
+
+            LockCapsuleBar(
+                fraction: shownFraction,
+                height: 6,
+                dragGrowth: 1.35,
+                scrubDuration: duration,
+                onDragChanged: { f in
+                    scrubFraction = f
+                },
+                onDragEnded: { f in
+                    if duration > 0 { engine.seek(to: Double(f) * duration) }
+                    scrubFraction = nil
+                }
+            )
+            .frame(height: 14)
+
+            Text("-\(formatClock(max(0, duration - shownPosition)))")
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.72))
+                .frame(minWidth: 30, alignment: .trailing)
+        }
+    }
+}
+
+// MARK: - 오른쪽 열 — 실시간 싱크 가사
+
+/// v2.6.1 — Apple Music 풀스크린 가사처럼 큰 글씨로 흐르는 싱크 가사 열.
+/// - 활성 줄은 순수한 흰색 · 스케일 1.0, 주변 줄은 부드러운 반투명 흰색(0.46 → 0.26 → 0.14)으로 작아진다.
+/// - 활성 줄이 놓이는 초점은 열의 세로 50% — 줄이 넘어가면 스프링이 아래 줄부터 살짝 늦게 따라 올라온다.
+/// - 단어 타임스탬프가 있는 줄은 `LyricLineContent`가 노래방처럼 음절별로 밝아진다.
+/// - 가사가 없으면 가운데에 `♪ 가사가 없는 곡이에요`를 정갈하게 보여 준다.
+private struct FullArtLyricsColumn: View {
+    @ObservedObject var model: FullArtLockModel
+
+    private struct LyricsLayout {
+        var fontSize: CGFloat
+        var lineHeight: CGFloat
+        var rowHeights: [CGFloat]
+        var rowTops: [CGFloat]
+
+        func centerY(of index: Int) -> CGFloat {
+            guard index >= 0, index < rowHeights.count else { return 0 }
+            return rowTops[index] + rowHeights[index] / 2
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let height = max(geo.size.height, 1)
+            if model.lines.isEmpty {
+                emptyState(width: width)
+                    .frame(width: width, height: height, alignment: .center)
+            } else {
+                lyricsBody(width: width, height: height)
+            }
+        }
+    }
+
+    @ViewBuilder private func emptyState(width: CGFloat) -> some View {
+        let fontSize = max(20, min(30, width * 0.045))
+        if model.hasTrack && model.isLoadingLyrics {
+            Text("가사를 불러오는 중…")
+                .font(.system(size: fontSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            Text("♪ 가사가 없는 곡이에요")
+                .font(.system(size: fontSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.74))
+                .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+
+    private func lyricsBody(width: CGFloat, height: CGFloat) -> some View {
+        let count = model.lines.count
+        let baseSize: CGFloat = max(24, min(42, width * 0.050))
+        let layout = makeLayout(lines: model.lines, baseSize: baseSize, columnWidth: width)
+        let current = min(max(model.activeIndex ?? 0, 0), max(0, count - 1))
+        let anchorY = height * 0.5
+        let scrollCenter = layout.centerY(of: current)
+        let rowYOffset = anchorY - scrollCenter
+
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(0..<count, id: \.self) { i in
+                    let rel = i - current
+                    let isActive = rel == 0
+                    let distance = abs(rel)
+                    if distance <= 9 {
+                        let delay = Double(min(max(0, rel), 5)) * 0.028
+                        let rowOpacity: Double = isActive ? 1.0
+                            : (rel < 0 ? (distance == 1 ? 0.46 : (distance == 2 ? 0.26 : 0.14))
+                                       : (distance == 1 ? 0.40 : 0.18))
+                        let rowScale: CGFloat = isActive ? 1.0 : (distance == 1 ? 0.945 : 0.90)
+                        FullArtLyricRow(line: model.lines[i],
+                                        isActive: isActive,
+                                        fontSize: layout.fontSize,
+                                        rowHeight: layout.rowHeights[i],
+                                        width: width,
+                                        playhead: model.playhead,
+                                        nextTime: i + 1 < count ? model.lines[i + 1].time : model.lines[i].time + 6.0)
+                            .scaleEffect(rowScale, anchor: .leading)
+                            .opacity(rowOpacity)
+                            .offset(y: rowYOffset)
+                            .animation(.spring(response: 0.52, dampingFraction: 0.86).delay(delay), value: current)
+                    } else {
+                        Color.clear
+                            .frame(width: width, height: layout.rowHeights[i])
+                    }
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .id(model.trackKey)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
+        .mask {
+            LinearGradient(stops: [
+                .init(color: Color.white.opacity(0.0), location: 0.0),
+                .init(color: Color.white.opacity(1.0), location: 0.16),
+                .init(color: Color.white.opacity(1.0), location: 0.84),
+                .init(color: Color.white.opacity(0.0), location: 1.0)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    }
+
+    /// 가장 긴 줄도 두 줄 안에 들어오도록 폰트 크기를 조금 낮추고, 줄마다 실제 높이(1줄/2줄)를 재어 스크롤 오프셋을 정확히 맞춘다.
+    private func makeLayout(lines: [LyricLine], baseSize: CGFloat, columnWidth: CGFloat) -> LyricsLayout {
+        let width = max(120, columnWidth)
+        func nsFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: size, weight: .bold) }
+        func singleLineWidth(_ text: String, _ size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: nsFont(size)]).width
+        }
+        let cleaned = lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var fontSize = baseSize
+        if let longest = cleaned.map({ singleLineWidth($0, baseSize) }).max(), longest > width * 1.9 {
+            fontSize = max(22, floor(baseSize * width * 1.9 / longest))
+        }
+        let font = nsFont(fontSize)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let rowGap = fontSize * 0.58
+        var heights: [CGFloat] = []
+        var tops: [CGFloat] = []
+        var cursor: CGFloat = 0
+        for text in cleaned {
+            let needsTwo = singleLineWidth(text, fontSize) > width * 0.98
+            let h = (needsTwo ? 2 : 1) * lineHeight + rowGap
+            tops.append(cursor)
+            heights.append(h)
+            cursor += h
+        }
+        return LyricsLayout(fontSize: fontSize, lineHeight: lineHeight, rowHeights: heights, rowTops: tops)
+    }
+}
+
+private struct FullArtLyricRow: View {
+    let line: LyricLine
+    let isActive: Bool
+    let fontSize: CGFloat
+    let rowHeight: CGFloat
+    let width: CGFloat
+    let playhead: LiveLyricPlayhead
+    let nextTime: Double
+
+    var body: some View {
+        let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words: [LyricWord]? = (line.words?.isEmpty == false) ? line.words : nil
+        return LyricLineContent(text: raw, fontSize: fontSize, words: words, lineEnd: nextTime,
+                                isActive: isActive, playhead: playhead)
+            .frame(width: width, alignment: .leading)
+            .frame(height: rowHeight, alignment: .center)
     }
 }

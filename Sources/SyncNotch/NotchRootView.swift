@@ -388,8 +388,9 @@ struct HudNotchView: View {
         style == .inline ? metrics.notchHeight : metrics.notchHeight + NotchGeometry.hudExtraHeight
     }
 
+    /// v2.6.1 — 진행 막대는 `toast.level`(0…1)을 그대로 따라간다.
     private var fraction: CGFloat {
-        CGFloat(min(100, max(0, toast.value)) / 100.0)
+        CGFloat(toast.level)
     }
 
     private var iconName: String {
@@ -467,7 +468,8 @@ struct HudNotchView: View {
             .padding(.bottom, 5)
         }
         .frame(width: width, height: height)
-        .animation(.easeOut(duration: 0.12), value: toast.value)
+        // v2.6.1 — 느린 easeOut 0.12 → 즉각 반응하는 스프링 0.14/0.90 (키 연타를 120Hz로 바로 따라간다).
+        .animation(NotchMotion.hudBar, value: toast.level)
     }
 
     // MARK: 인라인 — 노치 높이 그대로 한 줄, 오른쪽 날개에 진행 막대(+ %)
@@ -518,7 +520,8 @@ struct HudNotchView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeOut(duration: 0.12), value: toast.value)
+        // v2.6.1 — 인라인 HUD 막대도 같은 초고속 스프링.
+        .animation(NotchMotion.hudBar, value: toast.level)
     }
 }
 

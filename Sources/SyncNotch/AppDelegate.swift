@@ -159,8 +159,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.store(in: &cancellables)
 
         // 음량·밝기 HUD → 별도 팝업 창이 아니라 노치 알약 자체가 넓어지며 보여 준다.
-        system.$hudToast.receive(on: RunLoop.main).sink { [weak self] toast in
-            Task { @MainActor [weak self] in
+        // v2.6.1 — receive(on:)·Task 홉을 없애 발행 즉시 같은 런루프에서 노치로 전달한다(HUD 반응 지연 제거).
+        system.$hudToast.sink { [weak self] toast in
+            MainActor.assumeIsolated {
                 guard let self = self, let toast = toast else { return }
                 if self.settings.hudEnabled && self.notch.hudAllowed {
                     self.notch.showHUD(toast)

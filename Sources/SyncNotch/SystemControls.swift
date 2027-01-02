@@ -20,6 +20,9 @@ final class CoreAudioOutput {
         return status == noErr ? deviceID : AudioDeviceID(kAudioObjectUnknown)
     }
 
+    /// v2.6.1 — 현재 기본 출력 기기 ID. 에어팟 연결·기기 전환 직후의 볼륨 차이를 HUD로 오인하지 않도록 감지한다.
+    func currentOutputDeviceID() -> AudioDeviceID { defaultOutputDevice() }
+
     private func virtualMainVolumeAddress() -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
             mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -246,6 +249,10 @@ final class SystemControls: ObservableObject {
     private var lastBrightness: Double = -1
     private var userInteracting = false
     private var didInitialSample = false
+    /// v2.6.1 — 20Hz 폴링 중 느린 틱(0.35초) 판정용 카운터.
+    private var pollCount = 0
+    /// v2.6.1 — 마지막으로 본 기본 출력 기기 ID(기기 전환 감지 → 볼륨 기준값 조용히 재설정).
+    private var lastOutputDeviceID: AudioDeviceID = kAudioObjectUnknown
 
     /// HUD를 띄워도 되는지(노치 표시·HUD 토글) 외부에서 결정.
     var hudAllowedProvider: () -> Bool = { true }
@@ -253,7 +260,9 @@ final class SystemControls: ObservableObject {
     func start() {
         refreshValues()
         didInitialSample = true
-        let t = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
+        // v2.6.1 — 음량/밝기 키 연타를 HUD가 즉시 따라가도록 0.35초 → 0.05초(20Hz) 폴링.
+        // HUD를 띄울 수 없을 때(노치 펼침·잠금 화면 등)는 `poll()`이 7틱마다 한 번(≈0.35초)만 실제로 읽어 부담이 없다.
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.poll()
             }
@@ -274,6 +283,7 @@ final class SystemControls: ObservableObject {
         isMuted = m
         lastVolume = v
         lastMute = m
+        lastOutputDeviceID = audio.currentOutputDeviceID()
         if let b = display.getBrightness() {
             brightnessAvailable = true
             brightness = Double(b) * 100.0
@@ -284,6 +294,10 @@ final class SystemControls: ObservableObject {
     }
 
     private func poll() {
+        // v2.6.1 — HUD가 떠 있을 수 있을 때는 매 틱(20Hz) 읽고, 아니면 7틱마다(≈0.35초)만 읽는다.
+        pollCount &+= 1
+        let fast = hudAllowedProvider()
+        if !fast && pollCount % 7 != 0 { return }
         let v = Double(audio.getVolume() ?? 0) * 100.0
         let m = audio.isMuted()
         let bOpt = display.getBrightness()
@@ -305,6 +319,16 @@ final class SystemControls: ObservableObject {
             return
         }
 
+        // v2.6.1 — 출력 기기 전환(에어팟 연결·스피커 전환 등) 직후의 볼륨·음소거 차이는 사용자가 방금 바꾼 게 아니므로
+        // HUD를 띄우지 않고 기준값만 조용히 맞춘다("에어팟이랑 소리랑 겹치는" 버그).
+        let deviceID = audio.currentOutputDeviceID()
+        if deviceID != lastOutputDeviceID {
+            lastOutputDeviceID = deviceID
+            lastVolume = v
+            lastMute = m
+            return
+        }
+
         if abs(v - lastVolume) >= 1.0 {
             hudToast = HUDToast(kind: m ? .muted : .volume, value: v)
         } else if m != lastMute {
@@ -312,13 +336,30 @@ final class SystemControls: ObservableObject {
         }
         if let bOpt = bOpt {
             let b = Double(bOpt) * 100.0
-            if abs(b - lastBrightness) >= 1.0 {
+            let delta = b - lastBrightness
+            // v2.6.1 — 주변광 자동 밝기의 미세한 드리프트는 HUD를 띄우지 않는다("밝기가 줄어드면 안뜨게"):
+            // 한 틱(50ms)에 2.5% 이상 진짜 계단처럼 변했을 때(밝기 키·슬라이더)만 보여 주고,
+            // 방금 밝기 키/미디어 키를 눌렀다면 1% 이상 변화도 보여 준다.
+            let isRealStep = abs(delta) >= 2.5 || (Self.recentKeyPress(within: 1.5) && abs(delta) >= 1.0)
+            if abs(delta) >= 1.0 && isRealStep {
                 hudToast = HUDToast(kind: .brightness, value: b)
             }
             lastBrightness = b
         }
         lastVolume = v
         lastMute = m
+    }
+
+    /// v2.6.1 — 최근 `seconds` 초 안에 일반 키(keyDown) 또는 시스템 정의 미디어/밝기 키(NX_SYSDEFINED = 14)가 눌렸는지.
+    /// 무엇을 눌렀는지는 전혀 읽지 않고 "언제 눌렸는지"만 확인한다(추가 권한 불필요).
+    private static func recentKeyPress(within seconds: CFTimeInterval) -> Bool {
+        let sinceKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        if sinceKey <= seconds { return true }
+        if let sysType = CGEventType(rawValue: 14) {
+            let sinceSys = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: sysType)
+            if sinceSys <= seconds { return true }
+        }
+        return false
     }
 
     func setVolume(_ value: Double) {

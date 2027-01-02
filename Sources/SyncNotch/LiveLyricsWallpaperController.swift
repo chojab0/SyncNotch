@@ -1156,50 +1156,74 @@ private struct AmbientWallpaperBackground: View {
 
     var body: some View {
         Group {
-            if model.backgroundStyle == .fluidMesh {
-                rippleApplied(FluidMeshBackground(colors: model.meshColors,
-                                                   previousColors: model.meshColorsPrevious,
-                                                   fadeStart: model.meshColorFadeStart,
-                                                   fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                                   clock: model.meshClock,
-                                                   size: viewSize, animating: motionAnimating,
-                                                   richness: model.meshRichness))
-            } else if let bg = model.ambientImage {
-                rippleApplied(BreathingAmbientImage(image: bg, clock: model.breathClock,
-                                                    size: viewSize, animating: motionAnimating))
+            if rippleActive {
+                // v2.6.1 — 프레임 드랍 수정: 물결 왜곡을 **0.5× 논리 크기 레이어**에 먼저 그리고 GPU가 2×로 부드럽게 업스케일한다.
+                // 레이어 텍스처가 1/4 픽셀이라 `layerEffect` 프래그먼트 셰이더 호출이 4× 줄어든다.
+                rippleStage
             } else {
-                // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
-                rippleApplied(FluidMeshBackground(colors: model.meshColors,
-                                                   previousColors: model.meshColorsPrevious,
-                                                   fadeStart: model.meshColorFadeStart,
-                                                   fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
-                                                   clock: model.meshClock,
-                                                   size: viewSize, animating: motionAnimating,
-                                                   richness: model.meshRichness))
+                // 유휴(파문 없음): `layerEffect`·TimelineView 없이 원본 배경만 그린다.
+                ambientBase(size: viewSize)
             }
         }
     }
 
-    /// v2.6.0 — 파문이 하나도 없으면 **`layerEffect`와 TimelineView 자체를 통째로 건너뛴다** (`ripples.isEmpty` 바이패스, 유휴 비용 0%).
-    /// 파문이 실제로 퍼지는 동안에만 Metal 물결 왜곡을 입힌다.
-    @ViewBuilder private func rippleApplied<Base: View>(_ base: Base) -> some View {
-        if rippleActive {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                if !model.occluded, !ripples.drops.isEmpty,
-                   let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
-                                                              viewSize: viewSize, albumFrame: albumFrame,
-                                                              tint: model.rippleTintRGB,
-                                                              strength: model.rippleStrength) {
-                    base.layerEffect(shader, maxSampleOffset: WaterRippleShader.maxSampleOffset, isEnabled: true)
-                } else {
-                    base
-                }
+    /// v2.6.1 — 물결 왜곡 전용 얇은 레이어.
+    /// - 배경을 `viewSize × rippleRenderScale`(0.5×) 크기로 그린 뒤 그 레이어에만 `layerEffect`를 건다.
+    /// - 30fps TimelineView(1/60 → 1/30)로 셰이더·발행 빈도를 절반으로.
+    /// - 셰이더의 좌표·상수(pt 기준)는 `renderScale`을 곱해 맞춰 시각적 크기·파장은 1:1 그대로다.
+    private var rippleStage: some View {
+        let rs = Self.rippleRenderScale
+        let low = CGSize(width: max(1, viewSize.width * rs), height: max(1, viewSize.height * rs))
+        return TimelineView(.animation(minimumInterval: Self.rippleFrameInterval, paused: false)) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            if !model.occluded, !ripples.drops.isEmpty,
+               let shader = WaterRippleShader.makeShader(now: now, drops: ripples.drops,
+                                                          viewSize: viewSize, albumFrame: albumFrame,
+                                                          tint: model.rippleTintRGB,
+                                                          strength: model.rippleStrength,
+                                                          renderScale: rs) {
+                ambientBase(size: low)
+                    .frame(width: low.width, height: low.height)
+                    .layerEffect(shader, maxSampleOffset: WaterRippleShader.scaledMaxSampleOffset(renderScale: rs), isEnabled: true)
+                    .scaleEffect(1.0 / rs, anchor: .center)
+                    .frame(width: viewSize.width, height: viewSize.height)
+                    .clipped()
+            } else {
+                ambientBase(size: viewSize)
             }
-        } else {
-            base
         }
     }
+
+    /// 현재 설정된 배경 스타일 그대로(크기만 받아서 그린다).
+    @ViewBuilder private func ambientBase(size: CGSize) -> some View {
+        if model.backgroundStyle == .fluidMesh {
+            FluidMeshBackground(colors: model.meshColors,
+                                 previousColors: model.meshColorsPrevious,
+                                 fadeStart: model.meshColorFadeStart,
+                                 fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                 clock: model.meshClock,
+                                 size: size, animating: motionAnimating,
+                                 richness: model.meshRichness)
+        } else if let bg = model.ambientImage {
+            BreathingAmbientImage(image: bg, clock: model.breathClock,
+                                  size: size, animating: motionAnimating)
+        } else {
+            // 표지 준비 전에는 기본 색 메시로 부드럽게 보여 준다.
+            FluidMeshBackground(colors: model.meshColors,
+                                 previousColors: model.meshColorsPrevious,
+                                 fadeStart: model.meshColorFadeStart,
+                                 fadeDuration: LiveLyricsWallpaperModel.meshColorFadeDuration,
+                                 clock: model.meshClock,
+                                 size: size, animating: motionAnimating,
+                                 richness: model.meshRichness)
+        }
+    }
+
+    // MARK: - v2.6.1 프레임 드랍 상수
+    /// 물결 왜곡 레이어의 렌더링 배율 — 0.5× (프래그먼트 셰이더 4× 절감, 업스케일은 GPU 바이쿨리어).
+    static let rippleRenderScale: CGFloat = 0.5
+    /// 물결 왜곡 프레임 간격 — 30fps.
+    static let rippleFrameInterval: Double = 1.0 / 30.0
 }
 
 /// v2.4.4 — 정적 블러 앨범 표지 배경에 아주 느린 회전(±1.1°)과 스케일 호흡(1.065…1.105)을 더한다.
@@ -1253,9 +1277,11 @@ private struct FluidMeshBackground: View {
     var richness: WallpaperMeshRichness = .album
 
     /// v2.6.0 — 내부 렌더링 해상도 배율 (0.45~0.5×) — GPU 비용을 4분의 1로.
-    static let renderScale: CGFloat = 0.5
+    /// v2.6.1 — 0.5× → **0.35×**: 부드러운 색 메시는 GPU 바이쿨리어 업스케일과 거의 구분되지 않으면서 픽셀 부담이 2× 더 줄어든다.
+    static let renderScale: CGFloat = 0.35
     /// v2.6.0 — 느리게 떠다니는 방울은 30fps면 60fps와 구분되지 않는다 (GPU 부담 절반).
-    static let frameInterval: Double = 1.0 / 30.0
+    /// v2.6.1 — **24fps**: 아주 느리게 흐르는 그라데이션엔 충분하고 WindowServer를 120Hz로 지키기에 더 가볍다.
+    static let frameInterval: Double = 1.0 / 24.0
 
     // v2.5.5 — 8개의 작고 진한 보석 방울: 0…2 = 깊은 바탕(anchor, normal) · 3…7 = 빛나는 강조(accent, screen/plusLighter)
     private static let blobCount = 8
@@ -1438,7 +1464,8 @@ private struct FluidMeshBackground: View {
 ///   → 길게 끄는 음(Ooh~~~)은 실제 길이만큼 천천히, 짧은 음절은 박자에 맞춰 또렷하게 차고,
 ///     단어 사이 쉼에서는 멈춰 있으며, 두 줄로 감긴 가사도 읽는 순서대로 음절별로 차오른다.
 /// - 단어 타임스탬프가 없는 줄은 깔끔한 흰색 텍스트(활성 줄만 은은한 글로우).
-private struct LyricLineContent: View {
+/// - v2.6.1 — 잠금화면 풀배경(오른쪽 열) 가사에서도 같은 카리오케 채움을 쓰도록 파일 밖으로 공개한다.
+struct LyricLineContent: View {
     let text: String
     let fontSize: CGFloat
     let words: [LyricWord]?

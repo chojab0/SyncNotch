@@ -26,6 +26,11 @@ enum WaterRippleShader {
     static let lifetime: Double = 1.65
     /// v2.6.0 — 단일 샘플 방사형 사인파 물결: 최대 변위 26pt × 2.0(강도 상한) = 52pt를 담을 수 있는 72×72pt 여유.
     static let maxSampleOffset = CGSize(width: 72, height: 72)
+    /// v2.6.1 — 렌더 배율이 반영된 최대 샘플 오프셋. `layerEffect`를 0.5× 레이어에 걸면 레이어 좌표 기준으로 36×36pt.
+    static func scaledMaxSampleOffset(renderScale: CGFloat) -> CGSize {
+        let rs = max(0.05, min(1.0, renderScale))
+        return CGSize(width: maxSampleOffset.width * rs, height: maxSampleOffset.height * rs)
+    }
     /// 앨범 표지 모서리 반경 — 라이브 가사 바탕화면의 앨범 클립 모양(26pt)과 같다.
     static let albumCornerRadius: Double = 26
     /// 물결 강도 기본값 · 범위 (설정 슬라이더 `wallpaperRippleStrength`와 같은 값).
@@ -39,14 +44,19 @@ enum WaterRippleShader {
 
     /// 현재 시각 기준 파문 나이를 계산해 `layerEffect`용 `Shader`를 만든다.
     /// 파문이 없거나 앨범 프레임이 아직 측정되지 않았으면 nil.
+    /// v2.6.1 — `renderScale`: `layerEffect`가 걸리는 레이어의 배율(1.0 = 풀사이즈, 0.5 = 0.5× 저해상도 레이어).
+    /// 배율을 넘겨 주면 셰이더의 pt 상수(파장·링 폭·변위·최대 오프셋)를 레이어 단위로 맞춰
+    /// 업스케일 뒤에도 시각적 크기·파장·속도가 풀사이즈와 똑같이 보인다.
     static func makeShader(now: TimeInterval,
                            drops: [LiveWallpaperRippleModel.Drop],
                            viewSize: CGSize,
                            albumFrame: CGRect,
                            tint: SIMD3<Float>,
-                           strength: Double) -> Shader? {
+                           strength: Double,
+                           renderScale: CGFloat = 1.0) -> Shader? {
         guard isAvailable, viewSize.width > 1, viewSize.height > 1,
               albumFrame.width > 1, albumFrame.height > 1 else { return nil }
+        let rs = max(0.05, min(1.0, renderScale))
         // 최신 파문 최대 4개 — 각 파문의 나이(초)를 float4로 넘긴다(비활성 슬롯은 -1).
         var ages = SIMD4<Float>(-1, -1, -1, -1)
         for (index, drop) in drops.suffix(4).enumerated() {
@@ -54,14 +64,15 @@ enum WaterRippleShader {
         }
         let clampedStrength = Float(min(strengthRange.upperBound, max(strengthRange.lowerBound, strength)))
         let arguments: [Shader.Argument] = [
-            .float2(Float(viewSize.width), Float(viewSize.height)),
-            .float2(Float(albumFrame.midX), Float(albumFrame.midY)),
-            .float2(Float(albumFrame.width * 0.5), Float(albumFrame.height * 0.5)),
-            .float(albumCornerRadius),
+            .float2(Float(viewSize.width) * Float(rs), Float(viewSize.height) * Float(rs)),
+            .float2(Float(albumFrame.midX) * Float(rs), Float(albumFrame.midY) * Float(rs)),
+            .float2(Float(albumFrame.width * 0.5) * Float(rs), Float(albumFrame.height * 0.5) * Float(rs)),
+            .float(Float(albumCornerRadius) * Float(rs)),
             .float4(ages.x, ages.y, ages.z, ages.w),
             .float(lifetime),
             .float3(tint.x, tint.y, tint.z),
-            .float(clampedStrength)
+            .float(clampedStrength),
+            .float(Float(rs))
         ]
         let function = ShaderFunction(library: .default, name: functionName)
         return Shader(function: function, arguments: arguments)

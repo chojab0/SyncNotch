@@ -64,7 +64,8 @@ static inline float snRippleFade(float age, float lifetime) {
     float4 ages,
     float lifetime,
     float3 tint,
-    float strength)
+    float strength,
+    float scale)
 {
     float ageArr[4] = { ages.x, ages.y, ages.z, ages.w };
 
@@ -79,6 +80,11 @@ static inline float snRippleFade(float age, float lifetime) {
     if (!anyActive) {
         return layer.sample(position);
     }
+
+    // v2.6.1 — 렌더 배율(rs): layerEffect를 0.5× 저해상도 레이어에 걸 때 1.0 대신 0.5가 온다.
+    // 이 레이어의 좌표 1단위는 화면의 1/rs pt이므로, pt 상수(파장·링 폭·변위·최대 오프셋)를 rs로 맞춰
+    // 업스케일 후에도 시각적 파장·속도·크기가 풀사이즈와 정확히 같게 보인다.
+    float rs = clamp(scale, 0.05f, 1.0f);
 
     // 강도 0.2…2.0 — 기본 1.2에서 최대 약 26pt 굴절.
     float gain = clamp(strength, 0.0f, 2.0f);
@@ -102,24 +108,25 @@ static inline float snRippleFade(float age, float lifetime) {
         float life01 = age / lifetime;
         float fade = snRippleFade(age, lifetime);
         float decay = exp(-kRippleDecay * age);
-        float radius = kRippleWaveSpeed * age;
+        float radius = kRippleWaveSpeed * rs * age;
         // 시간이 지나며 조금 넓어지는 매끄러운 가우시안 포락선 (링 폭 ~46pt).
-        float sigma = kRippleRingWidth * (0.55f + 0.22f * life01);
+        float sigma = kRippleRingWidth * rs * (0.55f + 0.22f * life01);
 
         float local = d - radius;                                   // 0 = 퍼져 나가는 파문 마루 중심선
         float env = exp(-(local * local) / (2.0f * sigma * sigma)); // 가우시안 포락선
-        float waveArg = kRippleWaveFreq * local;
+        float waveArg = (kRippleWaveFreq / rs) * local;
         float wave = sin(waveArg) * env * fade * decay;             // sin(freq·local) · env · 수명 감쇠
 
-        offset += dir * (wave * kRippleMaxDisp * gain);
+        offset += dir * (wave * kRippleMaxDisp * rs * gain);
 
         // 스페큘러는 양의 파동 마루(crest)에서만 — sin > 0 인 구간만 밝아지고 음수 구간은 아무것도 더하지 않는다.
         crestAcc += max(sin(waveArg), 0.0f) * env * fade * decay;
     }
 
     float offLen = length(offset);
-    if (offLen > kRippleMaxOffset) {
-        offset *= kRippleMaxOffset / offLen;
+    float maxOffset = kRippleMaxOffset * rs;
+    if (offLen > maxOffset) {
+        offset *= maxOffset / offLen;
     }
 
     // 샘플 좌표는 항상 화면 안으로 클램프 — 가장자리 검은 테두리 없음.

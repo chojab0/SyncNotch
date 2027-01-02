@@ -226,7 +226,7 @@ struct SettingsRootView: View {
         case .audio:
             AudioSectionView(settings: settings, system: system, notch: notch)
         case .lock:
-            LockSectionView(settings: settings, locks: locks, actions: actions)
+            LockSectionView(settings: settings, locks: locks, actions: actions, engine: engine)
         case .wallpaper:
             WallpaperSectionView(settings: settings, wallpaper: wallpaper, liveWallpaper: liveWallpaper, edgeGlow: edgeGlow)
         case .timer:

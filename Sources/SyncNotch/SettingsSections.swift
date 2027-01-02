@@ -519,6 +519,8 @@ struct LockSectionView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var locks: LockScreenManager
     let actions: SettingsActions
+    /// v2.6.1 — 미리보기 카드에 지금 재생 중인 표지·곡명을 보여 주기 위해 전달(이 뷰는 구독하지 않는다).
+    let engine: PlayerEngine
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -582,14 +584,18 @@ struct LockSectionView: View {
                     .labelsHidden()
                     SettingsNoteText(settings.lockScreenCardPosition.detail)
                 }
+                .opacity(settings.useCustomLockCardPosition ? 0.45 : 1)
                 LockCardBottomOffsetSlider(settings: settings)
+                    .opacity(settings.useCustomLockCardPosition ? 0.45 : 1)
+                // v2.6.1 — 미리보기에서 직접 드래그 + 중앙 자석 스냅("그냥 예시 화면에서 직접 움직일수 있게" · "자동으로 딱 중앙에 놓아주는 그 선").
+                LockCardCustomPositionEditor(settings: settings, engine: engine)
                 HStack(spacing: 8) {
                     SettingsButton(title: "잠금화면 재생 카드 미리보기", systemImage: "play.rectangle.on.rectangle", prominent: true) {
                         actions.previewLockCard()
                     }
                     Spacer()
                 }
-                SettingsNoteText("실제 잠금 화면에서는 노치와 같은 비공개 SkyLight space(레벨 400)에 이 카드만 따로 붙이고, 잠금 해제 즉시 페이드아웃 → space 분리 → 창 내림으로 데스크톱에 남지 않아요. 재생 중이거나 일시정지된 곡이 있을 때만 표시되고, 미리보기는 맥을 잠그지 않고 약 3.2초간 카드만 보여 줘요. 카드 위치·아래 여유는 미리보기를 보는 중에 바꿔도 바로 움작여요. 카드 안 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로 펼쳐지고, 배경이나 앨범 표지를 다시 누르면 접혀요(잠금 해제 시 자동으로 접힘).")
+                SettingsNoteText("실제 잠금 화면에서는 노치와 같은 비공개 SkyLight space(레벨 400)에 이 카드만 따로 붙이고, 잠금 해제 즉시 페이드아웃 → space 분리 → 창 내림으로 데스크톱에 남지 않아요. 재생 중이거나 일시정지된 곡이 있을 때만 표시되고, 미리보기는 맥을 잠그지 않고 약 3.2초간 카드만 보여 줘요. 카드 위치·아래 여유는 미리보기를 보는 중에 바꿔도 바로 움직여요. 카드 안 앨범 표지를 누르면 잠금화면 전체가 앨범 배경으로 펼쳐지고, 배경이나 앨범 표지를 다시 누르면 접혀요(잠금 해제 시 자동으로 접힘). v2.6.1 — 전체 배경은 Apple Music 풀스크린 잠금 레이아웃처럼 왼쪽에 큰 앨범 표지·곡명·컨트롤, 오른쪽에 실시간 싱크 가사를 띄우고 노치 알약은 그 위에 그대로 남아요.")
             }
 
             SettingsCard {
@@ -1085,6 +1091,358 @@ struct HapticStrengthSlider: View {
             }
         }
         .opacity(settings.strongHapticsEnabled ? 1 : 0.45)
+    }
+}
+
+// MARK: - v2.6.1 잠금화면 카드 드래그 위치 + 자석 중앙 스냅
+
+/// 설정 → 잠금화면: **16:10 미니 잠금화면 미리보기** 위에서 리퀴드 글래스 카드를 손가락으로 직접 끌어 위치를 정한다.
+/// - 좌우·위아래 어디로든 드래그(12:50 바로 아래 높이까지), 처음 드래그하는 순간 `useCustomLockCardPosition`이 자동으로 켜져
+///   실제 잠금 화면 카드도 그 좌표에 그대로 그려진다.
+/// - **자석 중앙 스냅**: 가로 `x = 0.5` 또는 세로 `y = 0.5`에서 ±0.025 안으로 들어오면 딱 `0.5`에 붙고,
+///   1pt 청록/부루(#0A84FF) 안내선이 반짝이며 강한 햅틱(`.scrubTick`)이 **한 번** 울린다.
+struct LockCardCustomPositionEditor: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var engine: PlayerEngine
+
+    /// 드래그 시작 시의 정규화 좌표(스냅 적용 전).
+    @State private var dragOrigin: CGPoint?
+    @State private var dragging = false
+    @State private var snappedX = false
+    @State private var snappedY = false
+    @State private var showGuideX = false
+    @State private var showGuideY = false
+    @State private var guideHoldX: DispatchWorkItem?
+    @State private var guideHoldY: DispatchWorkItem?
+
+    private static let aspect: CGFloat = 16.0 / 10.0
+    private static let guideColor = Color(hexValue: 0x0A84FF)
+
+    private var isResetDisabled: Bool {
+        !settings.useCustomLockCardPosition
+            && abs(settings.lockCardPosX - LockCardCustomPosition.defaultX) < 0.0005
+            && abs(settings.lockCardPosY - LockCardCustomPosition.defaultY) < 0.0005
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text("드래그로 위치 정하기")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.82))
+                Spacer(minLength: 8)
+                Text(String(format: "X %.2f · Y %.2f", settings.lockCardPosX, settings.lockCardPosY))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            previewCanvas
+            HStack(spacing: 8) {
+                SettingsNoteText(settings.useCustomLockCardPosition
+                    ? "카드를 끌어 원하는 자리에 두세요. 가로·세로 중앙에서 ±8pt 안으로 오면 자석처럼 딱 중앙에 붙어요(안내선 + 햅틱 한 번)."
+                    : "아직 기본 위치예요. 위 미리보기의 카드를 한 번이라도 끌면 그 자리가 실제 잠금 화면 카드 위치가 돼요.")
+                Spacer(minLength: 4)
+                SettingsButton(title: "위치 초기화", systemImage: "arrow.uturn.backward", enabled: !isResetDisabled) {
+                    snappedX = false
+                    snappedY = false
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        showGuideX = false
+                        showGuideY = false
+                    }
+                    settings.resetLockCardCustomPosition()
+                }
+            }
+        }
+    }
+
+    // MARK: 16:10 캔버스
+
+    /// 16:10 비율을 스스로 유지하는 캔버스 — `Color.clear`가 폭을 채우고 높이를 비율로 정한다.
+    private var previewCanvas: some View {
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .aspectRatio(Self.aspect, contentMode: .fit)
+            .overlay(
+                GeometryReader { geo in
+                    let size = geo.size
+                    ZStack(alignment: .topLeading) {
+                        wallpaper(size: size)
+                        notchPill(size: size)
+                        clockSilhouette(size: size)
+                        passwordHint(size: size)
+
+                        // 자석 중앙 안내선 — 1pt 시안/부루 글로우
+                        if showGuideX {
+                            Rectangle()
+                                .fill(Self.guideColor)
+                                .frame(width: 1, height: size.height)
+                                .shadow(color: Self.guideColor.opacity(0.95), radius: 5)
+                                .position(x: size.width * 0.5, y: size.height / 2)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
+                        }
+                        if showGuideY {
+                            Rectangle()
+                                .fill(Self.guideColor)
+                                .frame(width: size.width, height: 1)
+                                .shadow(color: Self.guideColor.opacity(0.95), radius: 5)
+                                .position(x: size.width / 2, y: size.height * 0.5)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
+                        }
+
+                        miniCard(size: size)
+                            .frame(width: cardWidth(size), height: cardHeight(size))
+                            .scaleEffect(dragging ? 1.035 : 1.0)
+                            .shadow(color: Color.black.opacity(dragging ? 0.42 : 0.28),
+                                    radius: dragging ? 14 : 8, x: 0, y: dragging ? 8 : 4)
+                            .gesture(dragGesture(size: size))
+                            .animation(.easeOut(duration: 0.12), value: dragging)
+                            .position(x: size.width * CGFloat(settings.lockCardPosX),
+                                      y: size.height * CGFloat(settings.lockCardPosY))
+                    }
+                    .frame(width: size.width, height: size.height)
+                }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 14, x: 0, y: 8)
+    }
+
+    private func cardWidth(_ size: CGSize) -> CGFloat {
+        // 실제 비율: 1512pt 화면에서 카드 412pt → 화면 폭의 약 27%.
+        size.width * 0.2725
+    }
+
+    private func cardHeight(_ size: CGSize) -> CGFloat {
+        cardWidth(size) * (LockCardLayout.height / LockCardLayout.width)
+    }
+
+    // MARK: 미니 잠금화면 배경
+
+    private func wallpaper(size: CGSize) -> some View {
+        ZStack {
+            LinearGradient(colors: [Color(hexValue: 0x8FD3FF), Color(hexValue: 0x3D7DFF), Color(hexValue: 0x1B2A8F), Color(hexValue: 0x120B3F)],
+                           startPoint: .topTrailing, endPoint: .bottomLeading)
+            RadialGradient(colors: [Color(hexValue: 0xFFE9A8).opacity(0.55), Color.clear],
+                           center: UnitPoint(x: 0.08, y: 0.22), startRadius: 2, endRadius: size.width * 0.42)
+            RadialGradient(colors: [Color(hexValue: 0x63C8FF).opacity(0.55), Color.clear],
+                           center: UnitPoint(x: 0.78, y: 0.48), startRadius: 2, endRadius: size.width * 0.55)
+            LinearGradient(colors: [Color.black.opacity(0.0), Color.black.opacity(0.28)],
+                           startPoint: .center, endPoint: .bottom)
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func notchPill(size: CGSize) -> some View {
+        let w = size.width * 0.108
+        let h = size.height * 0.040
+        return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: h * 0.42,
+                                      bottomTrailingRadius: h * 0.42, topTrailingRadius: 0,
+                                      style: .continuous)
+            .fill(Color.black)
+            .frame(width: w, height: h)
+            .position(x: size.width / 2, y: h / 2)
+            .allowsHitTesting(false)
+    }
+
+    private func clockSilhouette(size: CGSize) -> some View {
+        VStack(spacing: max(1, size.height * 0.012)) {
+            Text("1월 2일 (토)")
+                .font(.system(size: max(6, size.width * 0.018), weight: .semibold))
+                .foregroundStyle(.white.opacity(0.82))
+            Text("12:50")
+                .font(.system(size: max(16, size.width * 0.075), weight: .bold))
+                .foregroundStyle(.white.opacity(0.62))
+        }
+        .position(x: size.width / 2, y: size.height * 0.17)
+        .allowsHitTesting(false)
+    }
+
+    private func passwordHint(size: CGSize) -> some View {
+        VStack(spacing: max(2, size.height * 0.008)) {
+            Circle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: max(8, size.width * 0.03), height: max(8, size.width * 0.03))
+            Text("Touch ID 또는 암호 입력")
+                .font(.system(size: max(5.5, size.width * 0.016), weight: .medium))
+                .foregroundStyle(.white.opacity(0.42))
+        }
+        .position(x: size.width / 2, y: size.height * 0.92)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: 미니 리퀴드 글래스 카드
+
+    private func miniCard(size: CGSize) -> some View {
+        let w = cardWidth(size)
+        let h = cardHeight(size)
+        let artSide = h * 0.40
+        let corner = h * 0.15
+        return VStack(alignment: .leading, spacing: h * 0.09) {
+            HStack(spacing: w * 0.035) {
+                miniArtwork(side: artSide, corner: artSide * 0.22)
+                VStack(alignment: .leading, spacing: h * 0.016) {
+                    Text(engine.hasTrack ? engine.displayTitle : "첫사랑은 안녕히")
+                        .font(.system(size: max(6, h * 0.115), weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.96))
+                        .lineLimit(1)
+                    Text(engine.hasTrack ? engine.displayArtist : "잔나비")
+                        .font(.system(size: max(5.5, h * 0.095), weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            // 진행 막대 + 시간 실루엣
+            HStack(spacing: w * 0.025) {
+                Text("0:23")
+                    .font(.system(size: max(4.5, h * 0.072), weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.66))
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: max(1.5, h * 0.032))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { g in
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.78))
+                                .frame(width: max(2, g.size.width * 0.36))
+                        }
+                    }
+                    .frame(height: max(1.5, h * 0.032))
+                Text("-2:42")
+                    .font(.system(size: max(4.5, h * 0.072), weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.66))
+            }
+            // 미니 컨트롤 (◀◀  ❚❚  ▶▶)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Image(systemName: "backward.fill")
+                    .font(.system(size: max(6, h * 0.115), weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                Spacer(minLength: 0)
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: max(7, h * 0.15), weight: .bold))
+                    .foregroundStyle(Color.white)
+                Spacer(minLength: 0)
+                Image(systemName: "forward.fill")
+                    .font(.system(size: max(6, h * 0.115), weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                Spacer(minLength: 0)
+            }
+            .frame(height: h * 0.19)
+        }
+        .padding(.horizontal, w * 0.05)
+        .padding(.vertical, h * 0.085)
+        .frame(width: w, height: h, alignment: .top)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(Color.white.opacity(dragging ? 0.24 : 0.18))
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .opacity(0.55)
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .stroke(Color.white.opacity(dragging ? 0.60 : 0.36), lineWidth: max(0.6, h * 0.012))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .onHover { inside in
+            if inside { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
+        }
+    }
+
+    @ViewBuilder private func miniArtwork(side: CGFloat, corner: CGFloat) -> some View {
+        if let art = engine.artwork {
+            Image(nsImage: art)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        } else {
+            ZStack {
+                LinearGradient(colors: [Color(hexValue: 0xF5E56B), Color(hexValue: 0x5DBB63)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "music.note")
+                    .font(.system(size: max(6, side * 0.42), weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.85))
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        }
+    }
+
+    // MARK: 드래그 + 자석 스냅
+
+    private func dragGesture(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if dragOrigin == nil {
+                    dragOrigin = CGPoint(x: CGFloat(settings.lockCardPosX), y: CGFloat(settings.lockCardPosY))
+                }
+                let origin = dragOrigin ?? CGPoint(x: CGFloat(settings.lockCardPosX), y: CGFloat(settings.lockCardPosY))
+                if !dragging {
+                    NSCursor.closedHand.set()
+                    dragging = true
+                }
+                var nx = Double(origin.x) + Double(value.translation.width / max(size.width, 1))
+                var ny = Double(origin.y) + Double(value.translation.height / max(size.height, 1))
+                nx = min(LockCardCustomPosition.maxX, max(LockCardCustomPosition.minX, nx))
+                ny = min(LockCardCustomPosition.maxY, max(LockCardCustomPosition.minY, ny))
+
+                let wasX = snappedX
+                let wasY = snappedY
+                let inX = abs(nx - LockCardCustomPosition.center) <= LockCardCustomPosition.snapRadius
+                let inY = abs(ny - LockCardCustomPosition.center) <= LockCardCustomPosition.snapRadius
+                if inX { nx = LockCardCustomPosition.center }
+                if inY { ny = LockCardCustomPosition.center }
+                snappedX = inX
+                snappedY = inY
+                // 자석 구역에 **새로 들어온** 순간 딱 한 번 부드러운 틱 햅틱.
+                if (inX && !wasX) || (inY && !wasY) {
+                    StrongHapticEngine.shared.thump(kind: .scrubTick)
+                }
+
+                // 처음 드래그하는 순간 사용자 지정 위치 사용을 자동으로 켜고, 실제 잠금 카드도 그 자리에.
+                if !settings.useCustomLockCardPosition { settings.useCustomLockCardPosition = true }
+                if abs(settings.lockCardPosX - nx) > 0.0002 { settings.lockCardPosX = nx }
+                if abs(settings.lockCardPosY - ny) > 0.0002 { settings.lockCardPosY = ny }
+
+                withAnimation(.easeOut(duration: 0.10)) {
+                    showGuideX = inX
+                    showGuideY = inY
+                }
+            }
+            .onEnded { _ in
+                dragging = false
+                dragOrigin = nil
+                NSCursor.arrow.set()
+                // 안내선은 스냅된 상태에서 잠깐 더 머물다 부드럽게 사라진다.
+                holdGuidesAfterRelease()
+            }
+    }
+
+    private func holdGuidesAfterRelease() {
+        guideHoldX?.cancel()
+        guideHoldY?.cancel()
+        if showGuideX {
+            let work = DispatchWorkItem {
+                withAnimation(.easeOut(duration: 0.28)) { showGuideX = false }
+            }
+            guideHoldX = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70, execute: work)
+        }
+        if showGuideY {
+            let work = DispatchWorkItem {
+                withAnimation(.easeOut(duration: 0.28)) { showGuideY = false }
+            }
+            guideHoldY = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70, execute: work)
+        }
     }
 }
 

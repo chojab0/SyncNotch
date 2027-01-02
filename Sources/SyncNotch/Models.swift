@@ -316,6 +316,8 @@ struct HUDToast: Equatable {
     var kind: HUDKind
     var value: Double   // 0...100
     var id = UUID()
+    /// v2.6.1 — 0…1 정규화 레벨(HUD 진행 막대가 바로 이 값을 스프링으로 따라간다).
+    var level: Double { min(1.0, max(0.0, value / 100.0)) }
 }
 
 /// 기기 연결(에어팟·블루투스 오디오) 알림.

@@ -316,7 +316,8 @@ final class EdgeGlowController: ObservableObject {
 
     private func consume(_ bars: [Double]) {
         // v2.4.0: 창이 다른 앱에 완전히 가려지면 에너지·스윕을 발행하지 않는다(리렌더 0회 · 깨움 최소).
-        guard enabled, !suspended, !occluded else { return }
+        // v2.6.1 — 재생 중이 아니어서 창이 `orderOut`된 뒤에는(페이드아웃 완료 포함) 어떤 값도 발행하지 않는다.
+        guard enabled, !suspended, !occluded, !windowOrderedOut else { return }
         let now = CACurrentMediaTime()
         let dt = min(0.1, max(0.0, now - lastTick))
         lastTick = now
@@ -436,8 +437,10 @@ struct EdgeGlowView: View {
                     .position(x: w - depth / 2, y: h - depth / 2)
             }
             .frame(width: w, height: h)
-            // SwiftUI 블러 대신 Metal 텍스처로 합성해 GPU가 60fps로 부드럽게 그린다.
-            .drawingGroup(opaque: false, colorMode: .linear)
+            // v2.6.1 — 프레임 드랍 수정: `.drawingGroup(colorMode: .linear)`는 매 프레임 화면 전체 크기의
+            // 16비트 하프플로트 텍스처를 새로 할당·합성해 WindowServer/GPU를 갉아먹었다.
+            // 엣지 라이트는 그라데이션 레이어뿐이라 CoreAnimation이 직접 합성하는 편이 훨씬 가볍다
+            // (오프스크린 전체 화면 텍스처 0장 · 120Hz에서도 부드러움).
             .animation(.easeOut(duration: 0.12), value: thickness)
             .animation(.easeOut(duration: 0.12), value: spread)
         }
@@ -525,7 +528,8 @@ struct NotchWrapGlow: View {
                 .fill(gradient)
                 .frame(width: width + topEarRadius * 2 + halo * 1.4, height: height + halo)
                 .opacity(min(1.0, 0.70 * peak))
-                .drawingGroup(opaque: false, colorMode: .linear)
+                // v2.6.1 — v2.6.0의 `.linear`는 16비트 하프플로트 텍스처를 썼다 → 8비트 sRGB `.nonLinear`로.
+                .drawingGroup(opaque: false, colorMode: .nonLinear)
                 .blur(radius: blur)
                 // v2.4.0: 위쪽으로는 절대 커지지 않는다 — 화면 맨 위(하드웨어 베젤 y = 0)에 flush로 고정되고
                 // 왼쪽·오른쪽·아래쪽으로만 빛이 번진다. (예전에는 halo/2 만큼 아래로 밀려 알약 위에 틈이 생겼다)

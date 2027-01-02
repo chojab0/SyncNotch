@@ -26,6 +26,28 @@ Apple Music을 틀면 맥북 노치가 아이폰 **다이나믹 아일랜드**�
 
 ---
 
+## 🧲 v2.6.1 — 풀배경 잠금화면(왼쪽 큰 앨범 + 오른쪽 싱크 가사) + 카드 드래그·자석 중앙 스냅 + 프레임 드랍 수정 + HUD 초고속 스프링
+
+1. **잠금화면 풀배경 — Apple Music 풀스크린 잠금 레이아웃** (`LockScreenNowPlayingView.swift` · `LockScreenNowPlayingController.swift` — "잠금화면에서 풀배경화면 하면 노치도 사라지고 ... 앨범이 왼쪽으로 가고 가사도 오른쪽에 있으면 좋겠는데")
+   - 흐릿한 앨범 앰비언트 배경 위에 데드센터 앨범 한 장 대신 **두 열 레이아웃**: 왼쪽은 큰 둥근 앨범 표지(최대 420pt · 1512×982에서 약 408pt · 부드러운 그림자 · **표지를 누르면 바로 접힘**) + 곡명/가수 + 컴팩트 Liquid Glass 컨트롤 바(진행 막대 드래그 탐색 · ◀◀ ❚❚ ▶▶ · ★).
+   - 오른쪽은 **크고 읽기 쉬운 실시간 싱크 가사** — 활성 줄은 순수한 흰색 + 살짝 큰 스케일, 주변 줄은 부드러운 반투명 흰색으로 스프링 스크롤, 단어 타임스탬프가 있으면 노래방처럼 음절별로 차오른다. 가사가 없으면 가운데에 `♪ 가사가 없는 곡이에요`.
+   - **노치 알약은 배경 위에 그대로** (`NotchPanel.order(.above, relativeTo: backdrop)`), 배경 아무 곳이나 클릭 또는 Esc로 즉시 암호 화면 복귀. 배경은 비키 창(nonactivating)이라 Touch ID·비밀번호 입력을 막지 않는다. 풀배경 중에는 하단 카드 창을 내리고 접으면 다시 올린다.
+   - `FullArtLockModel`·`FullArtProgressModel`로 분리해 20fps 재생 위치는 진행 막대만, 카라오케 헤드는 활성 가사 줄만 구독한다(화면 전체 재렌더 없음).
+2. **설정 → 잠금화면: 미리보기 카드 직접 드래그 + 자석 중앙 스냅** (`SettingsSections.swift` · `SettingsStore.swift` · `Constants.swift` · `LockCardLayout.customWindowFrame` — "그냥 예시 화면에서 직접 움직일수 잇게" · "중앙에 놓으면 자동으로 딱 중앙에 놓아주는 그 선")
+   - 16:10 미니 잠금화면 캔버스(미니 월페이퍼 · 노치 · `12:50` 시계 실루엣 · 암호 힌트) 위의 리퀴드 글래스 카드를 좌우·위아래 어디로든(시계 바로 아래까지) 드래그.
+   - 새 설정 `lockCardPosX`(0.08…0.92 · 기본 0.5) · `lockCardPosY`(0.12…0.88 · 기본 0.76 · 위 0 → 아래 1) · `useCustomLockCardPosition`(한 번 드래그하면 자동으로 켜짐). 실제 잠금 카드 창도 `LockCardLayout.customWindowFrame`으로 **그 좌표 그대로** 렌더(화면 밖으로 잘리지 않게 안전 클램프). 기존 "카드 위치" 피커·아래 여유 슬라이더는 호환 유지.
+   - **자석 스냅**: 가로 `x = 0.5` 또는 세로 `y = 0.5`에서 ±0.025 안으로 들어오면 딱 `0.5`로 붙고, 1pt 청록/부루(`#0A84FF`) 글로우 안내선이 그려지며 `StrongHapticEngine.shared.thump(kind: .scrubTick)` 햅틱이 **새로 들어온 순간 한 번** 울린다. 우측 하단에 **`위치 초기화`** 버튼.
+3. **맥 전체 프레임 드랍 수정** ("그리고 이거 너무 렉 걸린데 / 맥 전체가 느려지는 듯 프레임 드랍")
+   - `EdgeGlowController.swift`: 전체 화면 `EdgeGlowView`의 `.drawingGroup(opaque: false, colorMode: .linear)`(매 프레임 16비트 하프플로트 전체 화면 텍스처)를 **제거**해 CoreAnimation이 그라데이션을 직접 합성(오프스크린 텍스처 0장). 노치 둘레 랩 글로우는 `.nonLinear`(8비트 sRGB)로 교체. `consume()`은 창이 `orderOut`된 뒤 어떤 값도 발행하지 않도록 가드 강화 — 재생 중이 아니면 패널은 항상 내려가 있다.
+   - `LiveLyricsWallpaperController.swift`: `WaterRipple` `layerEffect`를 **0.5× 논리 크기 레이어**에 먼저 적용하고 GPU 바이쿨리어로 2× 업스케일(프래그먼트 셰이더 4× 절감 · `WaterRipple.metal`에 `scale` 인자 추가로 파장·속도·변위 1:1 동일) + 물결 `TimelineView`를 **30fps**(1/60 → 1/30). `FluidMeshBackground` Canvas를 **0.35×** 내부 해상도로, `TimelineView`를 **24fps**(1/30 → 1/24)로 낮춰 WindowServer가 120Hz를 지키게 했다.
+4. **HUD 반응 속도·부드러움** (`NotchRootView.swift` · `NotchStyle.swift` · `NotchController.swift` · `SystemControls.swift` · `AppDelegate.swift` — "상태바가 좀 느리게 작동하고 부드럽게 움직이지가 않음")
+   - 진행 막대 채움을 느린 easeOut 0.12 대신 **`.spring(response: 0.14, dampingFraction: 0.90)`** 스프링으로 `toast.level`(0…1)을 직접 따라가게 변경(기본·인라인 모두). `hudContentSwap`도 같은 스프링으로.
+   - 음량/밝기 폴링 0.35초 → **0.05초(20Hz)**(HUD를 못 띄울 땐 7틱마다만 읽음), `SystemControls.$hudToast` → 노치 전달에서 `receive(on:)`·`Task` 홉 제거. HUD가 이미 떠 있으면 `showHUD`가 대기열 없이 같은 런루프에서 `aux`를 즉시 교체한다.
+5. **HUD 알림 충돌 방지** (`NotchController.swift` · `SystemControls.swift` — "에어팟이랑 소리랑 겹치는 … 밝기랑 충전이랑 겹치는 버그")
+   - 기기 연결(.device)·충전(.charging) 알림이 뜨면 `lastPriorityNoticeAt`을 기록하고, 그 뒤 **2.5초 동안은 자동 음량/밝기 HUD를 띄우지 않는다**. 떠 있는 기기 연결·충전 알림은 자동 HUD가 절대 덮지 않는다(`showHUD`·`presentAux` 이중 가드).
+   - CoreAudio 기본 출력 기기 ID가 바뀌면(에어팟 연결 등) 볼륨·음소거 차이를 HUD로 띄우지 않고 `lastVolume`·`lastMute`만 조용히 재기준화.
+   - 주변광 자동 밝기의 미세한 드리프트는 무시 — 한 틱(50ms)에 2.5% 이상 진짜 계단 변화이거나 최근 1.5초 안에 키/미디어 키(밝기 키)를 눌렀을 때만 밝기 HUD 표시.
+
 ## 🧪 v2.6.0 — 실험실 Face ID (Beta) + 잠금 날개 입장 안무 + 타이머·햅틱·모션 개편
 
 1. **설정 → 실험실 (Labs) 탭 — Glance풍 실험실 Face ID (Beta)** (`LabsSettingsSection.swift` · `FaceIDManager.swift` · `FaceIDKeychainStore.swift` · `FaceIDLockView.swift` — 기본 OFF · 보안 우선)
